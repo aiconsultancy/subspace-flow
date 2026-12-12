@@ -1,6 +1,7 @@
 //! GitHub Workflows Visualizer Space: renders `.github/workflows/*.yml` CI/CD
-//! pipelines as interactive DAGs with live wave-by-wave execution, animated
-//! dependency edges, approval gates, and a per-job Steps Inspector.
+//! pipelines (both rich built-in presets and real YAML files parsed from disk)
+//! as interactive DAGs with live wave execution, approval gates, and a per-job
+//! Steps & YAML Inspector.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -27,374 +28,314 @@ use crate::flow_space::{
     DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell, dashboard_key_context,
     flow_status, info_banner, node_display_label, sync_flow_theme,
 };
+use crate::spaces::workflow_yaml::{
+    JobDoc, JobStatus, NodeKind, StepDoc, WorkflowDoc, discover_local_workflows,
+};
 
 pub const ID: &str = "workflows";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum JobStatus {
-    Queued,
-    Running { progress: u8 },
-    WaitingApproval,
-    Passed,
-    Failed,
+fn builtin_workflows() -> Vec<WorkflowDoc> {
+    let step = |name: &str, duration: &str| StepDoc {
+        name: name.to_string(),
+        duration: duration.to_string(),
+    };
+    vec![
+        WorkflowDoc {
+            file: ".github/workflows/ci-release.yml".to_string(),
+            title: "CI & Release Pipeline".to_string(),
+            trigger_summary: "on: push (main) · pull_request".to_string(),
+            default_selected: "build-linux".to_string(),
+            from_disk: false,
+            jobs: vec![
+                JobDoc {
+                    id: "trigger".into(),
+                    title: "push · main".into(),
+                    runner: "event: push".into(),
+                    duration: "0s".into(),
+                    kind: NodeKind::Trigger,
+                    x: 20.0,
+                    y: 175.0,
+                    needs: vec![],
+                    steps: vec![step("Commit pushed to main", "0s")],
+                    initial_status: JobStatus::Passed,
+                },
+                JobDoc {
+                    id: "lint".into(),
+                    title: "Lint & Format".into(),
+                    runner: "ubuntu-latest".into(),
+                    duration: "34s".into(),
+                    kind: NodeKind::Job,
+                    x: 240.0,
+                    y: 35.0,
+                    needs: vec!["trigger".into()],
+                    steps: vec![
+                        step("Checkout repository", "3s"),
+                        step("Setup Rust 1.100", "8s"),
+                        step("cargo fmt --check", "5s"),
+                        step("cargo clippy -- -D warnings", "18s"),
+                    ],
+                    initial_status: JobStatus::Passed,
+                },
+                JobDoc {
+                    id: "unit-tests".into(),
+                    title: "Unit & Integration Tests".into(),
+                    runner: "ubuntu-latest".into(),
+                    duration: "1m 12s".into(),
+                    kind: NodeKind::Job,
+                    x: 240.0,
+                    y: 175.0,
+                    needs: vec!["trigger".into()],
+                    steps: vec![
+                        step("Checkout repository", "3s"),
+                        step("Restore cargo cache", "9s"),
+                        step("cargo nextest run --workspace", "51s"),
+                        step("Upload coverage report", "9s"),
+                    ],
+                    initial_status: JobStatus::Passed,
+                },
+                JobDoc {
+                    id: "security-audit".into(),
+                    title: "Security & SBOM Scan".into(),
+                    runner: "ubuntu-latest".into(),
+                    duration: "29s".into(),
+                    kind: NodeKind::Job,
+                    x: 240.0,
+                    y: 315.0,
+                    needs: vec!["trigger".into()],
+                    steps: vec![
+                        step("Checkout repository", "3s"),
+                        step("cargo audit --deny warnings", "14s"),
+                        step("Generate CycloneDX SBOM", "12s"),
+                    ],
+                    initial_status: JobStatus::Passed,
+                },
+                JobDoc {
+                    id: "build-macos".into(),
+                    title: "Build (macos-arm64)".into(),
+                    runner: "macos-15".into(),
+                    duration: "2m 04s".into(),
+                    kind: NodeKind::Job,
+                    x: 520.0,
+                    y: 85.0,
+                    needs: vec!["lint".into(), "unit-tests".into()],
+                    steps: vec![
+                        step("Checkout repository", "4s"),
+                        step("Install Apple Silicon target", "11s"),
+                        step("cargo build --release", "1m 38s"),
+                        step("Upload .dmg artifact", "11s"),
+                    ],
+                    initial_status: JobStatus::Passed,
+                },
+                JobDoc {
+                    id: "build-linux".into(),
+                    title: "Build (ubuntu-x64)".into(),
+                    runner: "ubuntu-latest".into(),
+                    duration: "1m 18s".into(),
+                    kind: NodeKind::Job,
+                    x: 520.0,
+                    y: 245.0,
+                    needs: vec!["lint".into(), "unit-tests".into()],
+                    steps: vec![
+                        step("Checkout repository", "3s"),
+                        step("Restore sccache", "7s"),
+                        step("cargo build --release", "58s"),
+                        step("Upload AppImage artifact", "10s"),
+                    ],
+                    initial_status: JobStatus::Running { progress: 68 },
+                },
+                JobDoc {
+                    id: "approval-gate".into(),
+                    title: "Production Approval".into(),
+                    runner: "env: production".into(),
+                    duration: "waiting".into(),
+                    kind: NodeKind::ApprovalGate,
+                    x: 775.0,
+                    y: 175.0,
+                    needs: vec![
+                        "build-macos".into(),
+                        "build-linux".into(),
+                        "security-audit".into(),
+                    ],
+                    steps: vec![
+                        step("Required reviewer: @release-team", "pending"),
+                        step("Verify signed artifact checksums", "pending"),
+                    ],
+                    initial_status: JobStatus::WaitingApproval,
+                },
+                JobDoc {
+                    id: "deploy-release".into(),
+                    title: "Publish Release".into(),
+                    runner: "ubuntu-latest".into(),
+                    duration: "42s".into(),
+                    kind: NodeKind::Job,
+                    x: 1040.0,
+                    y: 175.0,
+                    needs: vec!["approval-gate".into()],
+                    steps: vec![
+                        step("Download release artifacts", "8s"),
+                        step("Create GitHub Release tag", "12s"),
+                        step("Update Homebrew tap", "16s"),
+                        step("Post summary to #releases", "6s"),
+                    ],
+                    initial_status: JobStatus::Queued,
+                },
+            ],
+        },
+        WorkflowDoc {
+            file: ".github/workflows/deploy-k8s.yml".to_string(),
+            title: "Kubernetes Staging → Prod".to_string(),
+            trigger_summary: "on: workflow_dispatch (v2.4.0)".to_string(),
+            default_selected: "e2e-playwright".to_string(),
+            from_disk: false,
+            jobs: vec![
+                JobDoc {
+                    id: "dispatch".into(),
+                    title: "dispatch · v2.4.0".into(),
+                    runner: "event: manual".into(),
+                    duration: "0s".into(),
+                    kind: NodeKind::Trigger,
+                    x: 20.0,
+                    y: 160.0,
+                    needs: vec![],
+                    steps: vec![step("Triggered manually with tag=v2.4.0", "0s")],
+                    initial_status: JobStatus::Passed,
+                },
+                JobDoc {
+                    id: "docker-build".into(),
+                    title: "Build & Push OCI Image".into(),
+                    runner: "ubuntu-latest".into(),
+                    duration: "1m 24s".into(),
+                    kind: NodeKind::Job,
+                    x: 240.0,
+                    y: 160.0,
+                    needs: vec!["dispatch".into()],
+                    steps: vec![
+                        step("Docker Buildx setup", "8s"),
+                        step("Build multi-arch image", "58s"),
+                        step("Push to ghcr.io", "18s"),
+                    ],
+                    initial_status: JobStatus::Passed,
+                },
+                JobDoc {
+                    id: "deploy-staging".into(),
+                    title: "Deploy Staging".into(),
+                    runner: "env: staging".into(),
+                    duration: "38s".into(),
+                    kind: NodeKind::Job,
+                    x: 500.0,
+                    y: 90.0,
+                    needs: vec!["docker-build".into()],
+                    steps: vec![
+                        step("Helm upgrade staging", "22s"),
+                        step("Wait for rollout", "16s"),
+                    ],
+                    initial_status: JobStatus::Passed,
+                },
+                JobDoc {
+                    id: "trivy-scan".into(),
+                    title: "Trivy Image Scan".into(),
+                    runner: "ubuntu-latest".into(),
+                    duration: "26s".into(),
+                    kind: NodeKind::Job,
+                    x: 500.0,
+                    y: 235.0,
+                    needs: vec!["docker-build".into()],
+                    steps: vec![
+                        step("Scan container layers", "19s"),
+                        step("Upload SARIF report", "7s"),
+                    ],
+                    initial_status: JobStatus::Passed,
+                },
+                JobDoc {
+                    id: "e2e-playwright".into(),
+                    title: "Playwright E2E Suite".into(),
+                    runner: "ubuntu-latest".into(),
+                    duration: "1m 46s".into(),
+                    kind: NodeKind::Job,
+                    x: 760.0,
+                    y: 90.0,
+                    needs: vec!["deploy-staging".into()],
+                    steps: vec![
+                        step("Install Chromium", "18s"),
+                        step("Run 48 browser specs", "1m 14s"),
+                        step("Upload trace artifacts", "14s"),
+                    ],
+                    initial_status: JobStatus::Running { progress: 52 },
+                },
+                JobDoc {
+                    id: "prod-gate".into(),
+                    title: "Prod Rollout Gate".into(),
+                    runner: "env: production".into(),
+                    duration: "waiting".into(),
+                    kind: NodeKind::ApprovalGate,
+                    x: 760.0,
+                    y: 235.0,
+                    needs: vec!["e2e-playwright".into(), "trivy-scan".into()],
+                    steps: vec![step("Required reviewer: @sre-oncall", "pending")],
+                    initial_status: JobStatus::WaitingApproval,
+                },
+                JobDoc {
+                    id: "deploy-prod".into(),
+                    title: "Canary → 100% Prod".into(),
+                    runner: "env: production".into(),
+                    duration: "55s".into(),
+                    kind: NodeKind::Job,
+                    x: 1030.0,
+                    y: 165.0,
+                    needs: vec!["prod-gate".into()],
+                    steps: vec![
+                        step("Shift 10% canary traffic", "15s"),
+                        step("Verify SLO error budget", "20s"),
+                        step("Promote 100% rollout", "20s"),
+                    ],
+                    initial_status: JobStatus::Queued,
+                },
+            ],
+        },
+    ]
 }
-
-impl JobStatus {
-    fn label(self) -> &'static str {
-        match self {
-            JobStatus::Queued => "QUEUED",
-            JobStatus::Running { .. } => "RUNNING",
-            JobStatus::WaitingApproval => "APPROVAL",
-            JobStatus::Passed => "PASSED",
-            JobStatus::Failed => "FAILED",
-        }
-    }
-
-    fn accent(self) -> u32 {
-        match self {
-            JobStatus::Queued => 0x64748b,
-            JobStatus::Running { .. } => ACCENT_BLUE,
-            JobStatus::WaitingApproval => ACCENT_AMBER,
-            JobStatus::Passed => ACCENT_EMERALD,
-            JobStatus::Failed => ACCENT_ROSE,
-        }
-    }
-
-    fn glyph(self) -> &'static str {
-        match self {
-            JobStatus::Queued => "○",
-            JobStatus::Running { .. } => "●",
-            JobStatus::WaitingApproval => "⏸",
-            JobStatus::Passed => "✓",
-            JobStatus::Failed => "✗",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NodeKind {
-    Trigger,
-    Job,
-    ApprovalGate,
-}
-
-#[derive(Clone, Debug)]
-struct StepSpec {
-    name: &'static str,
-    duration: &'static str,
-}
-
-#[derive(Clone, Debug)]
-struct JobSpec {
-    id: &'static str,
-    title: &'static str,
-    runner: &'static str,
-    duration: &'static str,
-    kind: NodeKind,
-    x: f32,
-    y: f32,
-    needs: &'static [&'static str],
-    steps: &'static [StepSpec],
-    initial_status: JobStatus,
-}
-
-struct WorkflowPreset {
-    file: &'static str,
-    title: &'static str,
-    trigger_summary: &'static str,
-    default_selected: &'static str,
-    jobs: &'static [JobSpec],
-}
-
-const PRESETS: &[WorkflowPreset] = &[
-    WorkflowPreset {
-        file: ".github/workflows/ci-release.yml",
-        title: "CI & Release Pipeline",
-        trigger_summary: "on: push (main) · pull_request",
-        default_selected: "build-linux",
-        jobs: &[
-            JobSpec {
-                id: "trigger",
-                title: "push · main",
-                runner: "event: push",
-                duration: "0s",
-                kind: NodeKind::Trigger,
-                x: 20.0,
-                y: 175.0,
-                needs: &[],
-                steps: &[StepSpec {
-                    name: "Commit 81e185f pushed to main",
-                    duration: "0s",
-                }],
-                initial_status: JobStatus::Passed,
-            },
-            JobSpec {
-                id: "lint",
-                title: "Lint & Format",
-                runner: "ubuntu-latest",
-                duration: "34s",
-                kind: NodeKind::Job,
-                x: 240.0,
-                y: 35.0,
-                needs: &["trigger"],
-                steps: &[
-                    StepSpec { name: "Checkout repository", duration: "3s" },
-                    StepSpec { name: "Setup Rust 1.100", duration: "8s" },
-                    StepSpec { name: "cargo fmt --check", duration: "5s" },
-                    StepSpec { name: "cargo clippy -- -D warnings", duration: "18s" },
-                ],
-                initial_status: JobStatus::Passed,
-            },
-            JobSpec {
-                id: "unit-tests",
-                title: "Unit & Integration Tests",
-                runner: "ubuntu-latest",
-                duration: "1m 12s",
-                kind: NodeKind::Job,
-                x: 240.0,
-                y: 175.0,
-                needs: &["trigger"],
-                steps: &[
-                    StepSpec { name: "Checkout repository", duration: "3s" },
-                    StepSpec { name: "Restore cargo cache", duration: "9s" },
-                    StepSpec { name: "cargo nextest run --workspace", duration: "51s" },
-                    StepSpec { name: "Upload coverage report", duration: "9s" },
-                ],
-                initial_status: JobStatus::Passed,
-            },
-            JobSpec {
-                id: "security-audit",
-                title: "Security & SBOM Scan",
-                runner: "ubuntu-latest",
-                duration: "29s",
-                kind: NodeKind::Job,
-                x: 240.0,
-                y: 315.0,
-                needs: &["trigger"],
-                steps: &[
-                    StepSpec { name: "Checkout repository", duration: "3s" },
-                    StepSpec { name: "cargo audit --deny warnings", duration: "14s" },
-                    StepSpec { name: "Generate CycloneDX SBOM", duration: "12s" },
-                ],
-                initial_status: JobStatus::Passed,
-            },
-            JobSpec {
-                id: "build-macos",
-                title: "Build (macos-arm64)",
-                runner: "macos-15",
-                duration: "2m 04s",
-                kind: NodeKind::Job,
-                x: 520.0,
-                y: 85.0,
-                needs: &["lint", "unit-tests"],
-                steps: &[
-                    StepSpec { name: "Checkout repository", duration: "4s" },
-                    StepSpec { name: "Install Apple Silicon target", duration: "11s" },
-                    StepSpec { name: "cargo build --release", duration: "1m 38s" },
-                    StepSpec { name: "Upload .dmg artifact", duration: "11s" },
-                ],
-                initial_status: JobStatus::Passed,
-            },
-            JobSpec {
-                id: "build-linux",
-                title: "Build (ubuntu-x64)",
-                runner: "ubuntu-latest",
-                duration: "1m 18s",
-                kind: NodeKind::Job,
-                x: 520.0,
-                y: 245.0,
-                needs: &["lint", "unit-tests"],
-                steps: &[
-                    StepSpec { name: "Checkout repository", duration: "3s" },
-                    StepSpec { name: "Restore sccache", duration: "7s" },
-                    StepSpec { name: "cargo build --release", duration: "58s" },
-                    StepSpec { name: "Upload AppImage artifact", duration: "10s" },
-                ],
-                initial_status: JobStatus::Running { progress: 68 },
-            },
-            JobSpec {
-                id: "approval-gate",
-                title: "Production Approval",
-                runner: "env: production",
-                duration: "waiting",
-                kind: NodeKind::ApprovalGate,
-                x: 775.0,
-                y: 175.0,
-                needs: &["build-macos", "build-linux", "security-audit"],
-                steps: &[
-                    StepSpec { name: "Required reviewer: @release-team", duration: "pending" },
-                    StepSpec { name: "Verify signed artifact checksums", duration: "pending" },
-                ],
-                initial_status: JobStatus::WaitingApproval,
-            },
-            JobSpec {
-                id: "deploy-release",
-                title: "Publish Release",
-                runner: "ubuntu-latest",
-                duration: "42s",
-                kind: NodeKind::Job,
-                x: 1040.0,
-                y: 175.0,
-                needs: &["approval-gate"],
-                steps: &[
-                    StepSpec { name: "Download release artifacts", duration: "8s" },
-                    StepSpec { name: "Create GitHub Release tag", duration: "12s" },
-                    StepSpec { name: "Update Homebrew tap", duration: "16s" },
-                    StepSpec { name: "Post summary to #releases", duration: "6s" },
-                ],
-                initial_status: JobStatus::Queued,
-            },
-        ],
-    },
-    WorkflowPreset {
-        file: ".github/workflows/deploy-k8s.yml",
-        title: "Kubernetes Staging → Prod",
-        trigger_summary: "on: workflow_dispatch (v2.4.0)",
-        default_selected: "e2e-playwright",
-        jobs: &[
-            JobSpec {
-                id: "dispatch",
-                title: "dispatch · v2.4.0",
-                runner: "event: manual",
-                duration: "0s",
-                kind: NodeKind::Trigger,
-                x: 20.0,
-                y: 160.0,
-                needs: &[],
-                steps: &[StepSpec {
-                    name: "Triggered by @jack with tag=v2.4.0",
-                    duration: "0s",
-                }],
-                initial_status: JobStatus::Passed,
-            },
-            JobSpec {
-                id: "docker-build",
-                title: "Build & Push OCI Image",
-                runner: "ubuntu-latest",
-                duration: "1m 24s",
-                kind: NodeKind::Job,
-                x: 240.0,
-                y: 160.0,
-                needs: &["dispatch"],
-                steps: &[
-                    StepSpec { name: "Docker Buildx setup", duration: "8s" },
-                    StepSpec { name: "Build multi-arch image", duration: "58s" },
-                    StepSpec { name: "Push to ghcr.io", duration: "18s" },
-                ],
-                initial_status: JobStatus::Passed,
-            },
-            JobSpec {
-                id: "deploy-staging",
-                title: "Deploy Staging",
-                runner: "env: staging",
-                duration: "38s",
-                kind: NodeKind::Job,
-                x: 500.0,
-                y: 90.0,
-                needs: &["docker-build"],
-                steps: &[
-                    StepSpec { name: "Helm upgrade staging", duration: "22s" },
-                    StepSpec { name: "Wait for rollout", duration: "16s" },
-                ],
-                initial_status: JobStatus::Passed,
-            },
-            JobSpec {
-                id: "trivy-scan",
-                title: "Trivy Image Scan",
-                runner: "ubuntu-latest",
-                duration: "26s",
-                kind: NodeKind::Job,
-                x: 500.0,
-                y: 235.0,
-                needs: &["docker-build"],
-                steps: &[
-                    StepSpec { name: "Scan container layers", duration: "19s" },
-                    StepSpec { name: "Upload SARIF report", duration: "7s" },
-                ],
-                initial_status: JobStatus::Passed,
-            },
-            JobSpec {
-                id: "e2e-playwright",
-                title: "Playwright E2E Suite",
-                runner: "ubuntu-latest",
-                duration: "1m 46s",
-                kind: NodeKind::Job,
-                x: 760.0,
-                y: 90.0,
-                needs: &["deploy-staging"],
-                steps: &[
-                    StepSpec { name: "Install Chromium", duration: "18s" },
-                    StepSpec { name: "Run 48 browser specs", duration: "1m 14s" },
-                    StepSpec { name: "Upload trace artifacts", duration: "14s" },
-                ],
-                initial_status: JobStatus::Running { progress: 52 },
-            },
-            JobSpec {
-                id: "prod-gate",
-                title: "Prod Rollout Gate",
-                runner: "env: production",
-                duration: "waiting",
-                kind: NodeKind::ApprovalGate,
-                x: 760.0,
-                y: 235.0,
-                needs: &["e2e-playwright", "trivy-scan"],
-                steps: &[StepSpec {
-                    name: "Required reviewer: @sre-oncall",
-                    duration: "pending",
-                }],
-                initial_status: JobStatus::WaitingApproval,
-            },
-            JobSpec {
-                id: "deploy-prod",
-                title: "Canary → 100% Prod",
-                runner: "env: production",
-                duration: "55s",
-                kind: NodeKind::Job,
-                x: 1030.0,
-                y: 165.0,
-                needs: &["prod-gate"],
-                steps: &[
-                    StepSpec { name: "Shift 10% canary traffic", duration: "15s" },
-                    StepSpec { name: "Verify SLO error budget", duration: "20s" },
-                    StepSpec { name: "Promote 100% rollout", duration: "20s" },
-                ],
-                initial_status: JobStatus::Queued,
-            },
-        ],
-    },
-];
 
 #[derive(Clone)]
 struct SharedWorkflowRuntime {
-    preset_index: usize,
+    workflows: Vec<WorkflowDoc>,
+    active_index: usize,
     statuses: HashMap<String, JobStatus>,
 }
 
 impl SharedWorkflowRuntime {
-    fn from_preset(preset_index: usize) -> Self {
-        let preset = &PRESETS[preset_index];
+    fn new(workflows: Vec<WorkflowDoc>, active_index: usize) -> Self {
         let mut statuses = HashMap::new();
-        for job in preset.jobs {
-            statuses.insert(job.id.to_string(), job.initial_status);
+        if let Some(doc) = workflows.get(active_index) {
+            for job in &doc.jobs {
+                statuses.insert(job.id.clone(), job.initial_status);
+            }
         }
         Self {
-            preset_index,
+            workflows,
+            active_index,
             statuses,
         }
     }
 
-    fn status(&self, id: &str) -> JobStatus {
-        self.statuses
-            .get(id)
-            .copied()
-            .unwrap_or(JobStatus::Queued)
+    fn active(&self) -> &WorkflowDoc {
+        &self.workflows[self.active_index]
     }
 
-    fn find_job(&self, id: &str) -> Option<&'static JobSpec> {
-        PRESETS[self.preset_index]
-            .jobs
-            .iter()
-            .find(|job| job.id == id)
+    fn status(&self, id: &str) -> JobStatus {
+        self.statuses.get(id).copied().unwrap_or(JobStatus::Queued)
+    }
+
+    fn find_job(&self, id: &str) -> Option<&JobDoc> {
+        self.active().jobs.iter().find(|job| job.id == id)
+    }
+
+    fn reset_statuses_for(&mut self, index: usize) {
+        self.active_index = index;
+        self.statuses.clear();
+        let jobs = self.workflows[index].jobs.clone();
+        for job in jobs {
+            self.statuses.insert(job.id, job.initial_status);
+        }
     }
 }
 
@@ -413,11 +354,11 @@ pub struct WorkflowsSpace {
 }
 
 impl WorkflowsSpace {
-    fn build_graph(preset: &WorkflowPreset, runtime: &SharedWorkflowRuntime) -> (Vec<FlowNode>, Vec<FlowEdge>) {
-        let mut nodes = Vec::with_capacity(preset.jobs.len());
+    fn build_graph(doc: &WorkflowDoc, runtime: &SharedWorkflowRuntime) -> (Vec<FlowNode>, Vec<FlowEdge>) {
+        let mut nodes = Vec::with_capacity(doc.jobs.len());
         let mut edges = Vec::new();
 
-        for job in preset.jobs {
+        for job in &doc.jobs {
             let (node_type, width, height, handles) = match job.kind {
                 NodeKind::Trigger => (
                     "gh_trigger",
@@ -445,23 +386,23 @@ impl WorkflowsSpace {
                 ),
             };
 
-            let mut node = FlowNode::new(job.id, job.x, job.y)
-                .label(job.title)
+            let mut node = FlowNode::new(job.id.clone(), job.x, job.y)
+                .label(job.title.clone())
                 .node_type(node_type)
                 .size(width, height)
                 .handles(handles);
-            if job.id == preset.default_selected {
+            if job.id == doc.default_selected {
                 node.selected = true;
             }
             nodes.push(node);
 
-            let dst_status = runtime.status(job.id);
-            for dep in job.needs {
+            let dst_status = runtime.status(&job.id);
+            for dep in &job.needs {
                 let src_status = runtime.status(dep);
                 let (color, animated) = edge_visual_for_statuses(src_status, dst_status);
                 let edge_id = format!("needs-{dep}-{}", job.id);
                 edges.push(
-                    FlowEdge::new(edge_id, *dep, job.id)
+                    FlowEdge::new(edge_id, dep.clone(), job.id.clone())
                         .edge_type(EdgeType::SmoothStep {
                             border_radius: 12.0,
                             offset: 24.0,
@@ -479,11 +420,11 @@ impl WorkflowsSpace {
 
     fn sync_edges_from_runtime(&self, cx: &mut Context<Self>) {
         let rt = self.runtime.borrow();
-        let preset = &PRESETS[rt.preset_index];
+        let doc = rt.active();
         self.state.update(cx, |state, cx| {
-            for job in preset.jobs {
-                let dst_status = rt.status(job.id);
-                for dep in job.needs {
+            for job in &doc.jobs {
+                let dst_status = rt.status(&job.id);
+                for dep in &job.needs {
                     let src_status = rt.status(dep);
                     let (color, animated) = edge_visual_for_statuses(src_status, dst_status);
                     let edge_id: SharedString = format!("needs-{dep}-{}", job.id).into();
@@ -496,21 +437,23 @@ impl WorkflowsSpace {
         self.flow.update(cx, |_, cx| cx.notify());
     }
 
-    fn load_preset(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn load_workflow(&mut self, index: usize, cx: &mut Context<Self>) {
         self.simulating = false;
         self.sim_task = None;
         self.gate_wait_steps = 0;
-        let next_rt = SharedWorkflowRuntime::from_preset(index);
-        let (nodes, edges) = Self::build_graph(&PRESETS[index], &next_rt);
-        *self.runtime.borrow_mut() = next_rt;
+        let (nodes, edges) = {
+            let mut rt = self.runtime.borrow_mut();
+            rt.reset_statuses_for(index);
+            Self::build_graph(rt.active(), &rt)
+        };
         self.state.update(cx, |state, cx| {
             state.push_undo();
             state.set_nodes(nodes);
             state.set_edges(edges);
             state.set_viewport(Viewport {
-                x: 20.0,
+                x: 24.0,
                 y: 96.0,
-                zoom: 0.70,
+                zoom: 0.72,
             });
             cx.notify();
         });
@@ -548,16 +491,14 @@ impl WorkflowsSpace {
         self.gate_wait_steps = 0;
         {
             let mut rt = self.runtime.borrow_mut();
-            let preset = &PRESETS[rt.preset_index];
-            for job in preset.jobs {
+            let jobs = rt.active().jobs.clone();
+            for job in &jobs {
                 let initial = match job.kind {
                     NodeKind::Trigger => JobStatus::Passed,
                     NodeKind::Job => {
                         let only_trigger_dep = !job.needs.is_empty()
                             && job.needs.iter().all(|dep| {
-                                preset
-                                    .jobs
-                                    .iter()
+                                jobs.iter()
                                     .any(|j| j.id == *dep && j.kind == NodeKind::Trigger)
                             });
                         if only_trigger_dep {
@@ -568,7 +509,7 @@ impl WorkflowsSpace {
                     }
                     NodeKind::ApprovalGate => JobStatus::Queued,
                 };
-                rt.statuses.insert(job.id.to_string(), initial);
+                rt.statuses.insert(job.id.clone(), initial);
             }
         }
         self.sync_edges_from_runtime(cx);
@@ -580,10 +521,10 @@ impl WorkflowsSpace {
         let mut changed = false;
         {
             let mut rt = self.runtime.borrow_mut();
-            let preset = &PRESETS[rt.preset_index];
-            for job in preset.jobs {
-                if rt.status(job.id) == JobStatus::WaitingApproval {
-                    rt.statuses.insert(job.id.to_string(), JobStatus::Passed);
+            let ids: Vec<String> = rt.active().jobs.iter().map(|j| j.id.clone()).collect();
+            for id in ids {
+                if rt.status(&id) == JobStatus::WaitingApproval {
+                    rt.statuses.insert(id, JobStatus::Passed);
                     changed = true;
                 }
             }
@@ -602,21 +543,21 @@ impl WorkflowsSpace {
 
         {
             let mut rt = self.runtime.borrow_mut();
-            let preset = &PRESETS[rt.preset_index];
+            let jobs = rt.active().jobs.clone();
             let snapshot = rt.statuses.clone();
 
-            for job in preset.jobs {
-                let current = snapshot.get(job.id).copied().unwrap_or(JobStatus::Queued);
+            for job in &jobs {
+                let current = snapshot.get(&job.id).copied().unwrap_or(JobStatus::Queued);
                 match current {
                     JobStatus::Passed | JobStatus::Failed => {}
                     JobStatus::Running { progress } => {
                         any_active = true;
                         let next_pct = progress.saturating_add(28);
                         if next_pct >= 100 {
-                            rt.statuses.insert(job.id.to_string(), JobStatus::Passed);
+                            rt.statuses.insert(job.id.clone(), JobStatus::Passed);
                         } else {
                             rt.statuses.insert(
-                                job.id.to_string(),
+                                job.id.clone(),
                                 JobStatus::Running { progress: next_pct },
                             );
                         }
@@ -627,23 +568,24 @@ impl WorkflowsSpace {
                         if self.auto_approve_in_sim {
                             self.gate_wait_steps = self.gate_wait_steps.saturating_add(1);
                             if self.gate_wait_steps >= 2 {
-                                rt.statuses.insert(job.id.to_string(), JobStatus::Passed);
+                                rt.statuses.insert(job.id.clone(), JobStatus::Passed);
                                 self.gate_wait_steps = 0;
                                 changed = true;
                             }
                         }
                     }
                     JobStatus::Queued => {
-                        let deps_passed = job.needs.iter().all(|dep| {
-                            snapshot.get(*dep).copied() == Some(JobStatus::Passed)
-                        });
+                        let deps_passed = job
+                            .needs
+                            .iter()
+                            .all(|dep| snapshot.get(dep).copied() == Some(JobStatus::Passed));
                         if deps_passed {
                             let next_status = match job.kind {
                                 NodeKind::Trigger => JobStatus::Passed,
                                 NodeKind::Job => JobStatus::Running { progress: 22 },
                                 NodeKind::ApprovalGate => JobStatus::WaitingApproval,
                             };
-                            rt.statuses.insert(job.id.to_string(), next_status);
+                            rt.statuses.insert(job.id.clone(), next_status);
                             changed = true;
                             any_active = true;
                         }
@@ -665,12 +607,12 @@ impl WorkflowsSpace {
             .selected_node_id()
             .map(|id| id.to_string());
         let rt = self.runtime.borrow();
-        let preset = &PRESETS[rt.preset_index];
-        let job_id = selected_id.unwrap_or_else(|| preset.default_selected.to_string());
-        let Some(job) = rt.find_job(&job_id).or_else(|| preset.jobs.first()) else {
+        let doc = rt.active();
+        let job_id = selected_id.unwrap_or_else(|| doc.default_selected.clone());
+        let Some(job) = rt.find_job(&job_id).or_else(|| doc.jobs.first()) else {
             return div().into_any_element();
         };
-        let status = rt.status(job.id);
+        let status = rt.status(&job.id);
         let accent = status.accent();
         let is_waiting = status == JobStatus::WaitingApproval;
 
@@ -730,14 +672,14 @@ impl WorkflowsSpace {
                                 div()
                                     .text_xs()
                                     .text_color(tokens.fg)
-                                    .child(step.name),
+                                    .child(step.name.clone()),
                             ),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(tokens.muted)
-                            .child(step.duration),
+                            .child(step.duration.clone()),
                     ),
             );
         }
@@ -746,9 +688,14 @@ impl WorkflowsSpace {
             "jobs:\n  {}:\n    runs-on: {}\n    needs: {}",
             job.id, job.runner, needs_text
         );
+        let source_tag = if doc.from_disk {
+            "PARSED FROM DISK YAML"
+        } else {
+            "JOB INSPECTOR"
+        };
 
         let mut panel = v_flex()
-            .w(px(292.0))
+            .w(px(296.0))
             .h_full()
             .p_3()
             .gap_3()
@@ -767,7 +714,7 @@ impl WorkflowsSpace {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(tokens.muted)
-                                    .child("JOB INSPECTOR"),
+                                    .child(source_tag),
                             )
                             .child(
                                 div()
@@ -786,13 +733,13 @@ impl WorkflowsSpace {
                             .text_sm()
                             .font_weight(FontWeight::BOLD)
                             .text_color(tokens.fg_strong)
-                            .child(job.title),
+                            .child(job.title.clone()),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(tokens.muted)
-                            .child(format!("{} · {}", preset.file, job.runner)),
+                            .child(format!("{} · {}", doc.file, job.runner)),
                     ),
             )
             .child(
@@ -848,12 +795,17 @@ impl WorkflowsSpace {
                     .child("Approve & Deploy to Production"),
             );
         } else if job.kind == NodeKind::Job {
-            let selected_job_id = job.id;
+            let selected_job_id = job.id.clone();
             let (btn_label, btn_color, next_status) = match status {
-                JobStatus::Failed => ("Re-run Failed Job", ACCENT_BLUE, JobStatus::Running { progress: 15 }),
-                JobStatus::Queued | JobStatus::Running { .. } | JobStatus::WaitingApproval | JobStatus::Passed => {
-                    ("Simulate Job Failure", ACCENT_ROSE, JobStatus::Failed)
-                }
+                JobStatus::Failed => (
+                    "Re-run Failed Job",
+                    ACCENT_BLUE,
+                    JobStatus::Running { progress: 15 },
+                ),
+                JobStatus::Queued
+                | JobStatus::Running { .. }
+                | JobStatus::WaitingApproval
+                | JobStatus::Passed => ("Simulate Job Failure", ACCENT_ROSE, JobStatus::Failed),
             };
             panel = panel.child(
                 div()
@@ -870,7 +822,7 @@ impl WorkflowsSpace {
                         this.runtime
                             .borrow_mut()
                             .statuses
-                            .insert(selected_job_id.to_string(), next_status);
+                            .insert(selected_job_id.clone(), next_status);
                         match next_status {
                             JobStatus::Running { .. } => {
                                 this.simulating = true;
@@ -917,8 +869,12 @@ fn render_workflow_node(
     let job = runtime.find_job(node.id.as_ref());
     let accent = status.accent();
     let kind = job.map(|j| j.kind).unwrap_or(NodeKind::Job);
-    let runner = job.map(|j| j.runner).unwrap_or("ubuntu-latest");
-    let duration = job.map(|j| j.duration).unwrap_or("—");
+    let runner = job
+        .map(|j| j.runner.clone())
+        .unwrap_or_else(|| "ubuntu-latest".to_string());
+    let duration = job
+        .map(|j| j.duration.clone())
+        .unwrap_or_else(|| "—".to_string());
     let step_count = job.map(|j| j.steps.len()).unwrap_or(0);
 
     let accent_hsla: gpui_kit::Hsla = rgb(accent).into();
@@ -1046,10 +1002,13 @@ impl Render for WorkflowsSpace {
         let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
         let (title, subtitle) = {
             let rt = self.runtime.borrow();
-            let preset = &PRESETS[rt.preset_index];
+            let doc = rt.active();
             (
-                format!("GitHub Actions · {}", preset.title),
-                format!("{} — click any job to inspect steps, or click Simulate Run.", preset.trigger_summary),
+                format!("GitHub Actions · {}", doc.title),
+                format!(
+                    "{} — click any job to inspect steps, Simulate Run, or Load Disk YAML.",
+                    doc.trigger_summary
+                ),
             )
         };
         let banner = info_banner(&title, &subtitle, &tokens);
@@ -1062,7 +1021,9 @@ impl Render for WorkflowsSpace {
             &tokens,
         );
 
-        let mut root = h_flex().size_full().child(div().flex_1().h_full().child(canvas));
+        let mut root = h_flex()
+            .size_full()
+            .child(div().flex_1().h_full().child(canvas));
         if self.show_inspector {
             root = root.child(self.render_steps_inspector(&tokens, cx));
         }
@@ -1076,18 +1037,20 @@ impl Dashboard for WorkflowsSpace {
     const ID: &'static str = ID;
     const TITLE: &'static str = "GitHub Workflows";
     const DESCRIPTION: &'static str =
-        "Visualize GitHub Actions .github/workflows/*.yml DAGs with live wave execution & steps inspector";
+        "Visualize GitHub Actions .github/workflows/*.yml DAGs (presets & real disk YAML) with live simulation";
 
     fn settings() -> BoardSettings {
         BoardSettings {
-            description: "Visualizes GitHub Actions workflows as interactive DAGs: triggers, parallel matrix jobs, needs: dependencies, approval gates, live execution animation, and a per-job Steps Inspector.",
+            description: "Visualizes GitHub Actions workflows as interactive DAGs, including real .github/workflows/*.yml files parsed directly from disk with topological auto-layout.",
             ..Default::default()
         }
     }
 
     fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let initial_rt = SharedWorkflowRuntime::from_preset(0);
-        let (nodes, edges) = Self::build_graph(&PRESETS[0], &initial_rt);
+        let mut workflows = builtin_workflows();
+        workflows.extend(discover_local_workflows());
+        let initial_rt = SharedWorkflowRuntime::new(workflows, 0);
+        let (nodes, edges) = Self::build_graph(initial_rt.active(), &initial_rt);
         let runtime = Rc::new(RefCell::new(initial_rt));
 
         let state = cx.new(|_| {
@@ -1145,10 +1108,42 @@ impl Dashboard for WorkflowsSpace {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let next_preset_idx = (self.runtime.borrow().preset_index + 1) % PRESETS.len();
-        let next_preset_label = PRESETS[next_preset_idx].title;
-        let sim_label = if self.simulating { "Running…" } else { "Simulate Run" };
-        let inspector_label = if self.show_inspector { "Hide Steps" } else { "Show Steps" };
+        let (next_idx, next_title, next_disk_idx, disk_count, is_disk) = {
+            let rt = self.runtime.borrow();
+            let total = rt.workflows.len();
+            let next_idx = (rt.active_index + 1) % total;
+            let next_title = rt.workflows[next_idx].title.clone();
+            let disk_indices: Vec<usize> = rt
+                .workflows
+                .iter()
+                .enumerate()
+                .filter(|(_, w)| w.from_disk)
+                .map(|(i, _)| i)
+                .collect();
+            let next_disk = disk_indices
+                .iter()
+                .copied()
+                .find(|&i| i > rt.active_index)
+                .or_else(|| disk_indices.first().copied());
+            (
+                next_idx,
+                next_title,
+                next_disk,
+                disk_indices.len(),
+                rt.active().from_disk,
+            )
+        };
+
+        let sim_label = if self.simulating {
+            "Running…"
+        } else {
+            "Simulate Run"
+        };
+        let inspector_label = if self.show_inspector {
+            "Hide Steps"
+        } else {
+            "Show Steps"
+        };
 
         let sim_btn = action::toolbar_button(
             "wf-simulate",
@@ -1178,13 +1173,13 @@ impl Dashboard for WorkflowsSpace {
         let switch_btn = action::toolbar_button(
             "wf-switch",
             IconName::GitBranch,
-            "Switch to the next GitHub Actions workflow preset",
+            "Cycle to the next workflow",
             (Intent::Neutral, false),
             cx,
         )
-        .label(format!("Switch: {next_preset_label}"))
+        .label(format!("Next: {next_title}"))
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.load_preset(next_preset_idx, cx);
+            this.load_workflow(next_idx, cx);
         }));
 
         let inspector_btn = action::toolbar_button(
@@ -1211,23 +1206,36 @@ impl Dashboard for WorkflowsSpace {
         .label("Fit View")
         .on_click(cx.listener(|this, _, _, cx| {
             this.state.update(cx, |s, cx| {
-                s.fit_view(
-                    DEFAULT_FIT_PADDING,
-                    DEFAULT_FIT_WIDTH,
-                    DEFAULT_FIT_HEIGHT,
-                );
+                s.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
                 cx.notify();
             });
             cx.notify();
         }));
 
+        let mut row = h_flex()
+            .items_center()
+            .gap_1()
+            .child(sim_btn)
+            .child(approve_btn);
+
+        if let Some(disk_idx) = next_disk_idx {
+            let disk_btn = action::toolbar_button(
+                "wf-disk-yaml",
+                IconName::FileText,
+                "Load real .github/workflows/*.yml parsed from local workspace",
+                (Intent::Neutral, false),
+                cx,
+            )
+            .label(format!("Disk YAML ({disk_count})"))
+            .latched(is_disk)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.load_workflow(disk_idx, cx);
+            }));
+            row = row.child(disk_btn);
+        }
+
         Some(
-            h_flex()
-                .items_center()
-                .gap_1()
-                .child(sim_btn)
-                .child(approve_btn)
-                .child(switch_btn)
+            row.child(switch_btn)
                 .child(inspector_btn)
                 .child(fit_btn)
                 .into_any_element(),
@@ -1251,7 +1259,7 @@ impl Dashboard for WorkflowsSpace {
     }
 
     fn reload(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let idx = self.runtime.borrow().preset_index;
-        self.load_preset(idx, cx);
+        let idx = self.runtime.borrow().active_index;
+        self.load_workflow(idx, cx);
     }
 }
