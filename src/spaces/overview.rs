@@ -89,19 +89,22 @@ impl OverviewSpace {
                 .stroke_width(2.0),
             FlowEdge::new("e1-3", "1", "3")
                 .label("animated flow")
+                .animated(true)
                 .color(ACCENT_EMERALD)
                 .stroke_width(2.0),
             FlowEdge::new("e3-4", "3", "4")
                 .edge_type(EdgeType::Straight)
-                .label("straight")
+                .label("dashed note")
+                .dashed(true)
                 .color(ACCENT_AMBER)
                 .stroke_width(2.0),
             FlowEdge::new("e2-5", "2", "5")
                 .edge_type(EdgeType::SmoothStep {
-                    border_radius: 10.0,
+                    border_radius: 12.0,
                     offset: 20.0,
                 })
                 .label("smooth step")
+                .animated(true)
                 .color(ACCENT_VIOLET)
                 .stroke_width(2.0),
             FlowEdge::new("e3-6", "3", "6")
@@ -288,6 +291,25 @@ impl Dashboard for OverviewSpace {
             cx.notify();
         }));
 
+        let animate_btn = action::toolbar_button(
+            "overview-animate",
+            IconName::Play,
+            "Toggle animation on all edges",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Toggle Animate")
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.state.update(cx, |state, cx| {
+                let any_static = state.edges.iter().any(|edge| !edge.animated);
+                for edge in &mut state.edges {
+                    edge.animated = any_static;
+                }
+                cx.notify();
+            });
+            cx.notify();
+        }));
+
         let reset_btn = action::toolbar_button(
             "overview-reset",
             IconName::RotateCcw,
@@ -304,6 +326,7 @@ impl Dashboard for OverviewSpace {
             h_flex()
                 .gap_1()
                 .child(pattern_btn)
+                .child(animate_btn)
                 .child(fit_btn)
                 .child(reset_btn)
                 .into_any_element(),

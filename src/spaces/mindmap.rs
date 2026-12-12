@@ -50,8 +50,8 @@ impl MindMapSpace {
                 .node_type("root")
                 .size(170.0, 56.0)
                 .handles(vec![
-                    HandleDef::source(HandlePosition::Right),
-                    HandleDef::source(HandlePosition::Left),
+                    HandleDef::source(HandlePosition::Right).id("right"),
+                    HandleDef::source(HandlePosition::Left).id("left"),
                 ]),
             // Right branches
             FlowNode::new("r1", 700.0, 90.0)
@@ -152,6 +152,7 @@ impl MindMapSpace {
                 .color(ACCENT_VIOLET)
                 .stroke_width(2.5),
             FlowEdge::new("e-root-l1", "root", "l1")
+                .source_handle("left")
                 .color(ACCENT_AMBER)
                 .stroke_width(2.5),
             FlowEdge::new("e-l1-a", "l1", "l1-a")
@@ -161,6 +162,7 @@ impl MindMapSpace {
                 .color(ACCENT_AMBER)
                 .stroke_width(2.0),
             FlowEdge::new("e-root-l2", "root", "l2")
+                .source_handle("left")
                 .color(ACCENT_ROSE)
                 .stroke_width(2.5),
             FlowEdge::new("e-l2-a", "l2", "l2-a")

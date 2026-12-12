@@ -114,25 +114,29 @@ impl EdgeTypesSpace {
         let edges = vec![
             FlowEdge::new("e-bezier", "src-bezier", "dst-bezier")
                 .edge_type(EdgeType::Bezier { curvature: 0.35 })
-                .label("Bezier (0.35)")
+                .label("Bezier Animated")
+                .animated(true)
                 .color(ACCENT_BLUE)
                 .stroke_width(2.5),
             FlowEdge::new("e-step", "src-step", "dst-step")
                 .edge_type(EdgeType::SmoothStep {
-                    border_radius: 12.0,
+                    border_radius: 14.0,
                     offset: 24.0,
                 })
-                .label("SmoothStep (r=12)")
+                .label("SmoothStep (r=14)")
+                .animated(true)
                 .color(ACCENT_VIOLET)
                 .stroke_width(2.5),
             FlowEdge::new("e-straight", "src-straight", "dst-straight")
                 .edge_type(EdgeType::Straight)
-                .label("Straight")
+                .label("Straight Dashed")
+                .dashed(true)
                 .color(ACCENT_EMERALD)
                 .stroke_width(2.5),
             FlowEdge::new("e-valid", "validated-src", "valid-target")
                 .edge_type(EdgeType::Bezier { curvature: 0.25 })
                 .label("allowed")
+                .animated(true)
                 .color(ACCENT_CYAN)
                 .stroke_width(2.0),
         ];
