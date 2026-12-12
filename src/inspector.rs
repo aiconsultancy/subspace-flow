@@ -2,7 +2,7 @@
 //! Allows live editing of edge curve type, animation (marching ants), dashed
 //! stroke, stroke width, color swatch, and deletion, plus node inspection.
 
-use gpui_flow::{EdgeType, FlowState};
+use gpui_flow::{EdgeType, FlowState, MarkerType};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement as _,
@@ -114,6 +114,82 @@ pub fn render_inspector<V: 'static>(
                 |e| e.dashed = !e.dashed,
             ));
 
+        let marker_start_row = h_flex()
+            .gap_1()
+            .child(segment_button(
+                "insp-ms-none",
+                "None",
+                edge.marker_start == MarkerType::None,
+                tokens,
+                state.clone(),
+                edge_id.clone(),
+                cx,
+                |e| e.marker_start = MarkerType::None,
+            ))
+            .child(segment_button(
+                "insp-ms-diamond",
+                "Diamond",
+                edge.marker_start == MarkerType::Diamond,
+                tokens,
+                state.clone(),
+                edge_id.clone(),
+                cx,
+                |e| e.marker_start = MarkerType::Diamond,
+            ))
+            .child(segment_button(
+                "insp-ms-arrow",
+                "Arrow",
+                edge.marker_start == MarkerType::ArrowClosed,
+                tokens,
+                state.clone(),
+                edge_id.clone(),
+                cx,
+                |e| e.marker_start = MarkerType::ArrowClosed,
+            ));
+
+        let marker_end_row = h_flex()
+            .gap_1()
+            .child(segment_button(
+                "insp-me-closed",
+                "Closed",
+                edge.marker_end == MarkerType::ArrowClosed,
+                tokens,
+                state.clone(),
+                edge_id.clone(),
+                cx,
+                |e| e.marker_end = MarkerType::ArrowClosed,
+            ))
+            .child(segment_button(
+                "insp-me-open",
+                "Open",
+                edge.marker_end == MarkerType::ArrowOpen,
+                tokens,
+                state.clone(),
+                edge_id.clone(),
+                cx,
+                |e| e.marker_end = MarkerType::ArrowOpen,
+            ))
+            .child(segment_button(
+                "insp-me-diamond",
+                "Diamond",
+                edge.marker_end == MarkerType::Diamond,
+                tokens,
+                state.clone(),
+                edge_id.clone(),
+                cx,
+                |e| e.marker_end = MarkerType::Diamond,
+            ))
+            .child(segment_button(
+                "insp-me-none",
+                "Off",
+                edge.marker_end == MarkerType::None,
+                tokens,
+                state.clone(),
+                edge_id.clone(),
+                cx,
+                |e| e.marker_end = MarkerType::None,
+            ));
+
         let width_row = h_flex().gap_1().children(STROKE_WIDTHS.iter().enumerate().map(
             |(idx, &w)| {
                 let active = (current_width - w).abs() < 0.2;
@@ -216,6 +292,8 @@ pub fn render_inspector<V: 'static>(
                     ),
             )
             .child(section("CURVE TYPE", curve_row.into_any_element(), tokens))
+            .child(section("START MARKER", marker_start_row.into_any_element(), tokens))
+            .child(section("END MARKER", marker_end_row.into_any_element(), tokens))
             .child(section("ANIMATION & STROKE", style_row.into_any_element(), tokens))
             .child(section("STROKE WIDTH", width_row.into_any_element(), tokens))
             .child(section("COLOR", swatch_row.into_any_element(), tokens))
