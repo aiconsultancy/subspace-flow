@@ -1,0 +1,12 @@
+{
+  "title": "Force Layout Space: Clustered Start vs Settled Collision-Free Mesh",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "before.png"
+    },
+    {
+      "image": "after.png"
+    }
+  ]
+}
