@@ -54,7 +54,8 @@ impl SubflowsSpace {
             .label("Nested Sub-Group B.2")
             .node_type("group_emerald")
             .size(314.0, 190.0)
-            .z_index(-5);
+            .z_index(-5)
+            .parent("group-b");
         group_b_inner.connectable = false;
 
         let nodes = vec![
@@ -67,6 +68,7 @@ impl SubflowsSpace {
                 .node_type("child_blue")
                 .size(165.0, 56.0)
                 .z_index(1)
+                .parent("group-a")
                 .handles(vec![
                     HandleDef::source(HandlePosition::Bottom),
                     HandleDef::source(HandlePosition::Right),
@@ -76,6 +78,7 @@ impl SubflowsSpace {
                 .node_type("child_blue")
                 .size(185.0, 56.0)
                 .z_index(1)
+                .parent("group-a")
                 .handles(vec![
                     HandleDef::target(HandlePosition::Top),
                     HandleDef::source(HandlePosition::Right),
@@ -86,6 +89,7 @@ impl SubflowsSpace {
                 .node_type("child_violet")
                 .size(160.0, 56.0)
                 .z_index(1)
+                .parent("group-b")
                 .handles(vec![
                     HandleDef::target(HandlePosition::Left),
                     HandleDef::source(HandlePosition::Bottom),
@@ -95,6 +99,7 @@ impl SubflowsSpace {
                 .node_type("child_emerald")
                 .size(150.0, 56.0)
                 .z_index(2)
+                .parent("group-b-inner")
                 .handles(vec![
                     HandleDef::target(HandlePosition::Top),
                     HandleDef::source(HandlePosition::Right),
@@ -104,6 +109,7 @@ impl SubflowsSpace {
                 .node_type("child_emerald")
                 .size(150.0, 56.0)
                 .z_index(2)
+                .parent("group-b-inner")
                 .handles(vec![
                     HandleDef::target(HandlePosition::Left),
                     HandleDef::source(HandlePosition::Right),
@@ -123,6 +129,7 @@ impl SubflowsSpace {
                 .stroke_width(2.0),
             FlowEdge::new("e-a1-b1", "a1", "b1")
                 .label("cross-group")
+                .animated(true)
                 .color(ACCENT_CYAN)
                 .stroke_width(2.0),
             FlowEdge::new("e-a2-b2", "a2", "b2")
@@ -131,6 +138,7 @@ impl SubflowsSpace {
                     offset: 20.0,
                 })
                 .label("validated")
+                .animated(true)
                 .color(ACCENT_EMERALD)
                 .stroke_width(2.0),
             FlowEdge::new("e-b1-b2", "b1", "b2")
@@ -163,6 +171,7 @@ impl SubflowsSpace {
                     .node_type("child_emerald")
                     .size(155.0, 56.0)
                     .z_index(2)
+                    .parent("group-b-inner")
                     .handles(vec![
                         HandleDef::target(HandlePosition::Top),
                         HandleDef::source(HandlePosition::Right),
@@ -236,8 +245,8 @@ impl Render for SubflowsSpace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
         let banner = info_banner(
-            "Subflows & Nested Groups",
-            "Layered group containers (z-index) with nested sub-groups and cross-group edges.",
+            "Subflows & Parent-Child Groups",
+            "Drag any group container (Group A, Group B, or Nested Sub-Group B.2) to move all of its child nodes together.",
             &tokens,
         );
 
