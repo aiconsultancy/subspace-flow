@@ -1,0 +1,12 @@
+{
+  "title": "Mind Map: Live Inline Node Label Editor (GPUI Kit InputState)",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "before.png"
+    },
+    {
+      "image": "after.png"
+    }
+  ]
+}
