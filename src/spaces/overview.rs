@@ -21,7 +21,7 @@ use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET, DEFAULT_FIT_HEIGHT,
     DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell, dashboard_key_context,
     flow_status, info_banner, next_pattern, node_display_label, pattern_label, render_accent_node,
-    sync_flow_theme,
+    render_node_toolbar, sync_flow_theme,
 };
 use crate::inspector::render_inspector;
 
@@ -250,6 +250,7 @@ impl Dashboard for OverviewSpace {
                 .node_renderer("sink", |node, _w, cx| {
                     render_accent_node(node, ACCENT_ROSE, "SINK", Some("Terminal"), cx)
                 })
+                .node_toolbar(|node, state, _w, cx| render_node_toolbar(node, state, cx))
         });
 
         let controls = cx.new(|_| {

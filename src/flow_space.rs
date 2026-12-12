@@ -1,10 +1,11 @@
 //! Shared helpers for Spaces backed by `gpui-flow`: theme synchronization,
 //! node cards, status summaries, canvas overlays, and standard keyboard help.
 
-use gpui_flow::{BackgroundPattern, Controls, FlowGraph, FlowNode, FlowState, Minimap};
+use gpui_flow::{BackgroundPattern, Controls, FlowGraph, FlowNode, FlowPoint, FlowState, Minimap};
 use gpui_kit::{
-    AnyElement, App, Div, Entity, FontWeight, Hsla, IntoElement as _, KeyContext, OperatingSystem,
-    ParentElement as _, SharedString, Styled as _, div, px, rgb,
+    AnyElement, App, Div, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
+    KeyContext, MouseButton, OperatingSystem, ParentElement as _, SharedString, Styled as _, div,
+    px, rgb,
 };
 use subspace_framework::dashboard::{DASHBOARD_CONTEXT, KeyHelp, Tokens};
 
@@ -231,6 +232,92 @@ pub fn info_banner(title: &str, detail: &str, tokens: &Tokens) -> AnyElement {
                 .text_xs()
                 .text_color(tokens.muted)
                 .child(detail.to_owned()),
+        )
+        .into_any_element()
+}
+
+/// Renders a React Flow-style floating `<NodeToolbar />` pill anchored above a
+/// single selected node with Duplicate and Delete actions.
+pub fn render_node_toolbar(
+    node: &FlowNode,
+    state: &Entity<FlowState>,
+    cx: &mut App,
+) -> AnyElement {
+    let tokens = Tokens::current(cx);
+    let node_id = node.id.clone();
+    let state_dup = state.clone();
+    let state_del = state.clone();
+    let dup_id = node_id.clone();
+    let del_id = node_id.clone();
+
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .px(px(6.0))
+        .py(px(4.0))
+        .rounded(px(6.0))
+        .bg(tokens.surface)
+        .border_1()
+        .border_color(tokens.line)
+        .shadow_md()
+        .child(
+            div()
+                .id("node-tb-duplicate")
+                .cursor_pointer()
+                .px(px(7.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(tokens.fg_strong)
+                .hover(|s| s.bg(tokens.button_hover))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    state_dup.update(cx, |s, cx| {
+                        let Some(orig) = s.get_node(&dup_id).cloned() else {
+                            return;
+                        };
+                        s.push_undo();
+                        let new_id = format!("{}-copy-{}", orig.id, s.nodes.len() + 1);
+                        let mut cloned = orig;
+                        cloned.id = new_id.into();
+                        cloned.position =
+                            FlowPoint::new(cloned.position.x + 28.0, cloned.position.y + 28.0);
+                        for n in &mut s.nodes {
+                            n.selected = false;
+                        }
+                        cloned.selected = true;
+                        s.nodes.push(cloned);
+                        s.rebuild_lookup();
+                        cx.notify();
+                    });
+                })
+                .child("Duplicate"),
+        )
+        .child(div().w(px(1.0)).h(px(14.0)).bg(tokens.line))
+        .child(
+            div()
+                .id("node-tb-delete")
+                .cursor_pointer()
+                .px(px(7.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(ACCENT_ROSE))
+                .hover(|s| s.bg(tokens.button_hover))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    state_del.update(cx, |s, cx| {
+                        s.push_undo();
+                        s.edges
+                            .retain(|e| e.source != del_id && e.target != del_id);
+                        s.nodes.retain(|n| n.id != del_id);
+                        s.rebuild_lookup();
+                        cx.notify();
+                    });
+                })
+                .child("Delete"),
         )
         .into_any_element()
 }
