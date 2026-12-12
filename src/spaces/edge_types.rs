@@ -21,6 +21,7 @@ use crate::flow_space::{
     DEFAULT_FIT_HEIGHT, DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell,
     dashboard_key_context, flow_status, info_banner, render_accent_node, sync_graph_theme,
 };
+use crate::inspector::render_inspector;
 
 pub const ID: &str = "edge-types";
 
@@ -59,6 +60,7 @@ pub struct EdgeTypesSpace {
     controls: Entity<Controls>,
     minimap: Entity<Minimap>,
     preset: EdgePreset,
+    show_inspector: bool,
 }
 
 impl EdgeTypesSpace {
@@ -111,6 +113,17 @@ impl EdgeTypesSpace {
                 .handles(vec![HandleDef::target(HandlePosition::Top)]),
         ];
 
+        let mut step_edge = FlowEdge::new("e-step", "src-step", "dst-step")
+            .edge_type(EdgeType::SmoothStep {
+                border_radius: 14.0,
+                offset: 24.0,
+            })
+            .label("SmoothStep (r=14)")
+            .animated(true)
+            .color(ACCENT_VIOLET)
+            .stroke_width(2.5);
+        step_edge.selected = true;
+
         let edges = vec![
             FlowEdge::new("e-bezier", "src-bezier", "dst-bezier")
                 .edge_type(EdgeType::Bezier { curvature: 0.35 })
@@ -118,15 +131,7 @@ impl EdgeTypesSpace {
                 .animated(true)
                 .color(ACCENT_BLUE)
                 .stroke_width(2.5),
-            FlowEdge::new("e-step", "src-step", "dst-step")
-                .edge_type(EdgeType::SmoothStep {
-                    border_radius: 14.0,
-                    offset: 24.0,
-                })
-                .label("SmoothStep (r=14)")
-                .animated(true)
-                .color(ACCENT_VIOLET)
-                .stroke_width(2.5),
+            step_edge,
             FlowEdge::new("e-straight", "src-straight", "dst-straight")
                 .edge_type(EdgeType::Straight)
                 .label("Straight Dashed")
@@ -199,20 +204,30 @@ impl Render for EdgeTypesSpace {
         sync_graph_theme(&self.flow, cx);
         let tokens = Tokens::current(cx);
         let banner = info_banner(
-            "Edge Types & Validation",
-            "Compare Bezier, SmoothStep, and Straight curves. Connections to 'Blocked Target' are rejected by validate_connection.",
+            "Edge Types, Reconnection & Properties",
+            "Click any edge to edit its properties in the Inspector or drag its blue endpoint rings to reconnect it.",
             &tokens,
         );
 
-        canvas_shell(
-            self.flow.clone(),
-            self.controls.clone(),
-            self.minimap.clone(),
-            Some(banner),
-            &tokens,
-        )
-        .key_context(dashboard_key_context(cx.platform_info().os, Self::ID))
-        .track_focus(&self.focus)
+        let mut layout = h_flex()
+            .key_context(dashboard_key_context(cx.platform_info().os, Self::ID))
+            .track_focus(&self.focus)
+            .size_full()
+            .min_h_0()
+            .bg(tokens.bg)
+            .child(canvas_shell(
+                self.flow.clone(),
+                self.controls.clone(),
+                self.minimap.clone(),
+                Some(banner),
+                &tokens,
+            ));
+
+        if self.show_inspector {
+            layout = layout.child(render_inspector(&self.state, &tokens, cx));
+        }
+
+        layout
     }
 }
 
@@ -296,6 +311,7 @@ impl Dashboard for EdgeTypesSpace {
             controls,
             minimap,
             preset: EdgePreset::Mixed,
+            show_inspector: true,
         }
     }
 
@@ -316,6 +332,20 @@ impl Dashboard for EdgeTypesSpace {
             this.cycle_preset(cx);
         }));
 
+        let inspector_btn = action::toolbar_button(
+            "edge-types-inspector",
+            IconName::PanelRight,
+            "Toggle edge & node properties inspector",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Inspector")
+        .latched(self.show_inspector)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.show_inspector = !this.show_inspector;
+            cx.notify();
+        }));
+
         let reset_btn = action::toolbar_button(
             "edge-types-reset",
             IconName::RotateCcw,
@@ -332,6 +362,7 @@ impl Dashboard for EdgeTypesSpace {
             h_flex()
                 .gap_1()
                 .child(preset_btn)
+                .child(inspector_btn)
                 .child(reset_btn)
                 .into_any_element(),
         )
