@@ -1,0 +1,14 @@
+{
+  "title": "GitHub Workflows: Generous Block Spacing & Live Run Picker",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "/tmp/capn-spacing-before/before.png",
+      "label": "Before (tight horizontal/vertical spacing between workflow job blocks)"
+    },
+    {
+      "image": "/tmp/capn-spacing-after/after.png",
+      "label": "After (airy 330px column & 190px row gutters + live Run Picker)"
+    }
+  ]
+}
