@@ -39,7 +39,12 @@ pub fn hsla_to_u32(color: Hsla) -> u32 {
     (r << 16) | (g << 8) | b
 }
 
-pub fn sync_graph_theme(flow: &Entity<FlowGraph>, cx: &mut App) {
+pub fn sync_flow_theme(
+    flow: &Entity<FlowGraph>,
+    controls: &Entity<Controls>,
+    minimap: &Entity<Minimap>,
+    cx: &mut App,
+) -> Tokens {
     let tokens = Tokens::current(cx);
     let bg = hsla_to_u32(tokens.bg);
     let grid = hsla_to_u32(tokens.line);
@@ -48,6 +53,17 @@ pub fn sync_graph_theme(flow: &Entity<FlowGraph>, cx: &mut App) {
     flow.update(cx, |graph, _| {
         graph.set_theme_colors(bg, grid, node_bg, node_border);
     });
+    let surface = hsla_to_u32(tokens.surface);
+    let fg = hsla_to_u32(tokens.fg);
+    let hover = hsla_to_u32(tokens.button_hover);
+    let accent = hsla_to_u32(tokens.accent);
+    controls.update(cx, |ctrl, _| {
+        ctrl.set_theme_colors(surface, node_border, fg, hover, accent);
+    });
+    minimap.update(cx, |mm, _| {
+        mm.set_theme_colors(surface, node_border);
+    });
+    tokens
 }
 
 pub fn dashboard_key_context(os: OperatingSystem, id: &'static str) -> KeyContext {

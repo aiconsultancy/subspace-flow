@@ -20,7 +20,7 @@ use subspace_framework::lucide::IconName;
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_VIOLET, DEFAULT_FIT_HEIGHT,
     DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell, dashboard_key_context,
-    flow_status, info_banner, node_display_label, render_accent_node, sync_graph_theme,
+    flow_status, info_banner, node_display_label, render_accent_node, sync_flow_theme,
 };
 
 pub const ID: &str = "subflows";
@@ -234,8 +234,7 @@ impl Focusable for SubflowsSpace {
 
 impl Render for SubflowsSpace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        sync_graph_theme(&self.flow, cx);
-        let tokens = Tokens::current(cx);
+        let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
         let banner = info_banner(
             "Subflows & Nested Groups",
             "Layered group containers (z-index) with nested sub-groups and cross-group edges.",
