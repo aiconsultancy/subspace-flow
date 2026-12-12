@@ -1,7 +1,10 @@
 //! Shared helpers for Spaces backed by `gpui-flow`: theme synchronization,
 //! node cards, status summaries, canvas overlays, and standard keyboard help.
 
-use gpui_flow::{BackgroundPattern, Controls, FlowGraph, FlowNode, FlowPoint, FlowState, Minimap};
+use gpui_flow::{
+    BackgroundPattern, ContextMenuState, Controls, FlowGraph, FlowNode, FlowPoint, FlowState,
+    Minimap,
+};
 use gpui_kit::{
     AnyElement, App, Div, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
     KeyContext, MouseButton, OperatingSystem, ParentElement as _, SharedString, Styled as _, div,
@@ -321,5 +324,190 @@ pub fn render_node_toolbar(
                 })
                 .child("Delete"),
         )
+        .into_any_element()
+}
+
+/// Renders a Subspace-styled right-click context menu for either a targeted
+/// node (`Duplicate`, `Copy`, `Delete`, `Fit View`) or the canvas background
+/// (`Paste`, `Select All`, `Fit View`).
+pub fn render_context_menu(
+    menu: &ContextMenuState,
+    state: &Entity<FlowState>,
+    cx: &mut App,
+) -> AnyElement {
+    let tokens = Tokens::current(cx);
+    let mut panel = div()
+        .flex()
+        .flex_col()
+        .w(px(184.0))
+        .p(px(4.0))
+        .gap(px(2.0))
+        .rounded(px(8.0))
+        .bg(tokens.surface)
+        .border_1()
+        .border_color(tokens.line)
+        .shadow_lg();
+
+    if let Some(ref target_id) = menu.node_id {
+        let label = state
+            .read(cx)
+            .get_node(target_id)
+            .map(node_display_label)
+            .unwrap_or_else(|| target_id.to_string());
+        panel = panel.child(
+            div()
+                .px(px(8.0))
+                .py(px(4.0))
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tokens.muted)
+                .child(format!("NODE · {label}")),
+        );
+
+        let st_dup = state.clone();
+        panel = panel.child(menu_row(
+            "ctx-dup",
+            "Duplicate Node",
+            "⌘D",
+            tokens.fg_strong,
+            &tokens,
+            move |cx| {
+                st_dup.update(cx, |s, cx| {
+                    if s.copy_selected() > 0 {
+                        s.paste_clipboard();
+                    }
+                    s.context_menu = None;
+                    cx.notify();
+                });
+            },
+        ));
+
+        let st_copy = state.clone();
+        panel = panel.child(menu_row(
+            "ctx-copy",
+            "Copy Node",
+            "⌘C",
+            tokens.fg_strong,
+            &tokens,
+            move |cx| {
+                st_copy.update(cx, |s, cx| {
+                    s.copy_selected();
+                    s.context_menu = None;
+                    cx.notify();
+                });
+            },
+        ));
+
+        let st_del = state.clone();
+        let del_id = target_id.clone();
+        panel = panel.child(menu_row(
+            "ctx-del",
+            "Delete Node",
+            "⌫",
+            rgb(ACCENT_ROSE).into(),
+            &tokens,
+            move |cx| {
+                st_del.update(cx, |s, cx| {
+                    s.push_undo();
+                    s.edges.retain(|e| e.source != del_id && e.target != del_id);
+                    s.nodes.retain(|n| n.id != del_id);
+                    s.rebuild_lookup();
+                    s.context_menu = None;
+                    cx.notify();
+                });
+            },
+        ));
+    } else {
+        panel = panel.child(
+            div()
+                .px(px(8.0))
+                .py(px(4.0))
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tokens.muted)
+                .child("CANVAS"),
+        );
+
+        let st_paste = state.clone();
+        panel = panel.child(menu_row(
+            "ctx-paste",
+            "Paste",
+            "⌘V",
+            tokens.fg_strong,
+            &tokens,
+            move |cx| {
+                st_paste.update(cx, |s, cx| {
+                    s.paste_clipboard();
+                    s.context_menu = None;
+                    cx.notify();
+                });
+            },
+        ));
+
+        let st_all = state.clone();
+        panel = panel.child(menu_row(
+            "ctx-all",
+            "Select All",
+            "⌘A",
+            tokens.fg_strong,
+            &tokens,
+            move |cx| {
+                st_all.update(cx, |s, cx| {
+                    s.select_all();
+                    s.context_menu = None;
+                    cx.notify();
+                });
+            },
+        ));
+    }
+
+    let st_fit = state.clone();
+    panel = panel
+        .child(div().h(px(1.0)).w_full().my(px(2.0)).bg(tokens.line))
+        .child(menu_row(
+            "ctx-fit",
+            "Fit View",
+            "",
+            tokens.fg_strong,
+            &tokens,
+            move |cx| {
+                st_fit.update(cx, |s, cx| {
+                    s.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
+                    s.context_menu = None;
+                    cx.notify();
+                });
+            },
+        ));
+
+    panel.into_any_element()
+}
+
+fn menu_row(
+    id: &'static str,
+    label: &'static str,
+    shortcut: &'static str,
+    text_color: Hsla,
+    tokens: &Tokens,
+    on_press: impl Fn(&mut App) + 'static,
+) -> AnyElement {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .px(px(8.0))
+        .py(px(5.0))
+        .rounded(px(5.0))
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(text_color)
+        .hover(|s| s.bg(tokens.button_hover))
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            on_press(cx);
+        })
+        .child(label)
+        .child(div().text_xs().text_color(tokens.muted).child(shortcut))
         .into_any_element()
 }
