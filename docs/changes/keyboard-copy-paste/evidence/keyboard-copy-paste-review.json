@@ -1,0 +1,14 @@
+{
+  "title": "Keyboard Editing Parity: Copy/Paste (Cmd+C/V/D) & Arrow-Key Node Nudging",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "/tmp/capn-kbd-before/before.png",
+      "label": "Before (no Copy/Paste or Arrow-Key Nudging)"
+    },
+    {
+      "image": "/tmp/capn-kbd-after/after.png",
+      "label": "After (Copy + Paste clones selection offset +36px, ready for Arrow nudging)"
+    }
+  ]
+}

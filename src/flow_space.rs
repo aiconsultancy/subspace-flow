@@ -25,6 +25,8 @@ pub const STANDARD_KEYS: &[KeyHelp] = &[
     KeyHelp::new("Cmd+Click", "Toggle multi-selection"),
     KeyHelp::new("Shift+Drag", "Box-select nodes"),
     KeyHelp::new("Cmd+A", "Select all nodes"),
+    KeyHelp::new("Arrows / Shift+Arrows", "Nudge selected nodes (8px / 24px)"),
+    KeyHelp::new("Cmd+C / Cmd+V / Cmd+D", "Copy / Paste / Duplicate selection"),
     KeyHelp::new("Delete / Backspace", "Remove selected nodes and edges"),
     KeyHelp::new("Cmd+Z / Cmd+Shift+Z", "Undo / Redo"),
     KeyHelp::new("Scroll / Drag", "Pan the canvas"),
