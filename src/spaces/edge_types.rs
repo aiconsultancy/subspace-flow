@@ -1,0 +1,347 @@
+//! Edge Types & Validation Space: recreates React Flow's Edge Types, Edge
+//! Labels, and Connection Validation examples side by side.
+
+use gpui_flow::{
+    BackgroundPattern, Controls, EdgeType, FlowEdge, FlowGraph, FlowNode, FlowState, HandleDef,
+    HandlePosition, Minimap,
+};
+use gpui_kit::component::h_flex;
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Window,
+};
+use subspace_framework::dashboard::action::{self, Intent};
+use subspace_framework::dashboard::settings::BoardSettings;
+use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp, Tokens};
+use subspace_framework::lucide::IconName;
+
+use crate::flow_space::{
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
+    DEFAULT_FIT_HEIGHT, DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell,
+    dashboard_key_context, flow_status, info_banner, render_accent_node, sync_graph_theme,
+};
+
+pub const ID: &str = "edge-types";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EdgePreset {
+    Mixed,
+    Bezier,
+    SmoothStep,
+    Straight,
+}
+
+impl EdgePreset {
+    fn next(self) -> Self {
+        match self {
+            Self::Mixed => Self::Bezier,
+            Self::Bezier => Self::SmoothStep,
+            Self::SmoothStep => Self::Straight,
+            Self::Straight => Self::Mixed,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Mixed => "Edges: Mixed",
+            Self::Bezier => "Edges: All Bezier",
+            Self::SmoothStep => "Edges: All SmoothStep",
+            Self::Straight => "Edges: All Straight",
+        }
+    }
+}
+
+pub struct EdgeTypesSpace {
+    focus: FocusHandle,
+    state: Entity<FlowState>,
+    flow: Entity<FlowGraph>,
+    controls: Entity<Controls>,
+    minimap: Entity<Minimap>,
+    preset: EdgePreset,
+}
+
+impl EdgeTypesSpace {
+    fn initial_graph() -> (Vec<FlowNode>, Vec<FlowEdge>) {
+        let nodes = vec![
+            FlowNode::new("src-bezier", 40.0, 40.0)
+                .label("Bezier Source")
+                .node_type("source")
+                .size(160.0, 56.0)
+                .handles(vec![HandleDef::source(HandlePosition::Right)]),
+            FlowNode::new("dst-bezier", 370.0, 40.0)
+                .label("Bezier Target")
+                .node_type("target")
+                .size(160.0, 56.0)
+                .handles(vec![HandleDef::target(HandlePosition::Left)]),
+            FlowNode::new("src-step", 40.0, 155.0)
+                .label("SmoothStep Source")
+                .node_type("source")
+                .size(175.0, 56.0)
+                .handles(vec![HandleDef::source(HandlePosition::Right)]),
+            FlowNode::new("dst-step", 370.0, 200.0)
+                .label("SmoothStep Target")
+                .node_type("target")
+                .size(175.0, 56.0)
+                .handles(vec![HandleDef::target(HandlePosition::Left)]),
+            FlowNode::new("src-straight", 40.0, 290.0)
+                .label("Straight Source")
+                .node_type("source")
+                .size(165.0, 56.0)
+                .handles(vec![HandleDef::source(HandlePosition::Right)]),
+            FlowNode::new("dst-straight", 370.0, 320.0)
+                .label("Straight Target")
+                .node_type("target")
+                .size(165.0, 56.0)
+                .handles(vec![HandleDef::target(HandlePosition::Left)]),
+            FlowNode::new("validated-src", 630.0, 80.0)
+                .label("Validated Source")
+                .node_type("validated")
+                .size(175.0, 58.0)
+                .handles(vec![HandleDef::source(HandlePosition::Bottom)]),
+            FlowNode::new("valid-target", 580.0, 260.0)
+                .label("Valid Target (OK)")
+                .node_type("target")
+                .size(175.0, 58.0)
+                .handles(vec![HandleDef::target(HandlePosition::Top)]),
+            FlowNode::new("blocked-target", 790.0, 260.0)
+                .label("Blocked Target")
+                .node_type("blocked")
+                .size(165.0, 58.0)
+                .handles(vec![HandleDef::target(HandlePosition::Top)]),
+        ];
+
+        let edges = vec![
+            FlowEdge::new("e-bezier", "src-bezier", "dst-bezier")
+                .edge_type(EdgeType::Bezier { curvature: 0.35 })
+                .label("Bezier (0.35)")
+                .color(ACCENT_BLUE)
+                .stroke_width(2.5),
+            FlowEdge::new("e-step", "src-step", "dst-step")
+                .edge_type(EdgeType::SmoothStep {
+                    border_radius: 12.0,
+                    offset: 24.0,
+                })
+                .label("SmoothStep (r=12)")
+                .color(ACCENT_VIOLET)
+                .stroke_width(2.5),
+            FlowEdge::new("e-straight", "src-straight", "dst-straight")
+                .edge_type(EdgeType::Straight)
+                .label("Straight")
+                .color(ACCENT_EMERALD)
+                .stroke_width(2.5),
+            FlowEdge::new("e-valid", "validated-src", "valid-target")
+                .edge_type(EdgeType::Bezier { curvature: 0.25 })
+                .label("allowed")
+                .color(ACCENT_CYAN)
+                .stroke_width(2.0),
+        ];
+
+        (nodes, edges)
+    }
+
+    fn cycle_preset(&mut self, cx: &mut Context<Self>) {
+        let preset = self.preset.next();
+        self.preset = preset;
+        self.state.update(cx, |state, cx| {
+            state.push_undo();
+            for edge in &mut state.edges {
+                edge.edge_type = match preset {
+                    EdgePreset::Mixed => match edge.id.as_ref() {
+                        "e-step" => EdgeType::SmoothStep {
+                            border_radius: 12.0,
+                            offset: 24.0,
+                        },
+                        "e-straight" => EdgeType::Straight,
+                        _ => EdgeType::Bezier { curvature: 0.35 },
+                    },
+                    EdgePreset::Bezier => EdgeType::Bezier { curvature: 0.3 },
+                    EdgePreset::SmoothStep => EdgeType::SmoothStep {
+                        border_radius: 10.0,
+                        offset: 22.0,
+                    },
+                    EdgePreset::Straight => EdgeType::Straight,
+                };
+            }
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    fn reset(&mut self, cx: &mut Context<Self>) {
+        self.preset = EdgePreset::Mixed;
+        let (nodes, edges) = Self::initial_graph();
+        self.state.update(cx, |state, cx| {
+            state.push_undo();
+            state.set_nodes(nodes);
+            state.set_edges(edges);
+            state.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
+            cx.notify();
+        });
+        cx.notify();
+    }
+}
+
+impl EventEmitter<DashboardEvent> for EdgeTypesSpace {}
+
+impl Focusable for EdgeTypesSpace {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for EdgeTypesSpace {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sync_graph_theme(&self.flow, cx);
+        let tokens = Tokens::current(cx);
+        let banner = info_banner(
+            "Edge Types & Validation",
+            "Compare Bezier, SmoothStep, and Straight curves. Connections to 'Blocked Target' are rejected by validate_connection.",
+            &tokens,
+        );
+
+        canvas_shell(
+            self.flow.clone(),
+            self.controls.clone(),
+            self.minimap.clone(),
+            Some(banner),
+            &tokens,
+        )
+        .key_context(dashboard_key_context(cx.platform_info().os, Self::ID))
+        .track_focus(&self.focus)
+    }
+}
+
+impl Dashboard for EdgeTypesSpace {
+    const ID: &'static str = ID;
+    const TITLE: &'static str = "Edge Types";
+    const DESCRIPTION: &'static str =
+        "Bezier, SmoothStep, and Straight edges with labels and connection validation rules";
+
+    fn settings() -> BoardSettings {
+        BoardSettings {
+            description: "Recreates React Flow's Edge Types, Edge Labels, and Connection Validation examples.",
+            ..Default::default()
+        }
+    }
+
+    fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (nodes, edges) = Self::initial_graph();
+        let state = cx.new(|_| {
+            let mut flow_state = FlowState::new(nodes, edges);
+            flow_state.min_zoom = 0.25;
+            flow_state.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
+            flow_state
+        });
+
+        let flow = cx.new(|cx| {
+            FlowGraph::new(state.clone(), cx)
+                .bg_pattern(BackgroundPattern::Lines)
+                .validate_connection(|conn, flow_state| {
+                    let Some(target) = flow_state.get_node(&conn.target) else {
+                        return false;
+                    };
+                    target.node_type.as_deref() != Some("blocked")
+                })
+                .on_connect(|conn, flow_state| {
+                    let id = format!("e-{}-{}", conn.source, conn.target);
+                    flow_state.edges.push(
+                        FlowEdge::new(id, conn.source.clone(), conn.target.clone())
+                            .color(ACCENT_AMBER)
+                            .stroke_width(2.0)
+                            .label("custom"),
+                    );
+                })
+                .node_renderer("source", |node, _w, cx| {
+                    render_accent_node(node, ACCENT_BLUE, "SOURCE", None, cx)
+                })
+                .node_renderer("target", |node, _w, cx| {
+                    render_accent_node(node, ACCENT_EMERALD, "TARGET", None, cx)
+                })
+                .node_renderer("validated", |node, _w, cx| {
+                    render_accent_node(
+                        node,
+                        ACCENT_CYAN,
+                        "VALIDATOR",
+                        Some("Drag handle to test"),
+                        cx,
+                    )
+                })
+                .node_renderer("blocked", |node, _w, cx| {
+                    render_accent_node(
+                        node,
+                        ACCENT_ROSE,
+                        "REJECTED",
+                        Some("Validation denies"),
+                        cx,
+                    )
+                })
+        });
+
+        let controls = cx.new(|_| {
+            Controls::new(state.clone()).container_size(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
+        });
+        let minimap = cx.new(|_| {
+            Minimap::new(state.clone()).container_bounds(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
+        });
+
+        Self {
+            focus: cx.focus_handle(),
+            state,
+            flow,
+            controls,
+            minimap,
+            preset: EdgePreset::Mixed,
+        }
+    }
+
+    fn render_toolbar(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let preset_btn = action::toolbar_button(
+            "edge-types-preset",
+            IconName::GitBranch,
+            "Cycle edge curve type",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label(self.preset.label())
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.cycle_preset(cx);
+        }));
+
+        let reset_btn = action::toolbar_button(
+            "edge-types-reset",
+            IconName::RotateCcw,
+            "Reset edge types example",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Reset")
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.reset(cx);
+        }));
+
+        Some(
+            h_flex()
+                .gap_1()
+                .child(preset_btn)
+                .child(reset_btn)
+                .into_any_element(),
+        )
+    }
+
+    fn status(&self, cx: &App) -> Option<SharedString> {
+        Some(flow_status(&self.state, cx))
+    }
+
+    fn keys(&self) -> &'static [KeyHelp] {
+        STANDARD_KEYS
+    }
+
+    fn reload(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.reset(cx);
+    }
+}

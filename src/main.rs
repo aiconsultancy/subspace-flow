@@ -1,0 +1,94 @@
+//! Subspace Flow: a Subspace desktop demo application recreating React Flow
+//! examples as native Subspace Spaces using `gpui-flow`.
+
+mod flow_space;
+mod spaces;
+
+use std::process::ExitCode;
+
+use subspace_framework::product::{
+    BoardDescriptor, BuildInfo, DEFAULT_THEME_DOCUMENT, ProductDescriptor,
+};
+use subspace_framework::shell::{BoardRegistration, ProductBuild, launch};
+
+const DEFAULT_THEME_NAME: &str = "Twilight Two";
+
+const THEMES: &[&str] = &[
+    "twilight-two",
+    "one-dark",
+    DEFAULT_THEME_DOCUMENT,
+    "catppuccin",
+    "tokyonight",
+    "gruvbox",
+    "everforest",
+    "solarized",
+    "ayu",
+    "flexoki",
+    "macos-classic",
+    "macos-classic-dark-remix",
+];
+
+fn board(id: &str) -> BoardDescriptor {
+    BoardDescriptor {
+        id: id.into(),
+        aliases: Vec::new(),
+        former_ids: Vec::new(),
+        default_enabled: true,
+    }
+}
+
+fn descriptor() -> ProductDescriptor {
+    ProductDescriptor {
+        id: "subspace-flow".into(),
+        binary_name: "subspace-flow".into(),
+        display_name: "Subspace Flow".into(),
+        bundle_id: "ai.consultancy.subspace-flow".into(),
+        release_repository: "aiconsultancy/subspace-flow".into(),
+        icon_paths: Vec::new(),
+        credits: vec![
+            "Built on Subspace Framework and GPUI Kit.".into(),
+            "Node graph engine powered by gpui-flow (inspired by React Flow / xyflow).".into(),
+        ],
+        themes: THEMES.iter().map(|id| (*id).into()).collect(),
+        default_theme: Some(DEFAULT_THEME_NAME.into()),
+        command_mount: Default::default(),
+        boards: vec![
+            board(spaces::overview::ID),
+            board(spaces::custom_nodes::ID),
+            board(spaces::edge_types::ID),
+            board(spaces::layout::ID),
+            board(spaces::subflows::ID),
+            board(spaces::builder::ID),
+            board(spaces::mindmap::ID),
+            board(spaces::stress::ID),
+        ],
+        update: None,
+    }
+}
+
+fn registrations() -> Vec<BoardRegistration> {
+    vec![
+        BoardRegistration::new::<spaces::overview::OverviewSpace>(),
+        BoardRegistration::new::<spaces::custom_nodes::CustomNodesSpace>(),
+        BoardRegistration::new::<spaces::edge_types::EdgeTypesSpace>(),
+        BoardRegistration::new::<spaces::layout::LayoutSpace>(),
+        BoardRegistration::new::<spaces::subflows::SubflowsSpace>(),
+        BoardRegistration::new::<spaces::builder::BuilderSpace>(),
+        BoardRegistration::new::<spaces::mindmap::MindMapSpace>(),
+        BoardRegistration::new::<spaces::stress::StressSpace>(),
+    ]
+}
+
+fn main() -> ExitCode {
+    let build = ProductBuild::new(
+        descriptor(),
+        env!("CARGO_PKG_VERSION"),
+        BuildInfo::UNSTAMPED,
+    );
+    launch(
+        build,
+        registrations(),
+        &[],
+        subspace_framework::board_command::run,
+    )
+}

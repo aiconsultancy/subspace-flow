@@ -1,0 +1,624 @@
+//! Flow Builder & Save/Restore Space: recreates React Flow's Drag & Drop
+//! Node Palette and Save & Restore (JSON serialization) examples, plus
+//! Snap-to-Grid and Undo/Redo controls.
+
+use gpui_flow::{
+    BackgroundPattern, Controls, FlowEdge, FlowGraph, FlowNode, FlowState, HandleDef,
+    HandlePosition, Minimap, Viewport,
+};
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
+};
+use serde::{Deserialize, Serialize};
+use subspace_framework::dashboard::action::{self, Intent};
+use subspace_framework::dashboard::settings::BoardSettings;
+use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp, Tokens};
+use subspace_framework::lucide::IconName;
+
+use crate::flow_space::{
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
+    DEFAULT_FIT_HEIGHT, DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell,
+    dashboard_key_context, flow_status, info_banner, render_accent_node, sync_graph_theme,
+};
+
+pub const ID: &str = "builder";
+
+#[derive(Clone, Copy)]
+enum PaletteTemplate {
+    Trigger,
+    Transform,
+    Condition,
+    Filter,
+    Output,
+}
+
+impl PaletteTemplate {
+    const ALL: &[Self] = &[
+        Self::Trigger,
+        Self::Transform,
+        Self::Condition,
+        Self::Filter,
+        Self::Output,
+    ];
+
+    fn id_prefix(self) -> &'static str {
+        match self {
+            Self::Trigger => "trigger",
+            Self::Transform => "transform",
+            Self::Condition => "condition",
+            Self::Filter => "filter",
+            Self::Output => "output",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Trigger => "Webhook Trigger",
+            Self::Transform => "Map Transform",
+            Self::Condition => "Branch Condition",
+            Self::Filter => "Stream Filter",
+            Self::Output => "HTTP Sink",
+        }
+    }
+
+    fn subtitle(self) -> &'static str {
+        match self {
+            Self::Trigger => "Source-only entry point",
+            Self::Transform => "Transforms JSON payload",
+            Self::Condition => "True / False split",
+            Self::Filter => "Drops unmatched events",
+            Self::Output => "Target-only terminal",
+        }
+    }
+
+    fn accent(self) -> u32 {
+        match self {
+            Self::Trigger => ACCENT_AMBER,
+            Self::Transform => ACCENT_BLUE,
+            Self::Condition => ACCENT_VIOLET,
+            Self::Filter => ACCENT_CYAN,
+            Self::Output => ACCENT_EMERALD,
+        }
+    }
+
+    fn handles(self) -> Vec<HandleDef> {
+        match self {
+            Self::Trigger => vec![HandleDef::source(HandlePosition::Right)],
+            Self::Transform | Self::Filter => vec![
+                HandleDef::target(HandlePosition::Left),
+                HandleDef::source(HandlePosition::Right),
+            ],
+            Self::Condition => vec![
+                HandleDef::target(HandlePosition::Left),
+                HandleDef::source(HandlePosition::Right),
+                HandleDef::source(HandlePosition::Bottom),
+            ],
+            Self::Output => vec![HandleDef::target(HandlePosition::Left)],
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedNode {
+    id: String,
+    label: String,
+    node_type: Option<String>,
+    x: f32,
+    y: f32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedEdge {
+    id: String,
+    source: String,
+    target: String,
+    color: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedFlow {
+    nodes: Vec<SavedNode>,
+    edges: Vec<SavedEdge>,
+    viewport_x: f32,
+    viewport_y: f32,
+    viewport_zoom: f32,
+}
+
+pub struct BuilderSpace {
+    focus: FocusHandle,
+    state: Entity<FlowState>,
+    flow: Entity<FlowGraph>,
+    controls: Entity<Controls>,
+    minimap: Entity<Minimap>,
+    snap_to_grid: bool,
+    next_id: usize,
+    saved_snapshot: Option<String>,
+    toast_message: SharedString,
+}
+
+impl BuilderSpace {
+    fn initial_graph() -> (Vec<FlowNode>, Vec<FlowEdge>) {
+        let nodes = vec![
+            FlowNode::new("n-1", 60.0, 140.0)
+                .label("Webhook Trigger")
+                .node_type("trigger")
+                .size(170.0, 58.0)
+                .handles(PaletteTemplate::Trigger.handles()),
+            FlowNode::new("n-2", 320.0, 140.0)
+                .label("Map Transform")
+                .node_type("transform")
+                .size(165.0, 58.0)
+                .handles(PaletteTemplate::Transform.handles()),
+            FlowNode::new("n-3", 580.0, 140.0)
+                .label("HTTP Sink")
+                .node_type("output")
+                .size(150.0, 58.0)
+                .handles(PaletteTemplate::Output.handles()),
+        ];
+
+        let edges = vec![
+            FlowEdge::new("e-1-2", "n-1", "n-2")
+                .color(ACCENT_AMBER)
+                .stroke_width(2.0),
+            FlowEdge::new("e-2-3", "n-2", "n-3")
+                .color(ACCENT_BLUE)
+                .stroke_width(2.0),
+        ];
+
+        (nodes, edges)
+    }
+
+    fn add_node(&mut self, template: PaletteTemplate, cx: &mut Context<Self>) {
+        let seq = self.next_id;
+        self.next_id += 1;
+        let id = format!("{}-{seq}", template.id_prefix());
+        let label = format!("{} #{seq}", template.title());
+        let col = (seq % 4) as f32;
+        let row = ((seq / 4) % 4) as f32;
+        let x = 120.0 + col * 210.0;
+        let y = 80.0 + row * 110.0;
+
+        self.state.update(cx, |state, cx| {
+            state.push_undo();
+            state.nodes.push(
+                FlowNode::new(id, x, y)
+                    .label(label)
+                    .node_type(template.id_prefix())
+                    .size(175.0, 58.0)
+                    .handles(template.handles()),
+            );
+            state.rebuild_lookup();
+            cx.notify();
+        });
+        self.toast_message = format!("Added {} #{seq}", template.title()).into();
+        cx.notify();
+    }
+
+    fn toggle_snap(&mut self, cx: &mut Context<Self>) {
+        self.snap_to_grid = !self.snap_to_grid;
+        let snap = self.snap_to_grid;
+        self.state.update(cx, |state, cx| {
+            state.snap_to_grid = snap;
+            cx.notify();
+        });
+        self.toast_message = if snap {
+            "Snap-to-grid enabled (20px)".into()
+        } else {
+            "Snap-to-grid disabled".into()
+        };
+        cx.notify();
+    }
+
+    fn save_snapshot(&mut self, cx: &mut Context<Self>) {
+        let snapshot = {
+            let state = self.state.read(cx);
+            let saved = SavedFlow {
+                nodes: state
+                    .nodes
+                    .iter()
+                    .map(|node| SavedNode {
+                        id: node.id.to_string(),
+                        label: node.label.to_string(),
+                        node_type: node.node_type.as_ref().map(|t| t.to_string()),
+                        x: node.position.x,
+                        y: node.position.y,
+                    })
+                    .collect(),
+                edges: state
+                    .edges
+                    .iter()
+                    .map(|edge| SavedEdge {
+                        id: edge.id.to_string(),
+                        source: edge.source.to_string(),
+                        target: edge.target.to_string(),
+                        color: edge.color,
+                    })
+                    .collect(),
+                viewport_x: state.viewport.x,
+                viewport_y: state.viewport.y,
+                viewport_zoom: state.viewport.zoom,
+            };
+            serde_json::to_string(&saved).ok()
+        };
+
+        if let Some(json) = snapshot {
+            let bytes = json.len();
+            self.saved_snapshot = Some(json);
+            self.toast_message = format!("Saved JSON snapshot ({bytes} bytes)").into();
+            cx.notify();
+        }
+    }
+
+    fn restore_snapshot(&mut self, cx: &mut Context<Self>) {
+        let Some(ref json) = self.saved_snapshot else {
+            self.toast_message = "No saved snapshot yet — click Save first".into();
+            cx.notify();
+            return;
+        };
+        let Ok(saved) = serde_json::from_str::<SavedFlow>(json) else {
+            self.toast_message = "Failed to decode saved snapshot".into();
+            cx.notify();
+            return;
+        };
+
+        let SavedFlow {
+            nodes,
+            edges,
+            viewport_x,
+            viewport_y,
+            viewport_zoom,
+        } = saved;
+
+        let restored_nodes = nodes
+            .into_iter()
+            .map(|item| {
+                let SavedNode {
+                    id,
+                    label,
+                    node_type,
+                    x,
+                    y,
+                } = item;
+                let handles = match node_type.as_deref() {
+                    Some("trigger") => PaletteTemplate::Trigger.handles(),
+                    Some("condition") => PaletteTemplate::Condition.handles(),
+                    Some("output") => PaletteTemplate::Output.handles(),
+                    _ => PaletteTemplate::Transform.handles(),
+                };
+                let mut node = FlowNode::new(id, x, y)
+                    .label(label)
+                    .size(170.0, 58.0)
+                    .handles(handles);
+                if let Some(kind) = node_type {
+                    node = node.node_type(kind);
+                }
+                node
+            })
+            .collect();
+
+        let restored_edges = edges
+            .into_iter()
+            .map(|item| {
+                let SavedEdge {
+                    id,
+                    source,
+                    target,
+                    color,
+                } = item;
+                let mut edge = FlowEdge::new(id, source, target).stroke_width(2.0);
+                if let Some(c) = color {
+                    edge = edge.color(c);
+                }
+                edge
+            })
+            .collect();
+
+        self.state.update(cx, |state, cx| {
+            state.push_undo();
+            state.set_nodes(restored_nodes);
+            state.set_edges(restored_edges);
+            state.set_viewport(Viewport {
+                x: viewport_x,
+                y: viewport_y,
+                zoom: viewport_zoom,
+            });
+            cx.notify();
+        });
+        self.toast_message = "Restored graph & viewport from JSON snapshot".into();
+        cx.notify();
+    }
+
+    fn reset(&mut self, cx: &mut Context<Self>) {
+        self.next_id = 4;
+        let (nodes, edges) = Self::initial_graph();
+        self.state.update(cx, |state, cx| {
+            state.push_undo();
+            state.set_nodes(nodes);
+            state.set_edges(edges);
+            state.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
+            cx.notify();
+        });
+        self.toast_message = "Reset pipeline builder".into();
+        cx.notify();
+    }
+
+    fn render_palette(&self, tokens: &Tokens, cx: &mut Context<Self>) -> AnyElement {
+        let items = PaletteTemplate::ALL.iter().enumerate().map(|(i, tpl)| {
+            let tpl = *tpl;
+            div()
+                .id(("palette-item", i))
+                .cursor_pointer()
+                .px(px(10.0))
+                .py(px(8.0))
+                .rounded(px(6.0))
+                .bg(tokens.pane)
+                .border_1()
+                .border_color(tokens.line)
+                .hover(|style| style.bg(tokens.button_hover))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.add_node(tpl, cx);
+                }))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().w(px(4.0)).h(px(26.0)).rounded(px(2.0)).bg(rgb(tpl.accent())))
+                        .child(
+                            v_flex()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(tokens.fg_strong)
+                                        .child(tpl.title()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(tokens.muted)
+                                        .child(tpl.subtitle()),
+                                ),
+                        ),
+                )
+        });
+
+        v_flex()
+            .w(px(220.0))
+            .h_full()
+            .bg(tokens.sidebar)
+            .border_r_1()
+            .border_color(tokens.sidebar_line)
+            .p(px(12.0))
+            .gap_2()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(tokens.fg_strong)
+                    .child("NODE PALETTE"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(tokens.muted)
+                    .pb_1()
+                    .child("Click a template to add it to the canvas, then drag handles to connect."),
+            )
+            .children(items)
+            .child(
+                div()
+                    .mt_auto()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(tokens.line)
+                    .text_xs()
+                    .text_color(tokens.muted)
+                    .child(self.toast_message.clone()),
+            )
+            .into_any_element()
+    }
+}
+
+impl EventEmitter<DashboardEvent> for BuilderSpace {}
+
+impl Focusable for BuilderSpace {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for BuilderSpace {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sync_graph_theme(&self.flow, cx);
+        let tokens = Tokens::current(cx);
+        let banner = info_banner(
+            "Flow Builder & Save / Restore",
+            "Add nodes from the palette, toggle Snap to Grid, and Save/Restore JSON snapshots from the toolbar.",
+            &tokens,
+        );
+
+        h_flex()
+            .key_context(dashboard_key_context(cx.platform_info().os, Self::ID))
+            .track_focus(&self.focus)
+            .size_full()
+            .min_h_0()
+            .bg(tokens.bg)
+            .child(self.render_palette(&tokens, cx))
+            .child(canvas_shell(
+                self.flow.clone(),
+                self.controls.clone(),
+                self.minimap.clone(),
+                Some(banner),
+                &tokens,
+            ))
+    }
+}
+
+impl Dashboard for BuilderSpace {
+    const ID: &'static str = ID;
+    const TITLE: &'static str = "Flow Builder";
+    const DESCRIPTION: &'static str =
+        "Interactive node palette, snap-to-grid, undo/redo, and JSON save & restore";
+
+    fn settings() -> BoardSettings {
+        BoardSettings {
+            description: "Combines React Flow's Drag & Drop palette and Save & Restore examples with snap-to-grid and undo/redo.",
+            ..Default::default()
+        }
+    }
+
+    fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (nodes, edges) = Self::initial_graph();
+        let state = cx.new(|_| {
+            let mut flow_state = FlowState::new(nodes, edges);
+            flow_state.min_zoom = 0.25;
+            flow_state.snap_grid = (20.0, 20.0);
+            flow_state.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
+            flow_state
+        });
+
+        let flow = cx.new(|cx| {
+            FlowGraph::new(state.clone(), cx)
+                .bg_pattern(BackgroundPattern::Cross)
+                .node_renderer("trigger", |node, _w, cx| {
+                    render_accent_node(node, ACCENT_AMBER, "TRIGGER", None, cx)
+                })
+                .node_renderer("transform", |node, _w, cx| {
+                    render_accent_node(node, ACCENT_BLUE, "TRANSFORM", None, cx)
+                })
+                .node_renderer("condition", |node, _w, cx| {
+                    render_accent_node(node, ACCENT_VIOLET, "CONDITION", None, cx)
+                })
+                .node_renderer("filter", |node, _w, cx| {
+                    render_accent_node(node, ACCENT_CYAN, "FILTER", None, cx)
+                })
+                .node_renderer("output", |node, _w, cx| {
+                    render_accent_node(node, ACCENT_EMERALD, "OUTPUT", None, cx)
+                })
+                .default_renderer(|node, _w, cx| {
+                    render_accent_node(node, ACCENT_ROSE, "NODE", None, cx)
+                })
+        });
+
+        let controls = cx.new(|_| {
+            Controls::new(state.clone()).container_size(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
+        });
+        let minimap = cx.new(|_| {
+            Minimap::new(state.clone()).container_bounds(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
+        });
+
+        Self {
+            focus: cx.focus_handle(),
+            state,
+            flow,
+            controls,
+            minimap,
+            snap_to_grid: false,
+            next_id: 4,
+            saved_snapshot: None,
+            toast_message: "Ready — click any template to add".into(),
+        }
+    }
+
+    fn render_toolbar(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let snap_btn = action::toolbar_button(
+            "builder-snap",
+            IconName::LayoutGrid,
+            "Toggle 20px snap to grid",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Snap Grid")
+        .latched(self.snap_to_grid)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.toggle_snap(cx);
+        }));
+
+        let save_btn = action::toolbar_button(
+            "builder-save",
+            IconName::Save,
+            "Save graph and viewport to JSON snapshot",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Save JSON")
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.save_snapshot(cx);
+        }));
+
+        let restore_btn = action::toolbar_button(
+            "builder-restore",
+            IconName::Undo2,
+            "Restore graph and viewport from saved JSON snapshot",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Restore")
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.restore_snapshot(cx);
+        }));
+
+        let undo_btn = action::toolbar_button(
+            "builder-undo",
+            IconName::RotateCcw,
+            "Undo last graph edit",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Undo")
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.state.update(cx, |state, cx| {
+                state.undo();
+                cx.notify();
+            });
+            cx.notify();
+        }));
+
+        let redo_btn = action::toolbar_button(
+            "builder-redo",
+            IconName::RotateCw,
+            "Redo last undone edit",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Redo")
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.state.update(cx, |state, cx| {
+                state.redo();
+                cx.notify();
+            });
+            cx.notify();
+        }));
+
+        Some(
+            h_flex()
+                .gap_1()
+                .child(snap_btn)
+                .child(save_btn)
+                .child(restore_btn)
+                .child(undo_btn)
+                .child(redo_btn)
+                .into_any_element(),
+        )
+    }
+
+    fn status(&self, cx: &App) -> Option<SharedString> {
+        Some(flow_status(&self.state, cx))
+    }
+
+    fn keys(&self) -> &'static [KeyHelp] {
+        STANDARD_KEYS
+    }
+
+    fn reload(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.reset(cx);
+    }
+}

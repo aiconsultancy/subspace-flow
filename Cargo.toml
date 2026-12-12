@@ -1,0 +1,45 @@
+[package]
+name = "subspace-flow"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "Subspace desktop demo app recreating React Flow examples with gpui-flow"
+
+[features]
+default = []
+capture = ["subspace-framework/capture"]
+
+[dependencies]
+gpui-flow = { path = "../gpui-flow" }
+gpui-kit = { version = "0.13.0", features = ["gpui-fast"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subspace-framework = { path = "../subspace/main/subspace-framework", default-features = false, features = ["host", "gpui-kit-text-patch"] }
+
+[patch.crates-io]
+gpui-base = { path = "../subspace/main/subspace-framework/vendor/gpui-base" }
+markdown = { path = "../subspace/main/subspace-framework/vendor/markdown" }
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "warn"
+type_complexity = "allow"
+
+[profile.dev]
+panic = "unwind"
+codegen-units = 16
+debug = "limited"
+split-debuginfo = "unpacked"
+
+[profile.release]
+panic = "unwind"
+strip = false
+
+[profile.dev.package]
+markdown = { opt-level = 3 }
+resvg = { opt-level = 3 }
+taffy = { opt-level = 3 }
+ttf-parser = { opt-level = 3 }
+gpui-fast = { opt-level = 3 }
+gpui-fast-platform = { opt-level = 3 }
