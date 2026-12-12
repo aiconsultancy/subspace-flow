@@ -21,7 +21,8 @@ use subspace_framework::lucide::IconName;
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
     DEFAULT_FIT_HEIGHT, DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell,
-    dashboard_key_context, flow_status, info_banner, render_accent_node, sync_flow_theme,
+    dashboard_key_context, flow_status, info_banner, render_accent_node, render_node_toolbar,
+    sync_flow_theme,
 };
 
 pub const ID: &str = "builder";
@@ -141,17 +142,20 @@ pub struct BuilderSpace {
 
 impl BuilderSpace {
     fn initial_graph() -> (Vec<FlowNode>, Vec<FlowEdge>) {
+        let mut transform = FlowNode::new("n-2", 320.0, 140.0)
+            .label("Map Transform")
+            .node_type("transform")
+            .size(165.0, 58.0)
+            .handles(PaletteTemplate::Transform.handles());
+        transform.selected = true;
+
         let nodes = vec![
             FlowNode::new("n-1", 60.0, 140.0)
                 .label("Webhook Trigger")
                 .node_type("trigger")
                 .size(170.0, 58.0)
                 .handles(PaletteTemplate::Trigger.handles()),
-            FlowNode::new("n-2", 320.0, 140.0)
-                .label("Map Transform")
-                .node_type("transform")
-                .size(165.0, 58.0)
-                .handles(PaletteTemplate::Transform.handles()),
+            transform,
             FlowNode::new("n-3", 580.0, 140.0)
                 .label("HTTP Sink")
                 .node_type("output")
@@ -501,6 +505,7 @@ impl Dashboard for BuilderSpace {
                 .default_renderer(|node, _w, cx| {
                     render_accent_node(node, ACCENT_ROSE, "NODE", None, cx)
                 })
+                .node_toolbar(|node, state, _w, cx| render_node_toolbar(node, state, cx))
         });
 
         let controls = cx.new(|_| {

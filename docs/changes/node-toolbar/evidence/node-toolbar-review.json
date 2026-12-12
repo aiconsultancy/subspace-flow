@@ -1,0 +1,12 @@
+{
+  "title": "NodeToolbar: Floating Contextual Actions Above Selected Node",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "before.png"
+    },
+    {
+      "image": "after.png"
+    }
+  ]
+}
