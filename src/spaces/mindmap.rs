@@ -3,13 +3,14 @@
 
 use gpui_flow::{
     BackgroundPattern, Controls, FlowEdge, FlowGraph, FlowNode, FlowState, HandleDef,
-    HandlePosition, Minimap,
+    HandlePosition, Minimap, NodeId,
 };
-use gpui_kit::component::h_flex;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{Sizable as _, h_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Window, div, px, rgb,
+    Styled as _, Subscription, Window, div, px, rgb,
 };
 use subspace_framework::dashboard::action::{self, Intent};
 use subspace_framework::dashboard::settings::BoardSettings;
@@ -40,19 +41,25 @@ pub struct MindMapSpace {
     controls: Entity<Controls>,
     minimap: Entity<Minimap>,
     next_branch: usize,
+    label_input: Entity<InputState>,
+    synced_node_id: Option<NodeId>,
+    _input_sub: Subscription,
 }
 
 impl MindMapSpace {
     fn initial_graph() -> (Vec<FlowNode>, Vec<FlowEdge>) {
+        let mut root = FlowNode::new("root", 420.0, 230.0)
+            .label("Subspace Flow")
+            .node_type("root")
+            .size(170.0, 56.0)
+            .handles(vec![
+                HandleDef::source(HandlePosition::Right).id("right"),
+                HandleDef::source(HandlePosition::Left).id("left"),
+            ]);
+        root.selected = true;
+
         let nodes = vec![
-            FlowNode::new("root", 420.0, 230.0)
-                .label("Subspace Flow")
-                .node_type("root")
-                .size(170.0, 56.0)
-                .handles(vec![
-                    HandleDef::source(HandlePosition::Right).id("right"),
-                    HandleDef::source(HandlePosition::Left).id("left"),
-                ]),
+            root,
             // Right branches
             FlowNode::new("r1", 700.0, 90.0)
                 .label("GPUI Rendering")
@@ -263,11 +270,26 @@ impl Focusable for MindMapSpace {
 }
 
 impl Render for MindMapSpace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
+
+        // Sync GPUI Kit InputState when the selected node changes
+        let selected_id = self.state.read(cx).selected_node_id();
+        if selected_id != self.synced_node_id {
+            self.synced_node_id = selected_id.clone();
+            let current_label = selected_id
+                .as_ref()
+                .and_then(|id| self.state.read(cx).get_node(id))
+                .map(|node| node.label.to_string())
+                .unwrap_or_default();
+            self.label_input.update(cx, |input, cx| {
+                input.set_value(current_label, window, cx);
+            });
+        }
+
         let banner = info_banner(
-            "Mind Map",
-            "Select any node and click 'Add Branch' in the toolbar to grow the topic tree.",
+            "Mind Map · Live Inline Topic Editor",
+            "Select any node to rename it live in the toolbar input, or click 'Add Branch' to grow the tree.",
             &tokens,
         );
 
@@ -296,13 +318,38 @@ impl Dashboard for MindMapSpace {
         }
     }
 
-    fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (nodes, edges) = Self::initial_graph();
         let state = cx.new(|_| {
             let mut flow_state = FlowState::new(nodes, edges);
             flow_state.min_zoom = 0.25;
             flow_state.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
             flow_state
+        });
+
+        let label_input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("Rename selected topic...");
+            input.set_value("Subspace Flow", window, cx);
+            input
+        });
+
+        let state_for_input = state.clone();
+        let input_sub = cx.subscribe(&label_input, move |this, input, event: &InputEvent, cx| {
+            match event {
+                InputEvent::Change => {
+                    let text = input.read(cx).value().to_string();
+                    let Some(target_id) = this.synced_node_id.clone() else {
+                        return;
+                    };
+                    state_for_input.update(cx, |flow_state, cx| {
+                        if flow_state.set_node_label(&target_id, text) {
+                            cx.notify();
+                        }
+                    });
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {}
+            }
         });
 
         let flow = cx.new(|cx| {
@@ -342,6 +389,9 @@ impl Dashboard for MindMapSpace {
             controls,
             minimap,
             next_branch: 1,
+            label_input,
+            synced_node_id: Some("root".into()),
+            _input_sub: input_sub,
         }
     }
 
@@ -374,7 +424,19 @@ impl Dashboard for MindMapSpace {
             this.reset(cx);
         }));
 
-        Some(h_flex().gap_1().child(add_btn).child(reset_btn).into_any_element())
+        let label_editor = div()
+            .w(px(210.0))
+            .child(Input::new(&self.label_input).small());
+
+        Some(
+            h_flex()
+                .items_center()
+                .gap_2()
+                .child(label_editor)
+                .child(add_btn)
+                .child(reset_btn)
+                .into_any_element(),
+        )
     }
 
     fn status(&self, cx: &App) -> Option<SharedString> {
