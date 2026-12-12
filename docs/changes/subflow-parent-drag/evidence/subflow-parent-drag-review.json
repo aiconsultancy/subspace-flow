@@ -1,0 +1,12 @@
+{
+  "title": "Subflows: Parent-Child Group Dragging & Animated Cross-Group Edges",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "before.png"
+    },
+    {
+      "image": "after.png"
+    }
+  ]
+}
