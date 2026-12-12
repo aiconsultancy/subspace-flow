@@ -40,14 +40,21 @@ impl SubflowsSpace {
             .label("Group A · Ingestion Cluster")
             .node_type("group_blue")
             .size(320.0, 310.0)
-            .z_index(-10);
+            .z_index(-10)
+            .resizable(true);
+        group_a.width = Some(320.0);
+        group_a.height = Some(310.0);
+        group_a.selected = true;
         group_a.connectable = false;
 
         let mut group_b = FlowNode::new("group-b", 440.0, 40.0)
             .label("Group B · Compute Subflow")
             .node_type("group_violet")
             .size(370.0, 350.0)
-            .z_index(-10);
+            .z_index(-10)
+            .resizable(true);
+        group_b.width = Some(370.0);
+        group_b.height = Some(350.0);
         group_b.connectable = false;
 
         let mut group_b_inner = FlowNode::new("group-b-inner", 468.0, 175.0)
@@ -55,7 +62,10 @@ impl SubflowsSpace {
             .node_type("group_emerald")
             .size(314.0, 190.0)
             .z_index(-5)
-            .parent("group-b");
+            .parent("group-b")
+            .resizable(true);
+        group_b_inner.width = Some(314.0);
+        group_b_inner.height = Some(190.0);
         group_b_inner.connectable = false;
 
         let nodes = vec![
@@ -207,18 +217,11 @@ impl SubflowsSpace {
     }
 }
 
-fn render_group_box(
-    node: &FlowNode,
-    accent: u32,
-    width: f32,
-    height: f32,
-    cx: &App,
-) -> AnyElement {
+fn render_group_box(node: &FlowNode, accent: u32, cx: &App) -> AnyElement {
     let tokens = Tokens::current(cx);
     div()
-        .w(px(width))
-        .h(px(height))
-        .rounded(px(10.0))
+        .size_full()
+        .rounded(px(8.0))
         .border_1()
         .border_color(rgb(accent))
         .bg(tokens.surface.opacity(0.45))
@@ -245,8 +248,8 @@ impl Render for SubflowsSpace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
         let banner = info_banner(
-            "Subflows & Parent-Child Groups",
-            "Drag any group container (Group A, Group B, or Nested Sub-Group B.2) to move all of its child nodes together.",
+            "Subflows · Parent-Child Groups & Node Resizer",
+            "Drag any group container to move its children together, or drag the bottom-right blue corner grip to resize it.",
             &tokens,
         );
 
@@ -288,13 +291,13 @@ impl Dashboard for SubflowsSpace {
             FlowGraph::new(state.clone(), cx)
                 .bg_pattern(BackgroundPattern::Dots)
                 .node_renderer("group_blue", |node, _w, cx| {
-                    render_group_box(node, ACCENT_BLUE, 300.0, 290.0, cx)
+                    render_group_box(node, ACCENT_BLUE, cx)
                 })
                 .node_renderer("group_violet", |node, _w, cx| {
-                    render_group_box(node, ACCENT_VIOLET, 350.0, 330.0, cx)
+                    render_group_box(node, ACCENT_VIOLET, cx)
                 })
                 .node_renderer("group_emerald", |node, _w, cx| {
-                    render_group_box(node, ACCENT_EMERALD, 294.0, 170.0, cx)
+                    render_group_box(node, ACCENT_EMERALD, cx)
                 })
                 .node_renderer("child_blue", |node, _w, cx| {
                     render_accent_node(node, ACCENT_BLUE, "GROUP A", None, cx)

@@ -1,0 +1,12 @@
+{
+  "title": "Node Resizer: Corner Resize Handles on Subflow Group Containers",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "before.png"
+    },
+    {
+      "image": "after.png"
+    }
+  ]
+}
