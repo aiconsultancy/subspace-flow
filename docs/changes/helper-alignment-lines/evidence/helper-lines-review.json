@@ -1,0 +1,14 @@
+{
+  "title": "Smart Snap Alignment Helper Lines During Node Drag",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "/tmp/capn-helpers-before/before.png",
+      "label": "Before (no smart alignment guides)"
+    },
+    {
+      "image": "/tmp/capn-helpers-after/after.png",
+      "label": "After (Guides toggle & live cyan alignment snap line across aligned nodes)"
+    }
+  ]
+}
