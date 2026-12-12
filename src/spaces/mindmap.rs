@@ -245,9 +245,15 @@ impl MindMapSpace {
     }
 }
 
-fn render_pill_branch(node: &FlowNode, accent: u32, cx: &App) -> AnyElement {
+fn render_pill_branch(
+    node: &FlowNode,
+    accent: u32,
+    collapsed: bool,
+    descendants: usize,
+    cx: &App,
+) -> AnyElement {
     let tokens = Tokens::current(cx);
-    h_flex()
+    let mut row = h_flex()
         .gap_2()
         .items_center()
         .child(div().size(px(8.0)).rounded_full().bg(rgb(accent)))
@@ -257,8 +263,34 @@ fn render_pill_branch(node: &FlowNode, accent: u32, cx: &App) -> AnyElement {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(tokens.fg_strong)
                 .child(node_display_label(node)),
-        )
-        .into_any_element()
+        );
+    if descendants > 0 {
+        let badge_text = if collapsed {
+            format!("+{descendants}")
+        } else {
+            "−".to_string()
+        };
+        row = row.child(
+            div()
+                .px_1p5()
+                .py_0p5()
+                .rounded_full()
+                .bg(if collapsed {
+                    rgb(accent).into()
+                } else {
+                    tokens.bg
+                })
+                .text_xs()
+                .font_weight(FontWeight::BOLD)
+                .text_color(if collapsed {
+                    rgb(0xffffff).into()
+                } else {
+                    tokens.muted
+                })
+                .child(badge_text),
+        );
+    }
+    row.into_any_element()
 }
 
 impl EventEmitter<DashboardEvent> for MindMapSpace {}
@@ -368,8 +400,12 @@ impl Dashboard for MindMapSpace {
                         .into_any_element()
                 });
             for &(name, color) in BRANCH_COLORS {
+                let state_for_branch = state.clone();
                 graph = graph.node_renderer(name, move |node, _w, cx| {
-                    render_pill_branch(node, color, cx)
+                    let flow_state = state_for_branch.read(cx);
+                    let collapsed = flow_state.is_node_collapsed(&node.id);
+                    let descendants = flow_state.descendant_count(&node.id);
+                    render_pill_branch(node, color, collapsed, descendants, cx)
                 });
             }
             graph
@@ -424,6 +460,66 @@ impl Dashboard for MindMapSpace {
             this.reset(cx);
         }));
 
+        let selected_collapsed = self
+            .state
+            .read(cx)
+            .selected_node_id()
+            .map(|id| self.state.read(cx).is_node_collapsed(&id))
+            .unwrap_or(false);
+
+        let collapse_btn = action::toolbar_button(
+            "mindmap-collapse",
+            if selected_collapsed {
+                IconName::Plus
+            } else {
+                IconName::Minus
+            },
+            "Collapse or expand downstream descendants of the selected topic",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label(if selected_collapsed {
+            "Expand Subtree"
+        } else {
+            "Collapse Subtree"
+        })
+        .latched(selected_collapsed)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.state.update(cx, |state, cx| {
+                let target = state
+                    .selected_node_id()
+                    .filter(|id| state.descendant_count(id) > 0)
+                    .or_else(|| {
+                        state
+                            .nodes
+                            .iter()
+                            .find(|n| n.id.as_ref() != "root" && state.descendant_count(&n.id) > 0)
+                            .map(|n| n.id.clone())
+                    });
+                if let Some(id) = target {
+                    state.toggle_subtree_collapse(&id);
+                    cx.notify();
+                }
+            });
+            cx.notify();
+        }));
+
+        let expand_all_btn = action::toolbar_button(
+            "mindmap-expand-all",
+            IconName::Maximize2,
+            "Expand all collapsed subtrees",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Expand All")
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.state.update(cx, |state, cx| {
+                state.expand_all_subtrees();
+                cx.notify();
+            });
+            cx.notify();
+        }));
+
         let label_editor = div()
             .w(px(210.0))
             .child(Input::new(&self.label_input).small());
@@ -434,6 +530,8 @@ impl Dashboard for MindMapSpace {
                 .gap_2()
                 .child(label_editor)
                 .child(add_btn)
+                .child(collapse_btn)
+                .child(expand_all_btn)
                 .child(reset_btn)
                 .into_any_element(),
         )
