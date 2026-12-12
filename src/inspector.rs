@@ -95,7 +95,7 @@ pub fn render_inspector<V: 'static>(
             .gap_1()
             .child(segment_button(
                 "insp-animated",
-                if edge.animated { "Animated: On" } else { "Animated: Off" },
+                if edge.animated { "Anim: On" } else { "Anim: Off" },
                 edge.animated,
                 tokens,
                 state.clone(),
@@ -105,13 +105,23 @@ pub fn render_inspector<V: 'static>(
             ))
             .child(segment_button(
                 "insp-dashed",
-                if edge.dashed { "Dashed: On" } else { "Dashed: Off" },
+                if edge.dashed { "Dash: On" } else { "Dash: Off" },
                 edge.dashed,
                 tokens,
                 state.clone(),
                 edge_id.clone(),
                 cx,
                 |e| e.dashed = !e.dashed,
+            ))
+            .child(segment_button(
+                "insp-floating",
+                if edge.floating { "Float: On" } else { "Float: Off" },
+                edge.floating,
+                tokens,
+                state.clone(),
+                edge_id.clone(),
+                cx,
+                |e| e.floating = !e.floating,
             ));
 
         let marker_start_row = h_flex()

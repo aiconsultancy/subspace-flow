@@ -1,0 +1,12 @@
+{
+  "title": "Floating Edges: Dynamic Perimeter Attachment + Inspector Float Toggle",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "before.png"
+    },
+    {
+      "image": "after.png"
+    }
+  ]
+}
