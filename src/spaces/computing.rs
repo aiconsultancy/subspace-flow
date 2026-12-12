@@ -139,6 +139,7 @@ impl ComputingSpace {
                 .color(ACCENT_ROSE)
                 .stroke_width(2.2)
                 .animated(true)
+                .particle(true)
                 .label(format!("R = {}", ch.r))
                 .marker_end(MarkerType::ArrowClosed),
             FlowEdge::new("e-g-mix", "in-g", "mixer")
@@ -149,6 +150,7 @@ impl ComputingSpace {
                 .color(ACCENT_EMERALD)
                 .stroke_width(2.2)
                 .animated(true)
+                .particle(true)
                 .label(format!("G = {}", ch.g))
                 .marker_end(MarkerType::ArrowClosed),
             FlowEdge::new("e-b-mix", "in-b", "mixer")
@@ -159,6 +161,7 @@ impl ComputingSpace {
                 .color(ACCENT_BLUE)
                 .stroke_width(2.2)
                 .animated(true)
+                .particle(true)
                 .label(format!("B = {}", ch.b))
                 .marker_end(MarkerType::ArrowClosed),
             FlowEdge::new("e-mix-primary", "mixer", "out-primary")
@@ -166,6 +169,7 @@ impl ComputingSpace {
                 .color(mix_color)
                 .stroke_width(3.0)
                 .animated(true)
+                .particle(true)
                 .label(ch.hex_string())
                 .marker_end(MarkerType::ArrowClosed),
             FlowEdge::new("e-mix-comp", "mixer", "out-complement")
@@ -173,6 +177,7 @@ impl ComputingSpace {
                 .color(comp_color)
                 .stroke_width(2.6)
                 .animated(true)
+                .particle(true)
                 .label(ch.complement().hex_string())
                 .marker_end(MarkerType::ArrowClosed),
         ];
