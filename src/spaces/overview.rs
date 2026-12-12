@@ -21,7 +21,7 @@ use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET, DEFAULT_FIT_HEIGHT,
     DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell, dashboard_key_context,
     flow_status, info_banner, next_pattern, node_display_label, pattern_label, render_accent_node,
-    render_node_toolbar, sync_flow_theme,
+    render_context_menu, render_node_toolbar, sync_flow_theme,
 };
 use crate::inspector::render_inspector;
 
@@ -251,6 +251,7 @@ impl Dashboard for OverviewSpace {
                     render_accent_node(node, ACCENT_ROSE, "SINK", Some("Terminal"), cx)
                 })
                 .node_toolbar(|node, state, _w, cx| render_node_toolbar(node, state, cx))
+                .context_menu(|menu, state, _w, cx| render_context_menu(menu, state, cx))
         });
 
         let controls = cx.new(|_| {
@@ -349,11 +350,42 @@ impl Dashboard for OverviewSpace {
             this.reset(cx);
         }));
 
+        let menu_btn = action::toolbar_button(
+            "overview-ctx-menu",
+            IconName::Menu,
+            "Open node context menu (or right-click any node / canvas)",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Context Menu")
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.state.update(cx, |state, cx| {
+                let target_id = state
+                    .selected_node_id()
+                    .or_else(|| state.nodes.get(1).map(|n| n.id.clone()));
+                if let Some(id) = target_id
+                    && let Some(node) = state.get_node(&id)
+                {
+                    let (sx, sy) = state.viewport.flow_to_screen(node.position);
+                    for n in &mut state.nodes {
+                        n.selected = n.id == id;
+                    }
+                    state.context_menu = Some(gpui_flow::ContextMenuState {
+                        screen_pos: (sx + 130.0, sy + 28.0),
+                        node_id: Some(id),
+                    });
+                    cx.notify();
+                }
+            });
+            cx.notify();
+        }));
+
         Some(
             h_flex()
                 .gap_1()
                 .child(pattern_btn)
                 .child(animate_btn)
+                .child(menu_btn)
                 .child(inspector_btn)
                 .child(fit_btn)
                 .child(reset_btn)

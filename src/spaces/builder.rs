@@ -21,8 +21,8 @@ use subspace_framework::lucide::IconName;
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
     DEFAULT_FIT_HEIGHT, DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell,
-    dashboard_key_context, flow_status, info_banner, render_accent_node, render_node_toolbar,
-    sync_flow_theme,
+    dashboard_key_context, flow_status, info_banner, render_accent_node, render_context_menu,
+    render_node_toolbar, sync_flow_theme,
 };
 
 pub const ID: &str = "builder";
@@ -507,6 +507,7 @@ impl Dashboard for BuilderSpace {
                     render_accent_node(node, ACCENT_ROSE, "NODE", None, cx)
                 })
                 .node_toolbar(|node, state, _w, cx| render_node_toolbar(node, state, cx))
+                .context_menu(|menu, state, _w, cx| render_context_menu(menu, state, cx))
         });
 
         let controls = cx.new(|_| {

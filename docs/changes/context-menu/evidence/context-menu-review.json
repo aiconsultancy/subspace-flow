@@ -1,0 +1,14 @@
+{
+  "title": "Right-Click Context Menu for Nodes & Canvas",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "/tmp/capn-ctxmenu-before/before.png",
+      "label": "Before (no right-click context menu)"
+    },
+    {
+      "image": "/tmp/capn-ctxmenu-after/after.png",
+      "label": "After (Subspace-styled node & canvas Context Menu with keyboard shortcuts)"
+    }
+  ]
+}
