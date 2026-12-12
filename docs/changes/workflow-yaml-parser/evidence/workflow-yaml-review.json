@@ -1,0 +1,14 @@
+{
+  "title": "GitHub Workflows: Real .github/workflows/*.yml Parser & Local Repo Loader",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "/tmp/capn-yaml-before/before.png",
+      "label": "Before (built-in preset workflows only)"
+    },
+    {
+      "image": "/tmp/capn-yaml-after/after.png",
+      "label": "After (Disk YAML button loads & auto-lays out real .github/workflows/*.yml from workspace)"
+    }
+  ]
+}
