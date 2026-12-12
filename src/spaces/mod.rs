@@ -8,6 +8,7 @@ pub mod mindmap;
 pub mod overview;
 pub mod stress;
 pub mod subflows;
+pub mod validation;
 pub mod workflow_live;
 pub mod workflow_yaml;
 pub mod workflows;
