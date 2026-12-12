@@ -1,0 +1,14 @@
+{
+  "title": "Proximity Auto-Connect: Drag Near Any Node to Wire Automatically",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "/tmp/capn-prox-before/before.png",
+      "label": "Before (manual handle-to-handle wiring only)"
+    },
+    {
+      "image": "/tmp/capn-prox-after/after.png",
+      "label": "After (Proximity toggle ON — dragging Stream Filter #4 near Webhook Trigger auto-wires emerald edge)"
+    }
+  ]
+}
