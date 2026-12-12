@@ -111,6 +111,19 @@ impl EdgeTypesSpace {
                 .node_type("blocked")
                 .size(165.0, 58.0)
                 .handles(vec![HandleDef::target(HandlePosition::Top)]),
+            // Floating Edges cluster — dynamically attaches to closest perimeter side
+            FlowNode::new("float-hub", 260.0, 440.0)
+                .label("Floating Hub")
+                .node_type("validated")
+                .size(160.0, 56.0),
+            FlowNode::new("float-nw", 40.0, 420.0)
+                .label("Orbit Node A")
+                .node_type("source")
+                .size(145.0, 52.0),
+            FlowNode::new("float-se", 510.0, 460.0)
+                .label("Orbit Node B")
+                .node_type("target")
+                .size(145.0, 52.0),
         ];
 
         let mut step_edge = FlowEdge::new("e-step", "src-step", "dst-step")
@@ -148,6 +161,21 @@ impl EdgeTypesSpace {
                 .animated(true)
                 .color(ACCENT_CYAN)
                 .stroke_width(2.0),
+            FlowEdge::new("e-float-a", "float-hub", "float-nw")
+                .floating(true)
+                .animated(true)
+                .label("floating")
+                .color(ACCENT_AMBER)
+                .stroke_width(2.2),
+            FlowEdge::new("e-float-b", "float-hub", "float-se")
+                .floating(true)
+                .edge_type(EdgeType::SmoothStep {
+                    border_radius: 10.0,
+                    offset: 18.0,
+                })
+                .label("floating step")
+                .color(ACCENT_CYAN)
+                .stroke_width(2.2),
         ];
 
         (nodes, edges)
