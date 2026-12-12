@@ -1,0 +1,12 @@
+{
+  "title": "Edge with Button: Inline Delete (×) Control on Selected Edge Label Pill",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "before.png"
+    },
+    {
+      "image": "after.png"
+    }
+  ]
+}

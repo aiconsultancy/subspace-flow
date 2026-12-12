@@ -235,8 +235,8 @@ impl Render for EdgeTypesSpace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
         let banner = info_banner(
-            "Edge Types, Reconnection & Properties",
-            "Click any edge to edit its properties in the Inspector or drag its blue endpoint rings to reconnect it.",
+            "Edge Types, Floating, Reconnection & Inline Delete",
+            "Click any edge to edit its properties in the Inspector, drag its blue endpoint rings to reconnect, or click × on its label to remove.",
             &tokens,
         );
 
