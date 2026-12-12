@@ -14,13 +14,13 @@ use gpui_kit::{
 };
 use subspace_framework::dashboard::action::{self, Intent};
 use subspace_framework::dashboard::settings::BoardSettings;
-use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp, Tokens};
+use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp};
 use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET, DEFAULT_FIT_HEIGHT,
     DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell, dashboard_key_context,
-    flow_status, info_banner, render_accent_node, sync_graph_theme,
+    flow_status, info_banner, render_accent_node, sync_flow_theme,
 };
 
 pub const ID: &str = "layout";
@@ -224,8 +224,7 @@ impl Focusable for LayoutSpace {
 
 impl Render for LayoutSpace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        sync_graph_theme(&self.flow, cx);
-        let tokens = Tokens::current(cx);
+        let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
         let dir_text = match self.direction {
             LayoutDirection::TopBottom => "Vertical (Top -> Bottom)",
             LayoutDirection::LeftRight => "Horizontal (Left -> Right)",

@@ -13,13 +13,13 @@ use gpui_kit::{
 };
 use subspace_framework::dashboard::action::{self, Intent};
 use subspace_framework::dashboard::settings::BoardSettings;
-use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp, Tokens};
+use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp};
 use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
     DEFAULT_FIT_HEIGHT, DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell,
-    dashboard_key_context, flow_status, info_banner, render_accent_node, sync_graph_theme,
+    dashboard_key_context, flow_status, info_banner, render_accent_node, sync_flow_theme,
 };
 use crate::inspector::render_inspector;
 
@@ -201,8 +201,7 @@ impl Focusable for EdgeTypesSpace {
 
 impl Render for EdgeTypesSpace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        sync_graph_theme(&self.flow, cx);
-        let tokens = Tokens::current(cx);
+        let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
         let banner = info_banner(
             "Edge Types, Reconnection & Properties",
             "Click any edge to edit its properties in the Inspector or drag its blue endpoint rings to reconnect it.",

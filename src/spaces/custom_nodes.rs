@@ -23,7 +23,7 @@ use subspace_framework::lucide::IconName;
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
     DEFAULT_FIT_HEIGHT, DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell,
-    dashboard_key_context, flow_status, info_banner, node_display_label, sync_graph_theme,
+    dashboard_key_context, flow_status, info_banner, node_display_label, sync_flow_theme,
 };
 
 pub const ID: &str = "custom-nodes";
@@ -165,8 +165,7 @@ impl Focusable for CustomNodesSpace {
 
 impl Render for CustomNodesSpace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        sync_graph_theme(&self.flow, cx);
-        let tokens = Tokens::current(cx);
+        let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
         let (swatch_name, _) = SWATCH_PALETTE[self.swatch_index.get()];
         let banner = info_banner(
             "Custom Node Renderers",
