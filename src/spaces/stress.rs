@@ -6,11 +6,12 @@ use gpui_flow::{
     BackgroundPattern, Controls, EdgeType, FlowEdge, FlowGraph, FlowNode, FlowPoint, FlowState,
     HandleDef, HandlePosition, Minimap,
 };
-use gpui_kit::component::h_flex;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{Sizable as _, h_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Window,
+    Subscription, Window, div, px,
 };
 use subspace_framework::dashboard::action::{self, Intent};
 use subspace_framework::dashboard::settings::BoardSettings;
@@ -63,6 +64,8 @@ pub struct StressSpace {
     minimap: Entity<Minimap>,
     scale: GridScale,
     shuffle_seed: u64,
+    search_input: Entity<InputState>,
+    _search_sub: Subscription,
 }
 
 impl StressSpace {
@@ -142,6 +145,34 @@ impl StressSpace {
         });
         cx.notify();
     }
+
+    fn focus_matching_node(&mut self, cx: &mut Context<Self>) {
+        let query = self
+            .search_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_ascii_lowercase();
+        if query.is_empty() {
+            return;
+        }
+        self.state.update(cx, |state, cx| {
+            let matched = state
+                .nodes
+                .iter()
+                .find(|n| {
+                    n.id.to_ascii_lowercase().contains(&query)
+                        || n.label.to_ascii_lowercase().contains(&query)
+                })
+                .map(|n| n.id.clone());
+            if let Some(id) = matched
+                && state.focus_node(&id, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT, 1.15)
+            {
+                cx.notify();
+            }
+        });
+        cx.notify();
+    }
 }
 
 impl EventEmitter<DashboardEvent> for StressSpace {}
@@ -187,9 +218,21 @@ impl Dashboard for StressSpace {
         }
     }
 
-    fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let scale = GridScale::Small;
         let (nodes, edges) = Self::build_grid(scale);
+
+        let search_input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("Find node (e.g. 42)");
+            input.set_value("42", window, cx);
+            input
+        });
+        let search_sub = cx.subscribe(&search_input, |this, _, event: &InputEvent, cx| {
+            match event {
+                InputEvent::PressEnter { .. } => this.focus_matching_node(cx),
+                InputEvent::Change | InputEvent::Focus | InputEvent::Blur => {}
+            }
+        });
 
         let state = cx.new(|_| {
             let mut flow_state = FlowState::new(nodes, edges);
@@ -230,6 +273,8 @@ impl Dashboard for StressSpace {
             minimap,
             scale,
             shuffle_seed: 0x517cc1b727220a95,
+            search_input,
+            _search_sub: search_sub,
         }
     }
 
@@ -276,9 +321,28 @@ impl Dashboard for StressSpace {
             this.set_scale(this.scale, cx);
         }));
 
+        let search_box = div()
+            .w(px(140.0))
+            .child(Input::new(&self.search_input).small());
+
+        let jump_btn = action::toolbar_button(
+            "stress-jump",
+            IconName::Crosshair,
+            "Select and zoom directly to the matching node",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Focus Node")
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.focus_matching_node(cx);
+        }));
+
         Some(
             h_flex()
+                .items_center()
                 .gap_1()
+                .child(search_box)
+                .child(jump_btn)
                 .child(scale_btn)
                 .child(shuffle_btn)
                 .child(reset_btn)
