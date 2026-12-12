@@ -7,3 +7,4 @@ pub mod mindmap;
 pub mod overview;
 pub mod stress;
 pub mod subflows;
+pub mod workflows;

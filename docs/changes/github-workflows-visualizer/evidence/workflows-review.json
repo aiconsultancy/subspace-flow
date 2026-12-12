@@ -1,0 +1,14 @@
+{
+  "title": "GitHub Actions Workflow Visualizer: Live DAG, Progress Bars & Job Steps Inspector",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "/tmp/capn-workflows-before/before.png",
+      "label": "Before (9 Spaces, no Workflows Visualizer)"
+    },
+    {
+      "image": "/tmp/capn-workflows-after/after.png",
+      "label": "After (GitHub Workflows Space + Steps Inspector)"
+    }
+  ]
+}
