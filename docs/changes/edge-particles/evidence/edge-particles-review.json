@@ -1,0 +1,14 @@
+{
+  "title": "Animated Edge Path Particles on Active Dataflows & Running Jobs",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "/tmp/capn-particles-before/before.png",
+      "label": "Before (marching-ant dashed edges only)"
+    },
+    {
+      "image": "/tmp/capn-particles-after/after.png",
+      "label": "After (glowing pulse particles traveling along Bezier & SmoothStep edges)"
+    }
+  ]
+}

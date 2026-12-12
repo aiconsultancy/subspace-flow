@@ -420,6 +420,7 @@ impl WorkflowsSpace {
                         .color(color)
                         .stroke_width(2.2)
                         .animated(animated)
+                        .particle(animated)
                         .marker_end(MarkerType::ArrowClosed),
                 );
             }
@@ -440,6 +441,7 @@ impl WorkflowsSpace {
                     let edge_id: SharedString = format!("needs-{dep}-{}", job.id).into();
                     state.set_edge_color(&edge_id, Some(color));
                     state.set_edge_animated(&edge_id, animated);
+                    state.set_edge_particle(&edge_id, animated);
                 }
             }
             cx.notify();
