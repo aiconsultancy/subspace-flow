@@ -356,6 +356,7 @@ pub struct WorkflowsSpace {
     live_polling: bool,
     live_run_index: usize,
     live_total_runs: usize,
+    live_run_url: Option<String>,
     live_status: Option<String>,
     live_task: Option<gpui_kit::Task<()>>,
     repo_input: Entity<InputState>,
@@ -454,6 +455,7 @@ impl WorkflowsSpace {
         self.sim_task = None;
         self.live_polling = false;
         self.live_task = None;
+        self.live_run_url = None;
         self.live_status = None;
         self.gate_wait_steps = 0;
         let (nodes, edges) = {
@@ -466,9 +468,9 @@ impl WorkflowsSpace {
             state.set_nodes(nodes);
             state.set_edges(edges);
             state.set_viewport(Viewport {
-                x: 20.0,
+                x: 18.0,
                 y: 112.0,
-                zoom: 0.74,
+                zoom: 0.68,
             });
             cx.notify();
         });
@@ -478,6 +480,7 @@ impl WorkflowsSpace {
     fn apply_live_snapshot(&mut self, snap: LiveRunSnapshot, cx: &mut Context<Self>) {
         self.live_run_index = snap.run_index;
         self.live_total_runs = snap.total_runs;
+        self.live_run_url = snap.html_url;
         let conclusion_text = snap
             .conclusion
             .as_deref()
@@ -983,6 +986,30 @@ impl WorkflowsSpace {
             );
         }
 
+        if let Some(ref run_url) = self.live_run_url {
+            let url_to_open = run_url.clone();
+            panel = panel.child(
+                div()
+                    .id("wf-open-github-btn")
+                    .px_3()
+                    .py_1p5()
+                    .rounded_md()
+                    .bg(tokens.bg)
+                    .border_1()
+                    .border_color(tokens.line)
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(tokens.fg_strong)
+                    .cursor_pointer()
+                    .on_click(move |_, _, _| {
+                        let _ = std::process::Command::new("/usr/bin/open")
+                            .arg(&url_to_open)
+                            .spawn();
+                    })
+                    .child("Open Run on GitHub ↗"),
+            );
+        }
+
         panel.into_any_element()
     }
 }
@@ -1214,9 +1241,9 @@ impl Dashboard for WorkflowsSpace {
             let mut flow_state = FlowState::new(nodes, edges);
             flow_state.min_zoom = 0.25;
             flow_state.set_viewport(Viewport {
-                x: 20.0,
+                x: 18.0,
                 y: 112.0,
-                zoom: 0.74,
+                zoom: 0.68,
             });
             flow_state
         });
@@ -1260,6 +1287,7 @@ impl Dashboard for WorkflowsSpace {
             live_polling: false,
             live_run_index: 0,
             live_total_runs: 0,
+            live_run_url: None,
             live_status: None,
             live_task: None,
             repo_input,

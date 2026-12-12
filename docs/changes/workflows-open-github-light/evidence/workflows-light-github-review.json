@@ -1,0 +1,14 @@
+{
+  "title": "GitHub Workflows: Flexoki Light Polish & Open Run on GitHub Button",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "/tmp/capn-ghlink-before/before.png",
+      "label": "Before (Flexoki Light — Publish Release clipped on right, no GitHub browser link)"
+    },
+    {
+      "image": "/tmp/capn-ghlink-after/after.png",
+      "label": "After (Flexoki Light — live synced run with Run 1/N picker & Open Run on GitHub button)"
+    }
+  ]
+}
