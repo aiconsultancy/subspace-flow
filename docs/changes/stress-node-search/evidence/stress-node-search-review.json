@@ -1,0 +1,14 @@
+{
+  "title": "Stress Test Node Search & Focus Jump + Interactive Zoomable Minimap",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "/tmp/capn-search-before/before.png",
+      "label": "Before (100-node grid overview, no quick-jump search)"
+    },
+    {
+      "image": "/tmp/capn-search-after/after.png",
+      "label": "After (Focus Node jumps straight to Node 42 at 115% zoom with live Minimap viewport)"
+    }
+  ]
+}
