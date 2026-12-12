@@ -1,0 +1,14 @@
+{
+  "title": "Expand & Collapse Subtrees in Mind Map",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "/tmp/capn-collapse-before/before.png",
+      "label": "Before (all 13 nodes expanded, no collapse controls)"
+    },
+    {
+      "image": "/tmp/capn-collapse-after/after.png",
+      "label": "After (GPUI Rendering & Subspace Shell collapsed with +2 descendant badges)"
+    }
+  ]
+}
