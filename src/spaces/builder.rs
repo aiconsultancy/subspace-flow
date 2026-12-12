@@ -602,10 +602,54 @@ impl Dashboard for BuilderSpace {
             cx.notify();
         }));
 
+        let copy_btn = action::toolbar_button(
+            "builder-copy",
+            IconName::Copy,
+            "Copy selected nodes & internal edges (Cmd+C)",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Copy")
+        .on_click(cx.listener(|this, _, _, cx| {
+            let count = this.state.update(cx, |state, _| state.copy_selected());
+            this.toast_message = if count > 0 {
+                format!("Copied {count} node(s) — press Cmd+V or Paste").into()
+            } else {
+                "Select one or more nodes first to copy".into()
+            };
+            cx.notify();
+        }));
+
+        let paste_btn = action::toolbar_button(
+            "builder-paste",
+            IconName::Clipboard,
+            "Paste copied nodes & internal edges (Cmd+V)",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Paste")
+        .on_click(cx.listener(|this, _, _, cx| {
+            let count = this.state.update(cx, |state, cx| {
+                let pasted = state.paste_clipboard();
+                if pasted > 0 {
+                    cx.notify();
+                }
+                pasted
+            });
+            this.toast_message = if count > 0 {
+                format!("Pasted {count} node(s) — use Arrow keys to nudge").into()
+            } else {
+                "Clipboard empty — select nodes and press Cmd+C".into()
+            };
+            cx.notify();
+        }));
+
         Some(
             h_flex()
                 .gap_1()
                 .child(snap_btn)
+                .child(copy_btn)
+                .child(paste_btn)
                 .child(save_btn)
                 .child(restore_btn)
                 .child(undo_btn)
