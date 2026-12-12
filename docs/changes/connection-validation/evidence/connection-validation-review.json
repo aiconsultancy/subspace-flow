@@ -1,0 +1,14 @@
+{
+  "title": "Connection Rules Space: Typed Port Validation & Cycle Guard",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "/tmp/capn-val-before/before.png",
+      "label": "Before (11 Spaces, no Connection Rules validation showcase)"
+    },
+    {
+      "image": "/tmp/capn-val-after/after.png",
+      "label": "After (12th Space: Connection Rules with typed ports, particle edges & live Validation Log)"
+    }
+  ]
+}
