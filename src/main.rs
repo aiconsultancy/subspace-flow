@@ -2,6 +2,7 @@
 //! examples as native Subspace Spaces using `gpui-flow`.
 
 mod flow_space;
+mod fonts;
 mod spaces;
 
 use std::process::ExitCode;
@@ -80,11 +81,12 @@ fn registrations() -> Vec<BoardRegistration> {
 }
 
 fn main() -> ExitCode {
-    let build = ProductBuild::new(
+    let mut build = ProductBuild::new(
         descriptor(),
         env!("CARGO_PKG_VERSION"),
         BuildInfo::UNSTAMPED,
     );
+    build.fonts = fonts::bundled();
     launch(
         build,
         registrations(),

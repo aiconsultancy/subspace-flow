@@ -25,8 +25,13 @@ fixture="$(mktemp -d "${TMPDIR:-/tmp}/subspace-flow-capture.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
 
 home="$fixture/home"
-config_dir="$home/.config/subspace-flow"
-state_dir="$home/.local/state/subspace-flow"
+if [[ "$(uname -s)" = Darwin ]]; then
+    state_dir="$home/Library/Application Support/subspace-flow"
+    config_dir="$state_dir"
+else
+    state_dir="$home/.local/state/subspace-flow"
+    config_dir="$home/.config/subspace-flow"
+fi
 mkdir -p "$config_dir" "$state_dir" "$home/.local/share" "$home/.cache"
 
 theme="${CAPTURE_THEME:-Twilight Two}"
@@ -34,12 +39,8 @@ space="${CAPTURE_SPACE:-overview}"
 
 cat >"$state_dir/state.json" <<EOF
 {
-  "app": {
-    "dashboard": "$space"
-  },
-  "appearance": {
-    "theme": "$theme"
-  }
+  "app.dashboard": "$space",
+  "appearance.theme": "$theme"
 }
 EOF
 
