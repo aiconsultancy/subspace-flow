@@ -23,6 +23,7 @@ use crate::flow_space::{
     flow_status, info_banner, next_pattern, node_display_label, pattern_label, render_accent_node,
     sync_graph_theme,
 };
+use crate::inspector::render_inspector;
 
 pub const ID: &str = "overview";
 
@@ -33,6 +34,7 @@ pub struct OverviewSpace {
     controls: Entity<Controls>,
     minimap: Entity<Minimap>,
     pattern: BackgroundPattern,
+    show_inspector: bool,
 }
 
 impl OverviewSpace {
@@ -165,15 +167,25 @@ impl Render for OverviewSpace {
             &tokens,
         );
 
-        canvas_shell(
-            self.flow.clone(),
-            self.controls.clone(),
-            self.minimap.clone(),
-            Some(banner),
-            &tokens,
-        )
-        .key_context(dashboard_key_context(cx.platform_info().os, Self::ID))
-        .track_focus(&self.focus)
+        let mut layout = h_flex()
+            .key_context(dashboard_key_context(cx.platform_info().os, Self::ID))
+            .track_focus(&self.focus)
+            .size_full()
+            .min_h_0()
+            .bg(tokens.bg)
+            .child(canvas_shell(
+                self.flow.clone(),
+                self.controls.clone(),
+                self.minimap.clone(),
+                Some(banner),
+                &tokens,
+            ));
+
+        if self.show_inspector {
+            layout = layout.child(render_inspector(&self.state, &tokens, cx));
+        }
+
+        layout
     }
 }
 
@@ -255,6 +267,7 @@ impl Dashboard for OverviewSpace {
             controls,
             minimap,
             pattern,
+            show_inspector: false,
         }
     }
 
@@ -310,6 +323,20 @@ impl Dashboard for OverviewSpace {
             cx.notify();
         }));
 
+        let inspector_btn = action::toolbar_button(
+            "overview-inspector",
+            IconName::PanelRight,
+            "Toggle edge & node properties inspector",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Inspector")
+        .latched(self.show_inspector)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.show_inspector = !this.show_inspector;
+            cx.notify();
+        }));
+
         let reset_btn = action::toolbar_button(
             "overview-reset",
             IconName::RotateCcw,
@@ -327,6 +354,7 @@ impl Dashboard for OverviewSpace {
                 .gap_1()
                 .child(pattern_btn)
                 .child(animate_btn)
+                .child(inspector_btn)
                 .child(fit_btn)
                 .child(reset_btn)
                 .into_any_element(),

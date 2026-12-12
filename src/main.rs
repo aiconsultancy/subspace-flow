@@ -3,6 +3,7 @@
 
 mod flow_space;
 mod fonts;
+mod inspector;
 mod spaces;
 
 use std::process::ExitCode;
