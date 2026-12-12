@@ -135,6 +135,7 @@ pub struct BuilderSpace {
     controls: Entity<Controls>,
     minimap: Entity<Minimap>,
     snap_to_grid: bool,
+    helper_lines_enabled: bool,
     next_id: usize,
     saved_snapshot: Option<String>,
     toast_message: SharedString,
@@ -522,6 +523,7 @@ impl Dashboard for BuilderSpace {
             controls,
             minimap,
             snap_to_grid: false,
+            helper_lines_enabled: true,
             next_id: 4,
             saved_snapshot: None,
             toast_message: "Ready — click any template to add".into(),
@@ -644,10 +646,55 @@ impl Dashboard for BuilderSpace {
             cx.notify();
         }));
 
+        let guides_btn = action::toolbar_button(
+            "builder-guides",
+            IconName::Crosshair,
+            "Toggle smart alignment helper lines while dragging nodes",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Guides")
+        .latched(self.helper_lines_enabled)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.helper_lines_enabled = !this.helper_lines_enabled;
+            let enabled = this.helper_lines_enabled;
+            this.state.update(cx, |state, cx| {
+                state.snap_helper_lines = enabled;
+                if enabled {
+                    if let Some(selected_id) = state.selected_node_id()
+                        && let Some(node) = state.get_node(&selected_id)
+                    {
+                        let (sx, sy, guides) = state.compute_helper_snap(
+                            std::slice::from_ref(&selected_id),
+                            &selected_id,
+                            node.position.x,
+                            node.position.y,
+                            24.0,
+                        );
+                        if let Some(n) = state.get_node_mut(&selected_id) {
+                            n.position.x = sx;
+                            n.position.y = sy;
+                        }
+                        state.helper_lines = guides;
+                    }
+                } else {
+                    state.helper_lines = gpui_flow::HelperLines::default();
+                }
+                cx.notify();
+            });
+            this.toast_message = if enabled {
+                "Smart alignment guides ON — drag any node to snap".into()
+            } else {
+                "Smart alignment guides OFF".into()
+            };
+            cx.notify();
+        }));
+
         Some(
             h_flex()
                 .gap_1()
                 .child(snap_btn)
+                .child(guides_btn)
                 .child(copy_btn)
                 .child(paste_btn)
                 .child(save_btn)
