@@ -1,0 +1,12 @@
+{
+  "title": "Auto Layout: Horizontal LR Default, Animated SmoothStep Flows & Inspector Toggle",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "before.png"
+    },
+    {
+      "image": "after.png"
+    }
+  ]
+}

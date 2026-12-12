@@ -22,6 +22,7 @@ use crate::flow_space::{
     DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell, dashboard_key_context,
     flow_status, info_banner, render_accent_node, sync_flow_theme,
 };
+use crate::inspector::render_inspector;
 
 pub const ID: &str = "layout";
 
@@ -144,6 +145,8 @@ pub struct LayoutSpace {
     controls: Entity<Controls>,
     minimap: Entity<Minimap>,
     direction: LayoutDirection,
+    animated: bool,
+    show_inspector: bool,
 }
 
 impl LayoutSpace {
@@ -171,7 +174,7 @@ impl LayoutSpace {
         handles
     }
 
-    fn build_graph(direction: LayoutDirection) -> (Vec<FlowNode>, Vec<FlowEdge>) {
+    fn build_graph(direction: LayoutDirection, animated: bool) -> (Vec<FlowNode>, Vec<FlowEdge>) {
         let nodes = DAG_NODES
             .iter()
             .map(|spec| {
@@ -189,9 +192,10 @@ impl LayoutSpace {
             .map(|(id, src, dst)| {
                 FlowEdge::new(*id, *src, *dst)
                     .edge_type(EdgeType::SmoothStep {
-                        border_radius: 10.0,
+                        border_radius: 12.0,
                         offset: 20.0,
                     })
+                    .animated(animated)
                     .color(ACCENT_BLUE)
                     .stroke_width(2.0)
             })
@@ -202,7 +206,7 @@ impl LayoutSpace {
 
     fn apply_direction(&mut self, direction: LayoutDirection, cx: &mut Context<Self>) {
         self.direction = direction;
-        let (nodes, edges) = Self::build_graph(direction);
+        let (nodes, edges) = Self::build_graph(direction, self.animated);
         self.state.update(cx, |state, cx| {
             state.push_undo();
             state.set_nodes(nodes);
@@ -235,15 +239,25 @@ impl Render for LayoutSpace {
             &tokens,
         );
 
-        canvas_shell(
-            self.flow.clone(),
-            self.controls.clone(),
-            self.minimap.clone(),
-            Some(banner),
-            &tokens,
-        )
-        .key_context(dashboard_key_context(cx.platform_info().os, Self::ID))
-        .track_focus(&self.focus)
+        let mut root = h_flex()
+            .key_context(dashboard_key_context(cx.platform_info().os, Self::ID))
+            .track_focus(&self.focus)
+            .size_full()
+            .min_h_0()
+            .bg(tokens.bg)
+            .child(canvas_shell(
+                self.flow.clone(),
+                self.controls.clone(),
+                self.minimap.clone(),
+                Some(banner),
+                &tokens,
+            ));
+
+        if self.show_inspector {
+            root = root.child(render_inspector(&self.state, &tokens, cx));
+        }
+
+        root
     }
 }
 
@@ -261,8 +275,9 @@ impl Dashboard for LayoutSpace {
     }
 
     fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let direction = LayoutDirection::TopBottom;
-        let (nodes, edges) = Self::build_graph(direction);
+        let direction = LayoutDirection::LeftRight;
+        let animated = true;
+        let (nodes, edges) = Self::build_graph(direction, animated);
 
         let state = cx.new(|_| {
             let mut flow_state = FlowState::new(nodes, edges);
@@ -308,6 +323,8 @@ impl Dashboard for LayoutSpace {
             controls,
             minimap,
             direction,
+            animated,
+            show_inspector: false,
         }
     }
 
@@ -347,7 +364,50 @@ impl Dashboard for LayoutSpace {
             this.apply_direction(LayoutDirection::LeftRight, cx);
         }));
 
-        Some(h_flex().gap_1().child(tb_btn).child(lr_btn).into_any_element())
+        let animate_btn = action::toolbar_button(
+            "layout-animate",
+            IconName::Play,
+            "Toggle animated data flow along edges",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Animate")
+        .latched(self.animated)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.animated = !this.animated;
+            let animated = this.animated;
+            this.state.update(cx, |state, cx| {
+                for edge in &mut state.edges {
+                    edge.animated = animated;
+                }
+                cx.notify();
+            });
+            cx.notify();
+        }));
+
+        let inspector_btn = action::toolbar_button(
+            "layout-inspector",
+            IconName::PanelRight,
+            "Toggle edge & node properties inspector",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Inspector")
+        .latched(self.show_inspector)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.show_inspector = !this.show_inspector;
+            cx.notify();
+        }));
+
+        Some(
+            h_flex()
+                .gap_1()
+                .child(tb_btn)
+                .child(lr_btn)
+                .child(animate_btn)
+                .child(inspector_btn)
+                .into_any_element(),
+        )
     }
 
     fn status(&self, cx: &App) -> Option<SharedString> {
