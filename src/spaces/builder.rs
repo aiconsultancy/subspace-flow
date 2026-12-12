@@ -738,12 +738,36 @@ impl Dashboard for BuilderSpace {
             cx.notify();
         }));
 
+        let align_btn = action::toolbar_button(
+            "builder-align-row",
+            IconName::Columns2,
+            "Align selected nodes (or all nodes) into an evenly spaced horizontal row",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Align Row")
+        .on_click(cx.listener(|this, _, _, cx| {
+            let count = this.state.update(cx, |state, cx| {
+                let selected_count = state.nodes.iter().filter(|n| n.selected).count();
+                if selected_count < 2 {
+                    state.select_all();
+                }
+                let aligned = state.align_selected_top();
+                state.distribute_selected_horizontally();
+                cx.notify();
+                aligned
+            });
+            this.toast_message = format!("Aligned & distributed {count} nodes evenly").into();
+            cx.notify();
+        }));
+
         Some(
             h_flex()
                 .gap_1()
                 .child(snap_btn)
                 .child(guides_btn)
                 .child(proximity_btn)
+                .child(align_btn)
                 .child(copy_btn)
                 .child(paste_btn)
                 .child(save_btn)
