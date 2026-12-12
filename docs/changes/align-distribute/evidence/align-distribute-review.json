@@ -1,0 +1,14 @@
+{
+  "title": "Multi-Node Align & Distribute Horizontally in Flow Builder",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "/tmp/capn-align-before/before.png",
+      "label": "Before (offset HTTP Sink #4 below Webhook Trigger)"
+    },
+    {
+      "image": "/tmp/capn-align-after/after.png",
+      "label": "After (Align Row aligns top & distributes all 4 nodes evenly)"
+    }
+  ]
+}
