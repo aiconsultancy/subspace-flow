@@ -136,6 +136,7 @@ pub struct BuilderSpace {
     minimap: Entity<Minimap>,
     snap_to_grid: bool,
     helper_lines_enabled: bool,
+    proximity_connect: bool,
     next_id: usize,
     saved_snapshot: Option<String>,
     toast_message: SharedString,
@@ -186,19 +187,36 @@ impl BuilderSpace {
         let x = 120.0 + col * 210.0;
         let y = 80.0 + row * 110.0;
 
+        let mut auto_wired = false;
         self.state.update(cx, |state, cx| {
             state.push_undo();
             state.nodes.push(
-                FlowNode::new(id, x, y)
+                FlowNode::new(id.clone(), x, y)
                     .label(label)
                     .node_type(template.id_prefix())
                     .size(175.0, 58.0)
                     .handles(template.handles()),
             );
             state.rebuild_lookup();
+            if let Some(radius) = state.proximity_connect_radius
+                && let Some((src, dst)) = state.find_proximity_candidate(&id.into(), radius)
+            {
+                let edge_id = format!("e-prox-{src}-{dst}");
+                state.edges.push(
+                    FlowEdge::new(edge_id, src, dst)
+                        .color(ACCENT_EMERALD)
+                        .stroke_width(2.2)
+                        .animated(true),
+                );
+                auto_wired = true;
+            }
             cx.notify();
         });
-        self.toast_message = format!("Added {} #{seq}", template.title()).into();
+        self.toast_message = if auto_wired {
+            format!("Added {} #{seq} — auto-connected via Proximity", template.title()).into()
+        } else {
+            format!("Added {} #{seq}", template.title()).into()
+        };
         cx.notify();
     }
 
@@ -481,6 +499,7 @@ impl Dashboard for BuilderSpace {
             let mut flow_state = FlowState::new(nodes, edges);
             flow_state.min_zoom = 0.25;
             flow_state.snap_grid = (20.0, 20.0);
+            flow_state.proximity_connect_radius = Some(140.0);
             flow_state.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
             flow_state
         });
@@ -525,6 +544,7 @@ impl Dashboard for BuilderSpace {
             minimap,
             snap_to_grid: false,
             helper_lines_enabled: true,
+            proximity_connect: true,
             next_id: 4,
             saved_snapshot: None,
             toast_message: "Ready — click any template to add".into(),
@@ -691,11 +711,39 @@ impl Dashboard for BuilderSpace {
             cx.notify();
         }));
 
+        let proximity_btn = action::toolbar_button(
+            "builder-proximity",
+            IconName::Link,
+            "Auto-connect dragged nodes to their closest neighbor within 140px",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Proximity")
+        .latched(self.proximity_connect)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.proximity_connect = !this.proximity_connect;
+            let enabled = this.proximity_connect;
+            this.state.update(cx, |state, cx| {
+                state.proximity_connect_radius = if enabled { Some(140.0) } else { None };
+                if !enabled {
+                    state.proximity_preview = None;
+                }
+                cx.notify();
+            });
+            this.toast_message = if enabled {
+                "Proximity auto-connect ON — drag any node near another to wire it".into()
+            } else {
+                "Proximity auto-connect OFF".into()
+            };
+            cx.notify();
+        }));
+
         Some(
             h_flex()
                 .gap_1()
                 .child(snap_btn)
                 .child(guides_btn)
+                .child(proximity_btn)
                 .child(copy_btn)
                 .child(paste_btn)
                 .child(save_btn)
