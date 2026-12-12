@@ -15,6 +15,8 @@ pub struct LiveRunSnapshot {
     pub workflow_name: String,
     pub run_status: String,
     pub conclusion: Option<String>,
+    pub run_index: usize,
+    pub total_runs: usize,
     pub doc: WorkflowDoc,
     pub statuses: HashMap<String, JobStatus>,
 }
@@ -74,10 +76,11 @@ struct GhStep {
     conclusion: Option<String>,
 }
 
-/// Fetch the latest active (or most recent completed) GitHub Actions run for
-/// `repo` (`owner/repo`) using the local `gh` CLI.
+/// Fetch the `run_index`-th recent GitHub Actions run (0 = newest active/executed)
+/// for `repo` (`owner/repo`) using `gh` CLI (with `curl` fallback for public repos).
 pub fn fetch_live_workflow_run(
     repo: &str,
+    run_index: usize,
     local_workflows: &[WorkflowDoc],
 ) -> Result<LiveRunSnapshot, String> {
     let trimmed = repo.trim();
@@ -85,12 +88,17 @@ pub fn fetch_live_workflow_run(
         return Err("Enter a repository as owner/repo (e.g. astral-sh/ruff)".to_string());
     }
 
-    let runs_json = run_gh_api(&format!("repos/{trimmed}/actions/runs?per_page=8"))?;
+    let runs_json = run_gh_api(&format!("repos/{trimmed}/actions/runs?per_page=10"))?;
     let runs: RunsResponse = serde_json::from_str(&runs_json)
         .map_err(|err| format!("Failed to parse GitHub runs response: {err}"))?;
 
-    let run = select_best_run(&runs.workflow_runs)
-        .ok_or_else(|| format!("No GitHub Actions runs found for {trimmed}"))?;
+    let ordered = order_candidate_runs(&runs.workflow_runs);
+    if ordered.is_empty() {
+        return Err(format!("No GitHub Actions runs found for {trimmed}"));
+    }
+    let total_runs = ordered.len();
+    let picked_idx = run_index % total_runs;
+    let run = ordered[picked_idx];
 
     let jobs_json = run_gh_api(&format!(
         "repos/{trimmed}/actions/runs/{}/jobs?per_page=30",
@@ -99,7 +107,14 @@ pub fn fetch_live_workflow_run(
     let jobs_resp: JobsResponse = serde_json::from_str(&jobs_json)
         .map_err(|err| format!("Failed to parse GitHub jobs response: {err}"))?;
 
-    Ok(build_snapshot(trimmed, run, &jobs_resp.jobs, local_workflows))
+    Ok(build_snapshot(
+        trimmed,
+        run,
+        picked_idx,
+        total_runs,
+        &jobs_resp.jobs,
+        local_workflows,
+    ))
 }
 
 fn find_gh_binary() -> &'static str {
@@ -146,24 +161,27 @@ fn run_gh_api(endpoint: &str) -> Result<String, String> {
         .map_err(|err| format!("Invalid UTF-8 from GitHub API: {err}"))
 }
 
-fn select_best_run(runs: &[GhWorkflowRun]) -> Option<&GhWorkflowRun> {
-    // 1. Prefer an actively running or queued run so live updates are visible immediately.
-    if let Some(active) = runs
-        .iter()
-        .find(|r| r.status == "in_progress" || r.status == "queued" || r.status == "waiting")
-    {
-        return Some(active);
+fn order_candidate_runs(runs: &[GhWorkflowRun]) -> Vec<&GhWorkflowRun> {
+    let mut active: Vec<&GhWorkflowRun> = Vec::new();
+    let mut executed: Vec<&GhWorkflowRun> = Vec::new();
+    let mut rest: Vec<&GhWorkflowRun> = Vec::new();
+
+    for r in runs {
+        if r.status == "in_progress" || r.status == "queued" || r.status == "waiting" {
+            active.push(r);
+        } else if !matches!(r.conclusion.as_deref(), Some("action_required" | "skipped")) {
+            executed.push(r);
+        } else {
+            rest.push(r);
+        }
     }
-    // 2. Otherwise pick the newest run that actually executed jobs.
-    if let Some(executed) = runs.iter().find(|r| {
-        !matches!(
-            r.conclusion.as_deref(),
-            Some("action_required" | "skipped")
-        )
-    }) {
-        return Some(executed);
+
+    active.extend(executed);
+    if active.is_empty() {
+        rest
+    } else {
+        active
     }
-    runs.first()
 }
 
 fn map_gh_job_status(job: &GhJob) -> JobStatus {
@@ -243,6 +261,8 @@ fn parse_iso_seconds(ts: &str) -> Option<u64> {
 fn build_snapshot(
     repo: &str,
     run: &GhWorkflowRun,
+    run_index: usize,
+    total_runs: usize,
     gh_jobs: &[GhJob],
     local_workflows: &[WorkflowDoc],
 ) -> LiveRunSnapshot {
@@ -278,6 +298,8 @@ fn build_snapshot(
         workflow_name: run_label,
         run_status: run.status.clone(),
         conclusion: run.conclusion.clone(),
+        run_index,
+        total_runs,
         doc,
         statuses,
     }
@@ -371,8 +393,8 @@ fn synthesize_live_doc(
     for (idx, gj) in gh_jobs.iter().take(max_jobs).enumerate() {
         let col = 1 + (idx / per_col);
         let row = idx % per_col;
-        let x = 20.0 + (col as f32) * 265.0;
-        let y = 30.0 + (row as f32) * 124.0;
+        let x = 20.0 + (col as f32) * 335.0;
+        let y = 32.0 + (row as f32) * 164.0;
         let job_id = format!("job-{}", gj.id);
         let status = map_gh_job_status(gj);
         let runner = gj
@@ -488,8 +510,9 @@ mod tests {
 
         let runs: RunsResponse = serde_json::from_str(runs_json).expect("runs");
         let jobs: JobsResponse = serde_json::from_str(jobs_json).expect("jobs");
-        let run = select_best_run(&runs.workflow_runs).expect("best run");
-        let snap = build_snapshot("octo/demo", run, &jobs.jobs, &[]);
+        let ordered = order_candidate_runs(&runs.workflow_runs);
+        let run = ordered.first().copied().expect("best run");
+        let snap = build_snapshot("octo/demo", run, 0, ordered.len(), &jobs.jobs, &[]);
 
         assert_eq!(snap.workflow_name, "CI #42");
         assert_eq!(snap.doc.jobs.len(), 3);

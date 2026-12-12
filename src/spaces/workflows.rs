@@ -57,7 +57,7 @@ fn builtin_workflows() -> Vec<WorkflowDoc> {
                     duration: "0s".into(),
                     kind: NodeKind::Trigger,
                     x: 20.0,
-                    y: 175.0,
+                    y: 230.0,
                     needs: vec![],
                     steps: vec![step("Commit pushed to main", "0s")],
                     initial_status: JobStatus::Passed,
@@ -68,8 +68,8 @@ fn builtin_workflows() -> Vec<WorkflowDoc> {
                     runner: "ubuntu-latest".into(),
                     duration: "34s".into(),
                     kind: NodeKind::Job,
-                    x: 240.0,
-                    y: 35.0,
+                    x: 295.0,
+                    y: 45.0,
                     needs: vec!["trigger".into()],
                     steps: vec![
                         step("Checkout repository", "3s"),
@@ -85,8 +85,8 @@ fn builtin_workflows() -> Vec<WorkflowDoc> {
                     runner: "ubuntu-latest".into(),
                     duration: "1m 12s".into(),
                     kind: NodeKind::Job,
-                    x: 240.0,
-                    y: 175.0,
+                    x: 295.0,
+                    y: 230.0,
                     needs: vec!["trigger".into()],
                     steps: vec![
                         step("Checkout repository", "3s"),
@@ -102,8 +102,8 @@ fn builtin_workflows() -> Vec<WorkflowDoc> {
                     runner: "ubuntu-latest".into(),
                     duration: "29s".into(),
                     kind: NodeKind::Job,
-                    x: 240.0,
-                    y: 315.0,
+                    x: 295.0,
+                    y: 415.0,
                     needs: vec!["trigger".into()],
                     steps: vec![
                         step("Checkout repository", "3s"),
@@ -118,8 +118,8 @@ fn builtin_workflows() -> Vec<WorkflowDoc> {
                     runner: "macos-15".into(),
                     duration: "2m 04s".into(),
                     kind: NodeKind::Job,
-                    x: 520.0,
-                    y: 85.0,
+                    x: 615.0,
+                    y: 125.0,
                     needs: vec!["lint".into(), "unit-tests".into()],
                     steps: vec![
                         step("Checkout repository", "4s"),
@@ -135,8 +135,8 @@ fn builtin_workflows() -> Vec<WorkflowDoc> {
                     runner: "ubuntu-latest".into(),
                     duration: "1m 18s".into(),
                     kind: NodeKind::Job,
-                    x: 520.0,
-                    y: 245.0,
+                    x: 615.0,
+                    y: 335.0,
                     needs: vec!["lint".into(), "unit-tests".into()],
                     steps: vec![
                         step("Checkout repository", "3s"),
@@ -152,8 +152,8 @@ fn builtin_workflows() -> Vec<WorkflowDoc> {
                     runner: "env: production".into(),
                     duration: "waiting".into(),
                     kind: NodeKind::ApprovalGate,
-                    x: 775.0,
-                    y: 175.0,
+                    x: 935.0,
+                    y: 230.0,
                     needs: vec![
                         "build-macos".into(),
                         "build-linux".into(),
@@ -171,8 +171,8 @@ fn builtin_workflows() -> Vec<WorkflowDoc> {
                     runner: "ubuntu-latest".into(),
                     duration: "42s".into(),
                     kind: NodeKind::Job,
-                    x: 1040.0,
-                    y: 175.0,
+                    x: 1260.0,
+                    y: 230.0,
                     needs: vec!["approval-gate".into()],
                     steps: vec![
                         step("Download release artifacts", "8s"),
@@ -198,7 +198,7 @@ fn builtin_workflows() -> Vec<WorkflowDoc> {
                     duration: "0s".into(),
                     kind: NodeKind::Trigger,
                     x: 20.0,
-                    y: 160.0,
+                    y: 210.0,
                     needs: vec![],
                     steps: vec![step("Triggered manually with tag=v2.4.0", "0s")],
                     initial_status: JobStatus::Passed,
@@ -209,8 +209,8 @@ fn builtin_workflows() -> Vec<WorkflowDoc> {
                     runner: "ubuntu-latest".into(),
                     duration: "1m 24s".into(),
                     kind: NodeKind::Job,
-                    x: 240.0,
-                    y: 160.0,
+                    x: 310.0,
+                    y: 210.0,
                     needs: vec!["dispatch".into()],
                     steps: vec![
                         step("Docker Buildx setup", "8s"),
@@ -225,8 +225,8 @@ fn builtin_workflows() -> Vec<WorkflowDoc> {
                     runner: "env: staging".into(),
                     duration: "38s".into(),
                     kind: NodeKind::Job,
-                    x: 500.0,
-                    y: 90.0,
+                    x: 640.0,
+                    y: 100.0,
                     needs: vec!["docker-build".into()],
                     steps: vec![
                         step("Helm upgrade staging", "22s"),
@@ -240,8 +240,8 @@ fn builtin_workflows() -> Vec<WorkflowDoc> {
                     runner: "ubuntu-latest".into(),
                     duration: "26s".into(),
                     kind: NodeKind::Job,
-                    x: 500.0,
-                    y: 235.0,
+                    x: 640.0,
+                    y: 320.0,
                     needs: vec!["docker-build".into()],
                     steps: vec![
                         step("Scan container layers", "19s"),
@@ -255,8 +255,8 @@ fn builtin_workflows() -> Vec<WorkflowDoc> {
                     runner: "ubuntu-latest".into(),
                     duration: "1m 46s".into(),
                     kind: NodeKind::Job,
-                    x: 760.0,
-                    y: 90.0,
+                    x: 970.0,
+                    y: 100.0,
                     needs: vec!["deploy-staging".into()],
                     steps: vec![
                         step("Install Chromium", "18s"),
@@ -271,8 +271,8 @@ fn builtin_workflows() -> Vec<WorkflowDoc> {
                     runner: "env: production".into(),
                     duration: "waiting".into(),
                     kind: NodeKind::ApprovalGate,
-                    x: 760.0,
-                    y: 235.0,
+                    x: 970.0,
+                    y: 320.0,
                     needs: vec!["e2e-playwright".into(), "trivy-scan".into()],
                     steps: vec![step("Required reviewer: @sre-oncall", "pending")],
                     initial_status: JobStatus::WaitingApproval,
@@ -283,8 +283,8 @@ fn builtin_workflows() -> Vec<WorkflowDoc> {
                     runner: "env: production".into(),
                     duration: "55s".into(),
                     kind: NodeKind::Job,
-                    x: 1030.0,
-                    y: 165.0,
+                    x: 1310.0,
+                    y: 210.0,
                     needs: vec!["prod-gate".into()],
                     steps: vec![
                         step("Shift 10% canary traffic", "15s"),
@@ -354,6 +354,8 @@ pub struct WorkflowsSpace {
     gate_wait_steps: u8,
     sim_task: Option<gpui_kit::Task<()>>,
     live_polling: bool,
+    live_run_index: usize,
+    live_total_runs: usize,
     live_status: Option<String>,
     live_task: Option<gpui_kit::Task<()>>,
     repo_input: Entity<InputState>,
@@ -370,14 +372,14 @@ impl WorkflowsSpace {
             let (node_type, width, height, handles) = match job.kind {
                 NodeKind::Trigger => (
                     "gh_trigger",
-                    185.0,
-                    78.0,
+                    172.0,
+                    76.0,
                     vec![HandleDef::source(HandlePosition::Right)],
                 ),
                 NodeKind::Job => (
                     "gh_job",
-                    220.0,
-                    92.0,
+                    206.0,
+                    88.0,
                     vec![
                         HandleDef::target(HandlePosition::Left),
                         HandleDef::source(HandlePosition::Right),
@@ -385,8 +387,8 @@ impl WorkflowsSpace {
                 ),
                 NodeKind::ApprovalGate => (
                     "gh_gate",
-                    236.0,
-                    88.0,
+                    216.0,
+                    84.0,
                     vec![
                         HandleDef::target(HandlePosition::Left),
                         HandleDef::source(HandlePosition::Right),
@@ -462,9 +464,9 @@ impl WorkflowsSpace {
             state.set_nodes(nodes);
             state.set_edges(edges);
             state.set_viewport(Viewport {
-                x: 24.0,
-                y: 96.0,
-                zoom: 0.72,
+                x: 20.0,
+                y: 112.0,
+                zoom: 0.74,
             });
             cx.notify();
         });
@@ -472,14 +474,20 @@ impl WorkflowsSpace {
     }
 
     fn apply_live_snapshot(&mut self, snap: LiveRunSnapshot, cx: &mut Context<Self>) {
+        self.live_run_index = snap.run_index;
+        self.live_total_runs = snap.total_runs;
         let conclusion_text = snap
             .conclusion
             .as_deref()
             .map(|c| format!(" · {c}"))
             .unwrap_or_default();
         self.live_status = Some(format!(
-            "LIVE {} · {} ({}{conclusion_text}) · polling 5s",
-            snap.repo, snap.workflow_name, snap.run_status
+            "LIVE {} · {} ({}{conclusion_text}) · run {}/{} · polling 5s",
+            snap.repo,
+            snap.workflow_name,
+            snap.run_status,
+            snap.run_index + 1,
+            snap.total_runs
         ));
 
         let (nodes, edges) = {
@@ -544,13 +552,16 @@ impl WorkflowsSpace {
             .cloned()
             .collect();
 
+        let run_idx = self.live_run_index;
         self.live_task = Some(cx.spawn(async move |weak, cx| {
             loop {
                 let repo_clone = repo.clone();
                 let locals_clone = local_workflows.clone();
                 let result = cx
                     .background_executor()
-                    .spawn(async move { fetch_live_workflow_run(&repo_clone, &locals_clone) })
+                    .spawn(async move {
+                        fetch_live_workflow_run(&repo_clone, run_idx, &locals_clone)
+                    })
                     .await;
 
                 let keep_going = weak.update(cx, |this, cx| {
@@ -1202,8 +1213,8 @@ impl Dashboard for WorkflowsSpace {
             flow_state.min_zoom = 0.25;
             flow_state.set_viewport(Viewport {
                 x: 20.0,
-                y: 96.0,
-                zoom: 0.70,
+                y: 112.0,
+                zoom: 0.74,
             });
             flow_state
         });
@@ -1214,6 +1225,7 @@ impl Dashboard for WorkflowsSpace {
 
         let flow = cx.new(|cx| {
             FlowGraph::new(state.clone(), cx)
+                .no_node_chrome()
                 .bg_pattern(BackgroundPattern::Dots)
                 .node_renderer("gh_trigger", move |node, _w, cx| {
                     render_workflow_node(node, &rt_trigger.borrow(), cx)
@@ -1244,6 +1256,8 @@ impl Dashboard for WorkflowsSpace {
             gate_wait_steps: 0,
             sim_task: None,
             live_polling: false,
+            live_run_index: 0,
+            live_total_runs: 0,
             live_status: None,
             live_task: None,
             repo_input,
@@ -1386,9 +1400,29 @@ impl Dashboard for WorkflowsSpace {
             .items_center()
             .gap_1()
             .child(repo_editor)
-            .child(live_btn)
-            .child(sim_btn)
-            .child(approve_btn);
+            .child(live_btn);
+
+        if self.live_polling && self.live_total_runs > 1 {
+            let run_picker_btn = action::toolbar_button(
+                "wf-next-run",
+                IconName::ChevronRight,
+                "Switch to the next recent GitHub Actions run",
+                (Intent::Neutral, false),
+                cx,
+            )
+            .label(format!(
+                "Run {}/{}",
+                self.live_run_index + 1,
+                self.live_total_runs
+            ))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.live_run_index = (this.live_run_index + 1) % this.live_total_runs.max(1);
+                this.start_live_polling(cx);
+            }));
+            row = row.child(run_picker_btn);
+        }
+
+        row = row.child(sim_btn).child(approve_btn);
 
         if let Some(disk_idx) = next_disk_idx {
             let disk_btn = action::toolbar_button(

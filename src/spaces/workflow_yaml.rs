@@ -373,9 +373,9 @@ pub fn parse_github_workflow_yaml(file_label: &str, yaml: &str) -> Option<Workfl
         let col_items = &columns[&col];
         let row = col_items.iter().position(|&i| i == idx).unwrap_or(0);
         let total_rows = col_items.len();
-        let x = 20.0 + (col as f32) * 265.0;
-        let start_y = 175.0 - ((total_rows.saturating_sub(1)) as f32) * 68.0;
-        let y = (start_y + (row as f32) * 136.0).max(24.0);
+        let x = 20.0 + (col as f32) * 335.0;
+        let start_y = 220.0 - ((total_rows.saturating_sub(1)) as f32) * 86.0;
+        let y = (start_y + (row as f32) * 172.0).max(28.0);
 
         let needs: Vec<String> = {
             let valid: Vec<String> = raw
