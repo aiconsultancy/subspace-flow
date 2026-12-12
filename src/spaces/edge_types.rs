@@ -3,7 +3,7 @@
 
 use gpui_flow::{
     BackgroundPattern, Controls, EdgeType, FlowEdge, FlowGraph, FlowNode, FlowState, HandleDef,
-    HandlePosition, Minimap,
+    HandlePosition, MarkerType, Minimap,
 };
 use gpui_kit::component::h_flex;
 use gpui_kit::{
@@ -118,8 +118,10 @@ impl EdgeTypesSpace {
                 border_radius: 14.0,
                 offset: 24.0,
             })
-            .label("SmoothStep (r=14)")
+            .label("SmoothStep · Diamond -> Arrow")
             .animated(true)
+            .marker_start(MarkerType::Diamond)
+            .marker_end(MarkerType::ArrowClosed)
             .color(ACCENT_VIOLET)
             .stroke_width(2.5);
         step_edge.selected = true;
@@ -127,15 +129,17 @@ impl EdgeTypesSpace {
         let edges = vec![
             FlowEdge::new("e-bezier", "src-bezier", "dst-bezier")
                 .edge_type(EdgeType::Bezier { curvature: 0.35 })
-                .label("Bezier Animated")
+                .label("Bezier · Open Arrow")
                 .animated(true)
+                .marker_end(MarkerType::ArrowOpen)
                 .color(ACCENT_BLUE)
                 .stroke_width(2.5),
             step_edge,
             FlowEdge::new("e-straight", "src-straight", "dst-straight")
                 .edge_type(EdgeType::Straight)
-                .label("Straight Dashed")
+                .label("Straight · Diamond End")
                 .dashed(true)
+                .marker_end(MarkerType::Diamond)
                 .color(ACCENT_EMERALD)
                 .stroke_width(2.5),
             FlowEdge::new("e-valid", "validated-src", "valid-target")
