@@ -12,11 +12,12 @@ use gpui_flow::{
     BackgroundPattern, Controls, EdgeType, FlowEdge, FlowGraph, FlowNode, FlowState, HandleDef,
     HandlePosition, MarkerType, Minimap, Viewport,
 };
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rgb,
 };
 use subspace_framework::dashboard::action::{self, Intent};
 use subspace_framework::dashboard::settings::BoardSettings;
@@ -28,11 +29,13 @@ use crate::flow_space::{
     DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell, dashboard_key_context,
     flow_status, info_banner, node_display_label, sync_flow_theme,
 };
+use crate::spaces::workflow_live::{LiveRunSnapshot, fetch_live_workflow_run};
 use crate::spaces::workflow_yaml::{
     JobDoc, JobStatus, NodeKind, StepDoc, WorkflowDoc, discover_local_workflows,
 };
 
 pub const ID: &str = "workflows";
+const DEFAULT_LIVE_REPO: &str = "astral-sh/ruff";
 
 fn builtin_workflows() -> Vec<WorkflowDoc> {
     let step = |name: &str, duration: &str| StepDoc {
@@ -350,6 +353,11 @@ pub struct WorkflowsSpace {
     auto_approve_in_sim: bool,
     gate_wait_steps: u8,
     sim_task: Option<gpui_kit::Task<()>>,
+    live_polling: bool,
+    live_status: Option<String>,
+    live_task: Option<gpui_kit::Task<()>>,
+    repo_input: Entity<InputState>,
+    _repo_sub: Subscription,
     show_inspector: bool,
 }
 
@@ -440,6 +448,9 @@ impl WorkflowsSpace {
     fn load_workflow(&mut self, index: usize, cx: &mut Context<Self>) {
         self.simulating = false;
         self.sim_task = None;
+        self.live_polling = false;
+        self.live_task = None;
+        self.live_status = None;
         self.gate_wait_steps = 0;
         let (nodes, edges) = {
             let mut rt = self.runtime.borrow_mut();
@@ -458,6 +469,125 @@ impl WorkflowsSpace {
             cx.notify();
         });
         cx.notify();
+    }
+
+    fn apply_live_snapshot(&mut self, snap: LiveRunSnapshot, cx: &mut Context<Self>) {
+        let conclusion_text = snap
+            .conclusion
+            .as_deref()
+            .map(|c| format!(" · {c}"))
+            .unwrap_or_default();
+        self.live_status = Some(format!(
+            "LIVE {} · {} ({}{conclusion_text}) · polling 5s",
+            snap.repo, snap.workflow_name, snap.run_status
+        ));
+
+        let (nodes, edges) = {
+            let mut rt = self.runtime.borrow_mut();
+            let live_slot = rt
+                .workflows
+                .iter()
+                .position(|w| w.title.starts_with(&format!("{} ·", snap.repo)));
+            let idx = if let Some(existing) = live_slot {
+                rt.workflows[existing] = snap.doc;
+                existing
+            } else {
+                rt.workflows.push(snap.doc);
+                rt.workflows.len() - 1
+            };
+            rt.active_index = idx;
+            rt.statuses = snap.statuses;
+            Self::build_graph(rt.active(), &rt)
+        };
+
+        self.state.update(cx, |state, cx| {
+            let existing_selected = state.selected_node_id();
+            state.set_nodes(nodes);
+            state.set_edges(edges);
+            if let Some(sel) = existing_selected
+                && state.get_node(&sel).is_some()
+            {
+                for n in &mut state.nodes {
+                    n.selected = n.id == sel;
+                }
+            }
+            state.set_viewport(Viewport {
+                x: 24.0,
+                y: 96.0,
+                zoom: 0.76,
+            });
+            cx.notify();
+        });
+        self.flow.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
+    fn start_live_polling(&mut self, cx: &mut Context<Self>) {
+        self.simulating = false;
+        self.sim_task = None;
+        self.live_polling = true;
+        let repo = self.repo_input.read(cx).value().trim().to_string();
+        let repo = if repo.is_empty() {
+            DEFAULT_LIVE_REPO.to_string()
+        } else {
+            repo
+        };
+        self.live_status = Some(format!("Syncing live GitHub Actions run for {repo}…"));
+        cx.notify();
+
+        let local_workflows: Vec<WorkflowDoc> = self
+            .runtime
+            .borrow()
+            .workflows
+            .iter()
+            .filter(|w| w.from_disk)
+            .cloned()
+            .collect();
+
+        self.live_task = Some(cx.spawn(async move |weak, cx| {
+            loop {
+                let repo_clone = repo.clone();
+                let locals_clone = local_workflows.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { fetch_live_workflow_run(&repo_clone, &locals_clone) })
+                    .await;
+
+                let keep_going = weak.update(cx, |this, cx| {
+                    if !this.live_polling {
+                        return false;
+                    }
+                    match result {
+                        Ok(snap) => this.apply_live_snapshot(snap, cx),
+                        Err(err) => {
+                            this.live_status = Some(format!("Live sync error: {err}"));
+                            cx.notify();
+                        }
+                    }
+                    true
+                });
+
+                match keep_going {
+                    Ok(true) => {}
+                    Ok(false) | Err(_) => break,
+                }
+
+                cx.background_executor()
+                    .timer(Duration::from_secs(5))
+                    .await;
+            }
+        }));
+    }
+
+    fn toggle_live_polling(&mut self, cx: &mut Context<Self>) {
+        if self.live_polling {
+            self.live_polling = false;
+            self.live_task = None;
+            self.live_status = Some("Live polling paused".to_string());
+            cx.notify();
+        } else {
+            self.start_live_polling(cx);
+        }
     }
 
     fn spawn_sim_loop(&mut self, cx: &mut Context<Self>) {
@@ -1003,13 +1133,13 @@ impl Render for WorkflowsSpace {
         let (title, subtitle) = {
             let rt = self.runtime.borrow();
             let doc = rt.active();
-            (
-                format!("GitHub Actions · {}", doc.title),
+            let sub = self.live_status.clone().unwrap_or_else(|| {
                 format!(
-                    "{} — click any job to inspect steps, Simulate Run, or Load Disk YAML.",
+                    "{} — click any job to inspect steps, Simulate Run, or Live Poll any GitHub repo.",
                     doc.trigger_summary
-                ),
-            )
+                )
+            });
+            (format!("GitHub Actions · {}", doc.title), sub)
         };
         let banner = info_banner(&title, &subtitle, &tokens);
 
@@ -1046,12 +1176,26 @@ impl Dashboard for WorkflowsSpace {
         }
     }
 
-    fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut workflows = builtin_workflows();
         workflows.extend(discover_local_workflows());
         let initial_rt = SharedWorkflowRuntime::new(workflows, 0);
         let (nodes, edges) = Self::build_graph(initial_rt.active(), &initial_rt);
         let runtime = Rc::new(RefCell::new(initial_rt));
+
+        let repo_input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("owner/repo");
+            input.set_value(DEFAULT_LIVE_REPO, window, cx);
+            input
+        });
+        let repo_sub = cx.subscribe(&repo_input, |this, _input, event: &InputEvent, cx| {
+            match event {
+                InputEvent::PressEnter { .. } => {
+                    this.start_live_polling(cx);
+                }
+                InputEvent::Change | InputEvent::Focus | InputEvent::Blur => {}
+            }
+        });
 
         let state = cx.new(|_| {
             let mut flow_state = FlowState::new(nodes, edges);
@@ -1099,6 +1243,11 @@ impl Dashboard for WorkflowsSpace {
             auto_approve_in_sim: true,
             gate_wait_steps: 0,
             sim_task: None,
+            live_polling: false,
+            live_status: None,
+            live_task: None,
+            repo_input,
+            _repo_sub: repo_sub,
             show_inspector: true,
         }
     }
@@ -1212,9 +1361,32 @@ impl Dashboard for WorkflowsSpace {
             cx.notify();
         }));
 
+        let repo_editor = div()
+            .w(px(160.0))
+            .child(Input::new(&self.repo_input).small());
+
+        let live_btn = action::toolbar_button(
+            "wf-live-poll",
+            IconName::RefreshCw,
+            "Poll live GitHub Actions run status every 5s via gh CLI",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label(if self.live_polling {
+            "Live: 5s"
+        } else {
+            "Live Poll"
+        })
+        .latched(self.live_polling)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.toggle_live_polling(cx);
+        }));
+
         let mut row = h_flex()
             .items_center()
             .gap_1()
+            .child(repo_editor)
+            .child(live_btn)
             .child(sim_btn)
             .child(approve_btn);
 
@@ -1251,7 +1423,8 @@ impl Dashboard for WorkflowsSpace {
             .count();
         let total = rt.statuses.len();
         let base = flow_status(&self.state, cx);
-        Some(format!("{base} · {passed}/{total} jobs passed").into())
+        let live_tag = if self.live_polling { " · LIVE 5s" } else { "" };
+        Some(format!("{base} · {passed}/{total} jobs passed{live_tag}").into())
     }
 
     fn keys(&self) -> &'static [KeyHelp] {

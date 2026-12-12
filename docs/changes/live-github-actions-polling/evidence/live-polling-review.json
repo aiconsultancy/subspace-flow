@@ -1,0 +1,14 @@
+{
+  "title": "GitHub Workflows: Live GitHub Actions Run Polling (5s Auto-Sync)",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "/tmp/capn-live-before/before.png",
+      "label": "Before (static presets & local disk YAML only)"
+    },
+    {
+      "image": "/tmp/capn-live-after/after.png",
+      "label": "After (owner/repo input + Live 5s poller synced to live astral-sh/ruff Run #1500)"
+    }
+  ]
+}
