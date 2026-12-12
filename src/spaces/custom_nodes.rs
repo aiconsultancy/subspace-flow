@@ -90,18 +90,21 @@ impl CustomNodesSpace {
             FlowEdge::new("e-color-osc", "color-picker", "oscillator")
                 .color(swatch_color)
                 .stroke_width(2.5)
+                .animated(true)
                 .label("theme"),
             FlowEdge::new("e-color-turbo", "color-picker", "turbo-router")
                 .color(swatch_color)
                 .stroke_width(2.5)
+                .animated(true)
                 .label("accent"),
             FlowEdge::new("e-osc-metric", "oscillator", "metric-out")
                 .edge_type(EdgeType::SmoothStep {
-                    border_radius: 10.0,
+                    border_radius: 12.0,
                     offset: 20.0,
                 })
                 .color(ACCENT_CYAN)
                 .stroke_width(2.0)
+                .animated(true)
                 .label("signal"),
             FlowEdge::new("e-turbo-metric", "turbo-router", "metric-out")
                 .color(ACCENT_VIOLET)
