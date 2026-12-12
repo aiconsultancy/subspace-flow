@@ -15,6 +15,7 @@ pub struct LiveRunSnapshot {
     pub workflow_name: String,
     pub run_status: String,
     pub conclusion: Option<String>,
+    pub html_url: Option<String>,
     pub run_index: usize,
     pub total_runs: usize,
     pub doc: WorkflowDoc,
@@ -43,6 +44,8 @@ struct GhWorkflowRun {
     event: String,
     #[serde(default)]
     run_number: u64,
+    #[serde(default)]
+    html_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -298,6 +301,7 @@ fn build_snapshot(
         workflow_name: run_label,
         run_status: run.status.clone(),
         conclusion: run.conclusion.clone(),
+        html_url: run.html_url.clone(),
         run_index,
         total_runs,
         doc,
