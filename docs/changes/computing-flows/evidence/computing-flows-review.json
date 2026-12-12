@@ -1,0 +1,14 @@
+{
+  "title": "Computing Flows: Live Reactive RGB Dataflow & Dynamic Edge Labels",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "/tmp/capn-computing-before/before.png",
+      "label": "Before (10 Spaces, no Computing Flows space)"
+    },
+    {
+      "image": "/tmp/capn-computing-after/after.png",
+      "label": "After (Computing Flows Space with live RGB Mixer & Swatch Outputs)"
+    }
+  ]
+}

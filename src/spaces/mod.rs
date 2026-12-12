@@ -1,4 +1,5 @@
 pub mod builder;
+pub mod computing;
 pub mod custom_nodes;
 pub mod edge_types;
 pub mod force;

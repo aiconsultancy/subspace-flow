@@ -65,6 +65,7 @@ fn descriptor() -> ProductDescriptor {
             board(spaces::mindmap::ID),
             board(spaces::stress::ID),
             board(spaces::workflows::ID),
+            board(spaces::computing::ID),
         ],
         update: None,
     }
@@ -82,6 +83,7 @@ fn registrations() -> Vec<BoardRegistration> {
         BoardRegistration::new::<spaces::mindmap::MindMapSpace>(),
         BoardRegistration::new::<spaces::stress::StressSpace>(),
         BoardRegistration::new::<spaces::workflows::WorkflowsSpace>(),
+        BoardRegistration::new::<spaces::computing::ComputingSpace>(),
     ]
 }
 
