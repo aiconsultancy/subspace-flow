@@ -500,6 +500,7 @@ impl Dashboard for BuilderSpace {
             flow_state.min_zoom = 0.25;
             flow_state.snap_grid = (20.0, 20.0);
             flow_state.proximity_connect_radius = Some(140.0);
+            flow_state.easy_connect = true;
             flow_state.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
             flow_state
         });
@@ -527,6 +528,25 @@ impl Dashboard for BuilderSpace {
                 })
                 .node_toolbar(|node, state, _w, cx| render_node_toolbar(node, state, cx))
                 .context_menu(|menu, state, _w, cx| render_context_menu(menu, state, cx))
+                .viewport_portal(|viewport, _w, cx| {
+                    let tokens = Tokens::current(cx);
+                    let (px_x, px_y) = viewport.flow_to_screen(gpui_flow::FlowPoint::new(60.0, 68.0));
+                    div()
+                        .absolute()
+                        .left(px(px_x))
+                        .top(px(px_y))
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(5.0))
+                        .bg(tokens.pane)
+                        .border_1()
+                        .border_color(rgb(ACCENT_CYAN))
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(ACCENT_CYAN))
+                        .child("ViewportPortal (60, 68) · Easy Connect ON")
+                        .into_any_element()
+                })
                 .on_connect_end_on_pane(|drop, flow_state| {
                     flow_state.push_undo();
                     let next_idx = flow_state.nodes.len() + 1;

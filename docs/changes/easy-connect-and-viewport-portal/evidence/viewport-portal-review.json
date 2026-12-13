@@ -1,0 +1,15 @@
+{
+  "title": "Flow Builder — ViewportPortal, Easy Connect, Intersections & Temp Edges",
+  "subtitle": "gpui-flow#37 + subspace-flow#49 · Twilight Two · Flow-coordinate portal overlay, whole-node Easy Connect & collision highlight",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "/tmp/cap-w14-before/before.png",
+      "label": "BEFORE (main) — No ViewportPortal overlay, handle-only connect, no collision highlight"
+    },
+    {
+      "image": "/tmp/cap-w14-after/after.png",
+      "label": "AFTER — Live ViewportPortal badge in flow coordinates + Easy Connect ON + collision highlight"
+    }
+  ]
+}
