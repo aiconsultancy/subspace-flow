@@ -3,6 +3,8 @@
 //! Diamond, Free-standing Text), color swatches, constrained resizing, and
 //! drag-to-connect arrows.
 
+use std::{cell::Cell, rc::Rc};
+
 use gpui_flow::{
     BackgroundPattern, Controls, EdgeType, FlowEdge, FlowGraph, FlowNode, FlowState, HandleDef,
     HandlePosition, HandleType, MarkerType, Minimap, NodeShape,
@@ -11,8 +13,8 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle,
     Focusable, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder,
-    Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div,
-    px, rgb, rgba,
+    PathPromptOptions, Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, canvas, div, px, rgb, rgba,
 };
 use subspace_framework::dashboard::action::{self, Intent};
 use subspace_framework::dashboard::settings::BoardSettings;
@@ -21,15 +23,16 @@ use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
-    DEFAULT_FIT_HEIGHT, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell,
-    dashboard_key_context, flow_status, info_banner, render_context_menu, render_node_toolbar,
-    sync_flow_theme,
+    DEFAULT_FIT_HEIGHT, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell, dashboard_key_context,
+    flow_status, info_banner, render_context_menu, render_node_toolbar, sync_flow_theme,
 };
 
 use crate::spaces::whiteboard_excalidraw::{export_to_excalidraw, import_from_excalidraw};
-use crate::spaces::whiteboard_mermaid::{export_to_mermaid, import_from_mermaid};
+use crate::spaces::whiteboard_mermaid::{LossItem, export_to_mermaid, import_from_mermaid};
 
 pub const ID: &str = "whiteboard";
+const PALETTE_WIDTH: f32 = 214.0;
+const EXPORT_PANEL_WIDTH: f32 = 292.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExportFormat {
@@ -44,6 +47,120 @@ enum PreviewMode {
     ViewAsExcalidraw,
 }
 
+#[derive(Clone)]
+struct ShapeDrag(NodeShape);
+
+struct ShapeDragPreview {
+    shape: NodeShape,
+    anchor: Point<gpui_kit::Pixels>,
+}
+
+impl Render for ShapeDragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // GPUI places drag views at pointer minus the source-row anchor.
+        div()
+            .relative()
+            .left(self.anchor.x - px(9.0))
+            .top(self.anchor.y - px(7.0))
+            .child(shape_glyph(self.shape, ACCENT_BLUE))
+    }
+}
+
+#[derive(Default)]
+struct SourceRequest(u64);
+
+impl SourceRequest {
+    fn advance(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(1);
+        self.0
+    }
+
+    fn accepts(&self, generation: u64) -> bool {
+        self.0 == generation
+    }
+}
+
+#[derive(Clone)]
+struct Conversion {
+    format: ExportFormat,
+    source: String,
+    nodes: Vec<FlowNode>,
+    edges: Vec<FlowEdge>,
+    losses: Vec<LossItem>,
+}
+
+impl Conversion {
+    fn import(format: ExportFormat, source: String) -> Result<Self, String> {
+        let (nodes, edges, losses) = match format {
+            ExportFormat::Mermaid => {
+                let imported = import_from_mermaid(&source);
+                (imported.nodes, imported.edges, imported.losses)
+            }
+            ExportFormat::Excalidraw => {
+                let imported = import_from_excalidraw(&source);
+                (imported.nodes, imported.edges, imported.losses)
+            }
+        };
+        if let Some(error) = losses.iter().find(|loss| loss.category == "Parse") {
+            return Err(error.message.clone());
+        }
+        Ok(Self {
+            format,
+            source,
+            nodes,
+            edges,
+            losses,
+        })
+    }
+
+    fn export(format: ExportFormat, state: &FlowState) -> Self {
+        let (source, mut losses) = match format {
+            ExportFormat::Mermaid => {
+                let exported = export_to_mermaid(&state.nodes, &state.edges);
+                (exported.source, exported.losses)
+            }
+            ExportFormat::Excalidraw => {
+                let exported = export_to_excalidraw(&state.nodes, &state.edges);
+                (exported.json, exported.losses)
+            }
+        };
+        match Self::import(format, source.clone()) {
+            Ok(mut conversion) => {
+                losses.append(&mut conversion.losses);
+                conversion.losses = losses;
+                conversion
+            }
+            Err(error) => Self {
+                format,
+                source,
+                nodes: Vec::new(),
+                edges: Vec::new(),
+                losses: vec![LossItem {
+                    category: "Parse",
+                    message: error,
+                }],
+            },
+        }
+    }
+}
+
+fn palette_position(
+    state: &FlowState,
+    mouse: (f32, f32),
+    origin: (f32, f32),
+    size: (f32, f32),
+) -> (f32, f32) {
+    let position = state
+        .viewport
+        .screen_to_flow(mouse.0 - origin.0, mouse.1 - origin.1);
+    let mut position = (position.x - size.0 / 2.0, position.y - size.1 / 2.0);
+    if state.snap_to_grid {
+        position.0 = (position.0 / state.snap_grid.0).round() * state.snap_grid.0;
+        position.1 = (position.1 / state.snap_grid.1).round() * state.snap_grid.1;
+    }
+    position
+}
+
 const SHAPE_PALETTE: &[(NodeShape, &str, &str, &str)] = &[
     (NodeShape::Rectangle, "rect", "Rectangle", "Sharp 90° box"),
     (
@@ -52,8 +169,18 @@ const SHAPE_PALETTE: &[(NodeShape, &str, &str, &str)] = &[
         "Rounded Box",
         "Soft corner card",
     ),
-    (NodeShape::Ellipse, "ellipse", "Ellipse", "Oval / terminator"),
-    (NodeShape::Diamond, "diamond", "Diamond", "Decision / branch"),
+    (
+        NodeShape::Ellipse,
+        "ellipse",
+        "Ellipse",
+        "Oval / terminator",
+    ),
+    (
+        NodeShape::Diamond,
+        "diamond",
+        "Diamond",
+        "Decision / branch",
+    ),
     (NodeShape::Text, "text", "Text Note", "Free-standing label"),
 ];
 
@@ -113,6 +240,9 @@ pub struct WhiteboardSpace {
     preview_controls: Entity<Controls>,
     preview_minimap: Entity<Minimap>,
     preview_mode: PreviewMode,
+    conversion: Option<Conversion>,
+    source_request: SourceRequest,
+    canvas_origin: Rc<Cell<(f32, f32)>>,
     active_shape: NodeShape,
     active_color: u32,
     connector_style: ConnectorStyle,
@@ -307,6 +437,20 @@ impl WhiteboardSpace {
     }
 
     fn spawn_shape(&mut self, shape: NodeShape, cx: &mut Context<Self>) {
+        self.spawn_shape_at(shape, None, cx);
+    }
+
+    fn spawn_shape_at(
+        &mut self,
+        shape: NodeShape,
+        position: Option<(f32, f32)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.preview_mode != PreviewMode::Canvas {
+            self.toast_message = "Return to Canvas to add shapes".into();
+            cx.notify();
+            return;
+        }
         self.active_shape = shape;
         let id_num = self.next_id;
         self.next_id += 1;
@@ -320,8 +464,10 @@ impl WhiteboardSpace {
         let offset_x = 180.0 + ((id_num % 4) as f32) * 195.0;
         let offset_y = 330.0 + (((id_num / 4) % 3) as f32) * 105.0;
 
+        let id = self.state.read(cx).unique_id("wb");
+        let (offset_x, offset_y) = position.unwrap_or((offset_x, offset_y));
         let mut node = Self::make_shape_node(
-            format!("wb-{id_num}"),
+            id,
             format!("{title} {id_num}"),
             shape,
             offset_x,
@@ -345,7 +491,15 @@ impl WhiteboardSpace {
 
     fn apply_color_to_selected(&mut self, color: u32, name: &str, cx: &mut Context<Self>) {
         self.active_color = color;
+        if self.preview_mode != PreviewMode::Canvas {
+            self.toast_message = "Return to Canvas to recolour shapes".into();
+            cx.notify();
+            return;
+        }
         let updated = self.state.update(cx, |state, cx| {
+            if state.nodes.iter().any(|node| node.selected) {
+                state.push_undo();
+            }
             let mut count = 0usize;
             for node in &mut state.nodes {
                 if node.selected {
@@ -368,68 +522,133 @@ impl WhiteboardSpace {
     }
 
     fn set_preview_mode(&mut self, mode: PreviewMode, cx: &mut Context<Self>) {
-        self.preview_mode = mode;
-        match mode {
+        self.source_request.advance();
+        let format = match mode {
             PreviewMode::Canvas => {
+                self.preview_mode = mode;
+                self.conversion = None;
                 self.toast_message = "Editing live Whiteboard canvas".into();
+                cx.notify();
+                return;
             }
-            PreviewMode::ViewAsMermaid => {
-                self.export_format = ExportFormat::Mermaid;
-                self.show_export_panel = true;
-                let (orig_count, imported) = {
-                    let snapshot = self.state.read(cx);
-                    let exp = export_to_mermaid(&snapshot.nodes, &snapshot.edges);
-                    (snapshot.nodes.len(), import_from_mermaid(&exp.source))
-                };
-                let kept = imported.nodes.len();
-                let edges = imported.edges.len();
-                self.preview_state.update(cx, |s, cx| {
-                    s.set_nodes(imported.nodes);
-                    s.set_edges(imported.edges);
-                    s.interactive = false;
-                    s.fit_view(32.0, DEFAULT_FIT_WIDTH - 300.0, DEFAULT_FIT_HEIGHT);
-                    cx.notify();
-                });
-                self.toast_message = format!(
-                    "Lossy preview · View as Mermaid ({kept}/{orig_count} nodes, {edges} edges)"
-                )
-                .into();
-            }
-            PreviewMode::ViewAsExcalidraw => {
-                self.export_format = ExportFormat::Excalidraw;
-                self.show_export_panel = true;
-                let (orig_count, imported) = {
-                    let snapshot = self.state.read(cx);
-                    let exp = export_to_excalidraw(&snapshot.nodes, &snapshot.edges);
-                    (snapshot.nodes.len(), import_from_excalidraw(&exp.json))
-                };
-                let kept = imported.nodes.len();
-                let edges = imported.edges.len();
-                self.preview_state.update(cx, |s, cx| {
-                    s.set_nodes(imported.nodes);
-                    s.set_edges(imported.edges);
-                    s.interactive = false;
-                    s.fit_view(32.0, DEFAULT_FIT_WIDTH - 300.0, DEFAULT_FIT_HEIGHT);
-                    cx.notify();
-                });
-                self.toast_message = format!(
-                    "Lossy preview · View as Excalidraw ({kept}/{orig_count} nodes, {edges} edges)"
-                )
-                .into();
-            }
+            PreviewMode::ViewAsMermaid => ExportFormat::Mermaid,
+            PreviewMode::ViewAsExcalidraw => ExportFormat::Excalidraw,
+        };
+        let conversion = Conversion::export(format, self.state.read(cx));
+        self.show_conversion(conversion, cx);
+    }
+
+    fn show_conversion(&mut self, conversion: Conversion, cx: &mut Context<Self>) {
+        if let Some(error) = conversion
+            .losses
+            .iter()
+            .find(|loss| loss.category == "Parse")
+        {
+            self.toast_message =
+                format!("Preview rejected — canvas unchanged: {}", error.message).into();
+            cx.notify();
+            return;
         }
+        self.export_format = conversion.format;
+        let active = if self.preview_mode == PreviewMode::Canvas {
+            &self.state
+        } else {
+            &self.preview_state
+        };
+        let size = active.read(cx).canvas_size().map(|(width, height)| {
+            let width = if self.show_export_panel { width } else { width - EXPORT_PANEL_WIDTH };
+            (width, height)
+        }).unwrap_or((DEFAULT_FIT_WIDTH - 340.0, DEFAULT_FIT_HEIGHT));
+        self.preview_mode = match conversion.format {
+            ExportFormat::Mermaid => PreviewMode::ViewAsMermaid,
+            ExportFormat::Excalidraw => PreviewMode::ViewAsExcalidraw,
+        };
+        self.show_export_panel = true;
+        self.preview_state.update(cx, |state, cx| {
+            state.set_nodes(conversion.nodes.clone());
+            state.set_edges(conversion.edges.clone());
+            state.interactive = false;
+            state.fit_view(32.0, size.0, size.1);
+            cx.notify();
+        });
+        self.toast_message =
+            "Preview only — live canvas unchanged. Apply Import to replace it (undoable).".into();
+        self.conversion = Some(conversion);
         cx.notify();
     }
 
+    fn save_source(&mut self, source: String, name: &str, cx: &mut Context<Self>) {
+        let picker =
+            cx.prompt_for_new_path(&std::env::current_dir().unwrap_or_default(), Some(name));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = picker.await else {
+                return;
+            };
+            let result = cx
+                .background_spawn(async move { std::fs::write(&path, source).map(|()| path) })
+                .await;
+            _ = this.update(cx, |this, cx| {
+                this.toast_message = match result {
+                    Ok(path) => format!("Saved → {}", path.display()).into(),
+                    Err(error) => format!("Save failed: {error}").into(),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_source(&mut self, format: ExportFormat, cx: &mut Context<Self>) {
+        let generation = self.source_request.advance();
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose Whiteboard source".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picker.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let result = cx
+                .background_spawn(async move {
+                    let source =
+                        std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+                    Conversion::import(format, source)
+                })
+                .await;
+            _ = this.update(cx, |this, cx| {
+                if !this.source_request.accepts(generation) {
+                    return;
+                }
+                match result {
+                    Ok(conversion) => this.show_conversion(conversion, cx),
+                    Err(error) => {
+                        this.toast_message =
+                            format!("Import rejected — canvas unchanged: {error}").into();
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     fn reset(&mut self, cx: &mut Context<Self>) {
+        self.source_request.advance();
         self.preview_mode = PreviewMode::Canvas;
+        self.conversion = None;
         let (nodes, edges) = Self::initial_graph();
         self.next_id = 1;
         self.state.update(cx, |state, cx| {
             state.push_undo();
             state.set_nodes(nodes);
             state.set_edges(edges);
-            state.fit_view(48.0, DEFAULT_FIT_WIDTH - 120.0, DEFAULT_FIT_HEIGHT);
+            let (width, height) = state.canvas_size().unwrap_or((DEFAULT_FIT_WIDTH - 340.0, DEFAULT_FIT_HEIGHT));
+            state.fit_view(48.0, width, height);
             cx.notify();
         });
         self.toast_message = "Reset whiteboard to starter diagram".into();
@@ -450,13 +669,23 @@ impl WhiteboardSpace {
                 .px(px(10.0))
                 .py(px(7.0))
                 .rounded(px(7.0))
-                .bg(if active { tokens.button_on } else { tokens.pane })
+                .bg(if active {
+                    tokens.button_on
+                } else {
+                    tokens.pane
+                })
                 .border_1()
                 .border_color(border)
                 .hover(|s| s.bg(tokens.button_hover))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.spawn_shape(shape, cx);
                 }))
+                .on_drag(ShapeDrag(shape), |drag, anchor, _, cx| {
+                    cx.new(|_| ShapeDragPreview {
+                        shape: drag.0,
+                        anchor,
+                    })
+                })
                 .child(
                     h_flex()
                         .gap_2()
@@ -562,7 +791,14 @@ impl WhiteboardSpace {
                             "Aspect Ratio: Free"
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.preview_mode != PreviewMode::Canvas {
+                                this.toast_message =
+                                    "Return to Canvas to change resize constraints".into();
+                                cx.notify();
+                                return;
+                            }
                             state_ar.update(cx, |s, cx| {
+                                s.push_undo();
                                 if let Some(n) = s.get_node_mut(&nid) {
                                     n.keep_aspect_ratio = !n.keep_aspect_ratio;
                                 }
@@ -586,7 +822,7 @@ impl WhiteboardSpace {
         };
 
         v_flex()
-            .w(px(214.0))
+            .w(px(PALETTE_WIDTH))
             .h_full()
             .bg(tokens.sidebar)
             .border_r_1()
@@ -633,33 +869,23 @@ impl WhiteboardSpace {
     }
 
     fn render_export_panel(&self, tokens: &Tokens, cx: &mut Context<Self>) -> AnyElement {
-        let snapshot = self.state.read(cx);
-        let (title, ext, file_path, source_text, losses) = match self.export_format {
-            ExportFormat::Mermaid => {
-                let exp = export_to_mermaid(&snapshot.nodes, &snapshot.edges);
-                (
-                    "MERMAID EXPORT",
-                    ".mmd",
-                    "/tmp/subspace-flow-whiteboard.mmd",
-                    exp.source,
-                    exp.losses,
-                )
-            }
-            ExportFormat::Excalidraw => {
-                let exp = export_to_excalidraw(&snapshot.nodes, &snapshot.edges);
-                (
-                    "EXCALIDRAW EXPORT",
-                    ".excalidraw",
-                    "/tmp/subspace-flow-whiteboard.excalidraw",
-                    exp.json,
-                    exp.losses,
-                )
-            }
+        let conversion = self
+            .conversion
+            .clone()
+            .unwrap_or_else(|| Conversion::export(self.export_format, self.state.read(cx)));
+        let (title, ext, file_name) = match conversion.format {
+            ExportFormat::Mermaid => ("MERMAID SOURCE / LOSS", ".mmd", "whiteboard.mmd"),
+            ExportFormat::Excalidraw => (
+                "EXCALIDRAW SOURCE / LOSS",
+                ".excalidraw",
+                "whiteboard.excalidraw",
+            ),
         };
+        let source_text = conversion.source.clone();
+        let losses = &conversion.losses;
         let loss_count = losses.len();
-        let format = self.export_format;
+        let format = conversion.format;
         let source_for_save = source_text.clone();
-        let source_for_import = source_text.clone();
         let preview_text: String = source_text.lines().take(24).collect::<Vec<_>>().join("\n");
 
         let tab_mmd = div()
@@ -684,8 +910,7 @@ impl WhiteboardSpace {
             .text_color(tokens.fg_strong)
             .child("Mermaid")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.export_format = ExportFormat::Mermaid;
-                cx.notify();
+                this.set_preview_mode(PreviewMode::ViewAsMermaid, cx);
             }));
 
         let tab_exc = div()
@@ -710,8 +935,7 @@ impl WhiteboardSpace {
             .text_color(tokens.fg_strong)
             .child("Excalidraw")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.export_format = ExportFormat::Excalidraw;
-                cx.notify();
+                this.set_preview_mode(PreviewMode::ViewAsExcalidraw, cx);
             }));
 
         let loss_rows = losses.iter().map(|loss| {
@@ -754,11 +978,7 @@ impl WhiteboardSpace {
             .text_color(tokens.fg_strong)
             .child(format!("Save {ext}"))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.toast_message = match std::fs::write(file_path, source_for_save.as_bytes()) {
-                    Ok(()) => format!("Saved ({} bytes) → {file_path}", source_for_save.len()).into(),
-                    Err(err) => format!("Save failed: {err}").into(),
-                };
-                cx.notify();
+                this.save_source(source_for_save.clone(), file_name, cx);
             }));
 
         let import_btn = div()
@@ -774,36 +994,43 @@ impl WhiteboardSpace {
             .text_xs()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(tokens.fg_strong)
-            .child("Round-Trip Import")
+            .child(if self.conversion.is_some() {
+                "Apply Import"
+            } else {
+                "Preview Import"
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
-                let (nodes, edges, skipped, name) = match format {
-                    ExportFormat::Mermaid => {
-                        let imp = import_from_mermaid(&source_for_import);
-                        (imp.nodes, imp.edges, imp.losses.len(), "Mermaid")
-                    }
-                    ExportFormat::Excalidraw => {
-                        let imp = import_from_excalidraw(&source_for_import);
-                        (imp.nodes, imp.edges, imp.losses.len(), "Excalidraw")
-                    }
+                this.source_request.advance();
+                let Some(conversion) = this.conversion.take() else {
+                    this.set_preview_mode(
+                        match format {
+                            ExportFormat::Mermaid => PreviewMode::ViewAsMermaid,
+                            ExportFormat::Excalidraw => PreviewMode::ViewAsExcalidraw,
+                        },
+                        cx,
+                    );
+                    return;
                 };
+                let Conversion { nodes, edges, .. } = conversion;
                 let n = nodes.len();
                 let e = edges.len();
                 this.state.update(cx, |state, cx| {
-                    state.push_undo();
+                    state.push_document_undo();
+                    state.clear_interactions();
                     state.set_nodes(nodes);
                     state.set_edges(edges);
-                    state.fit_view(48.0, DEFAULT_FIT_WIDTH - 480.0, DEFAULT_FIT_HEIGHT);
+                    let (width, height) = state.canvas_size().unwrap_or((DEFAULT_FIT_WIDTH - 340.0, DEFAULT_FIT_HEIGHT));
+                    state.fit_view(48.0, width, height);
                     cx.notify();
                 });
-                this.toast_message = format!(
-                    "Re-imported {name} ({n} shapes, {e} edges, {skipped} notes) — Cmd+Z to restore"
-                )
-                .into();
+                this.preview_mode = PreviewMode::Canvas;
+                this.toast_message =
+                    format!("Imported {n} shapes, {e} edges — Cmd+Z to restore").into();
                 cx.notify();
             }));
 
         v_flex()
-            .w(px(292.0))
+            .w(px(EXPORT_PANEL_WIDTH))
             .h_full()
             .bg(tokens.sidebar)
             .border_l_1()
@@ -837,13 +1064,26 @@ impl WhiteboardSpace {
             .child(h_flex().gap_1p5().child(save_btn).child(import_btn))
             .child(
                 div()
+                    .id("wb-open-source")
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(tokens.fg_strong)
+                    .child(format!("Open {ext} file…"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_source(format, cx))),
+            )
+            .child(
+                div()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(tokens.muted)
-                    .child("WHAT IS LOST IN THIS FORMAT"),
+                    .child("EXPORT + NATIVE IMPORT LOSSES"),
             )
             .child(
                 v_flex()
+                    .id("wb-losses")
+                    .max_h(px(240.0))
+                    .flex_shrink_0()
+                    .overflow_y_scroll()
                     .gap_1()
                     .p(px(8.0))
                     .rounded(px(6.0))
@@ -857,12 +1097,15 @@ impl WhiteboardSpace {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(tokens.muted)
-                    .child(format!("GENERATED SOURCE ({ext})")),
+                    .child(format!("SOURCE ({ext}, first 24 lines)")),
             )
             .child(
                 div()
+                    .id("wb-source-text")
                     .flex_1()
+                    .min_h_0()
                     .min_w_0()
+                    .overflow_y_scroll()
                     .p(px(8.0))
                     .rounded(px(6.0))
                     .bg(tokens.pane)
@@ -910,7 +1153,7 @@ fn shape_glyph(shape: NodeShape, color: u32) -> AnyElement {
                 canvas(
                     |_, _, _| (),
                     move |bounds: Bounds<_>, (), window: &mut Window, _cx: &mut App| {
-                        paint_diamond(bounds, color, 1.5, window);
+                        paint_diamond(bounds, color, Some(color), 1.5, window);
                     },
                 )
                 .size_full(),
@@ -930,7 +1173,13 @@ fn shape_glyph(shape: NodeShape, color: u32) -> AnyElement {
     }
 }
 
-fn paint_diamond(bounds: Bounds<gpui_kit::Pixels>, color: u32, stroke_w: f32, window: &mut Window) {
+fn paint_diamond(
+    bounds: Bounds<gpui_kit::Pixels>,
+    color: u32,
+    fill: Option<u32>,
+    stroke_w: f32,
+    window: &mut Window,
+) {
     let x = bounds.origin.x;
     let y = bounds.origin.y;
     let w = bounds.size.width;
@@ -946,8 +1195,10 @@ fn paint_diamond(bounds: Bounds<gpui_kit::Pixels>, color: u32, stroke_w: f32, wi
     fill_path.line_to(bottom);
     fill_path.line_to(left);
     fill_path.close();
-    if let Ok(path) = fill_path.build() {
-        window.paint_path(path, rgba((color << 8) | 0x26));
+    if let Some(fill) = fill
+        && let Ok(path) = fill_path.build()
+    {
+        window.paint_path(path, rgba((fill << 8) | 0x24));
     }
 
     let mut stroke_path = PathBuilder::stroke(px(stroke_w));
@@ -965,9 +1216,10 @@ pub fn render_shape_node(node: &FlowNode, cx: &App) -> AnyElement {
     let tokens = Tokens::current(cx);
     let shape = node.shape.unwrap_or(NodeShape::RoundedRect);
     let color = node.stroke_color.unwrap_or(ACCENT_BLUE);
-    let w = node.width.unwrap_or(160.0);
-    let h = node.height.unwrap_or(68.0);
-    let fill_bg = rgba((color << 8) | 0x24);
+    let fill = node.fill_color;
+    let fill_bg = fill
+        .map(|color| rgba((color << 8) | 0x24))
+        .unwrap_or(rgba(0));
     let selected = node.selected;
     let border_color = if selected {
         rgb(ACCENT_BLUE)
@@ -979,8 +1231,8 @@ pub fn render_shape_node(node: &FlowNode, cx: &App) -> AnyElement {
 
     match shape {
         NodeShape::Text => div()
-            .w(px(w))
-            .h(px(h))
+            .size_full()
+            .overflow_hidden()
             .flex()
             .items_center()
             .px(px(6.0))
@@ -1000,8 +1252,8 @@ pub fn render_shape_node(node: &FlowNode, cx: &App) -> AnyElement {
             .into_any_element(),
         NodeShape::Diamond => div()
             .relative()
-            .w(px(w))
-            .h(px(h))
+            .size_full()
+            .overflow_hidden()
             .flex()
             .items_center()
             .justify_center()
@@ -1010,7 +1262,7 @@ pub fn render_shape_node(node: &FlowNode, cx: &App) -> AnyElement {
                     canvas(
                         |_, _, _| (),
                         move |bounds: Bounds<_>, (), window: &mut Window, _cx: &mut App| {
-                            paint_diamond(bounds, diamond_color, border_w, window);
+                            paint_diamond(bounds, diamond_color, fill, border_w, window);
                         },
                     )
                     .size_full(),
@@ -1026,8 +1278,8 @@ pub fn render_shape_node(node: &FlowNode, cx: &App) -> AnyElement {
             )
             .into_any_element(),
         NodeShape::Ellipse => div()
-            .w(px(w))
-            .h(px(h))
+            .size_full()
+            .overflow_hidden()
             .rounded_full()
             .bg(fill_bg)
             .border_2()
@@ -1045,8 +1297,8 @@ pub fn render_shape_node(node: &FlowNode, cx: &App) -> AnyElement {
             )
             .into_any_element(),
         NodeShape::Rectangle => div()
-            .w(px(w))
-            .h(px(h))
+            .size_full()
+            .overflow_hidden()
             .bg(fill_bg)
             .border_2()
             .border_color(border_color)
@@ -1063,8 +1315,8 @@ pub fn render_shape_node(node: &FlowNode, cx: &App) -> AnyElement {
             )
             .into_any_element(),
         NodeShape::RoundedRect => div()
-            .w(px(w))
-            .h(px(h))
+            .size_full()
+            .overflow_hidden()
             .rounded(px(12.0))
             .bg(fill_bg)
             .border_2()
@@ -1127,7 +1379,7 @@ impl Render for WhiteboardSpace {
                 self.preview_minimap.clone(),
                 info_banner(
                     "NATIVE ROUND-TRIP PREVIEW — Mermaid (differs from Mermaid.js renderer)",
-                    "Re-imported in gpui-flow. Verified with Mermaid CLI 11.17: destination Mermaid.js renders monochrome dark fills, Dagre curved splines, and 1:1 circles for ((...)). Original canvas is untouched.",
+                    "Native subset preview, not Mermaid.js. Source and combined loss report are shown alongside. Live canvas is unchanged until Apply Import.",
                     &tokens,
                 ),
             ),
@@ -1137,12 +1389,42 @@ impl Render for WhiteboardSpace {
                 self.preview_minimap.clone(),
                 info_banner(
                     "NATIVE ROUND-TRIP PREVIEW — Excalidraw v2 (differs from Excalidraw.com renderer)",
-                    "Re-imported in gpui-flow from spec-complete .excalidraw v2 JSON. Destination Excalidraw.com renders hand-drawn roughjs strokes (roughness: 1, hachure fill) & Virgil font. Original canvas is untouched.",
+                    "Native subset preview, not Excalidraw.com. Source and combined loss report are shown alongside. Live canvas is unchanged until Apply Import.",
                     &tokens,
                 ),
             ),
         };
 
+        let origin = self.canvas_origin.clone();
+        let canvas = canvas_shell(
+            active_flow,
+            active_controls,
+            active_minimap,
+            Some(banner),
+            &tokens,
+        )
+        .id("wb-canvas-drop")
+        .child(
+            div().absolute().inset_0().child(
+                canvas(
+                    move |bounds, _, _| {
+                        origin.set((bounds.origin.x.as_f32(), bounds.origin.y.as_f32()))
+                    },
+                    |_, (), _, _| {},
+                )
+                .size_full(),
+            ),
+        )
+        .on_drop(cx.listener(|this, drag: &ShapeDrag, window, cx| {
+            let mouse = window.mouse_position();
+            let position = palette_position(
+                this.state.read(cx),
+                (mouse.x.as_f32(), mouse.y.as_f32()),
+                this.canvas_origin.get(),
+                Self::default_size(drag.0),
+            );
+            this.spawn_shape_at(drag.0, Some(position), cx);
+        }));
         let mut layout = h_flex()
             .key_context(dashboard_key_context(cx.platform_info().os, Self::ID))
             .track_focus(&self.focus)
@@ -1150,13 +1432,7 @@ impl Render for WhiteboardSpace {
             .min_h_0()
             .bg(tokens.bg)
             .child(self.render_palette(&tokens, cx))
-            .child(canvas_shell(
-                active_flow,
-                active_controls,
-                active_minimap,
-                Some(banner),
-                &tokens,
-            ));
+            .child(canvas);
 
         if self.show_export_panel {
             layout = layout.child(self.render_export_panel(&tokens, cx));
@@ -1169,8 +1445,7 @@ impl Render for WhiteboardSpace {
 impl Dashboard for WhiteboardSpace {
     const ID: &'static str = ID;
     const TITLE: &'static str = "Whiteboard";
-    const DESCRIPTION: &'static str =
-        "Excalidraw-style freeform whiteboard with geometric shapes, text notes, resizing, and arrows";
+    const DESCRIPTION: &'static str = "Excalidraw-style freeform whiteboard with geometric shapes, text notes, resizing, and arrows";
 
     fn settings() -> BoardSettings {
         BoardSettings {
@@ -1179,14 +1454,19 @@ impl Dashboard for WhiteboardSpace {
         }
     }
 
-    fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (nodes, edges) = Self::initial_graph();
         let state = cx.new(|_| {
             let mut flow_state = FlowState::new(nodes, edges);
             flow_state.min_zoom = 0.25;
             flow_state.snap_grid = (20.0, 20.0);
             flow_state.snap_helper_lines = true;
-            flow_state.fit_view(48.0, DEFAULT_FIT_WIDTH - 120.0, DEFAULT_FIT_HEIGHT);
+            let size = window.viewport_size();
+            flow_state.fit_view(
+                48.0,
+                (size.width.as_f32() - PALETTE_WIDTH - EXPORT_PANEL_WIDTH).max(240.0),
+                (size.height.as_f32() - 100.0).max(240.0),
+            );
             flow_state
         });
 
@@ -1200,14 +1480,14 @@ impl Dashboard for WhiteboardSpace {
                 .context_menu(|menu, state, _w, cx| render_context_menu(menu, state, cx))
                 .on_connect_end_on_pane(|drop, flow_state| {
                     flow_state.push_undo();
-                    let next_idx = flow_state.nodes.len() + 1;
-                    let new_id: SharedString = format!("wb-drop-{next_idx}").into();
+                    let new_id = flow_state.unique_id("wb-drop");
+                    let edge_id = flow_state.unique_id("wb-e-drop");
                     for n in &mut flow_state.nodes {
                         n.selected = false;
                     }
                     let mut node = Self::make_shape_node(
                         new_id.clone(),
-                        format!("Step {next_idx}"),
+                        "Step",
                         NodeShape::RoundedRect,
                         drop.flow_position.x - 85.0,
                         drop.flow_position.y - 34.0,
@@ -1221,16 +1501,25 @@ impl Dashboard for WhiteboardSpace {
                         HandleType::Source => (drop.from_node.clone(), new_id.clone()),
                         HandleType::Target => (new_id.clone(), drop.from_node.clone()),
                     };
-                    flow_state.edges.push(
-                        FlowEdge::new(format!("wb-e-drop-{next_idx}"), source, target)
-                            .edge_type(EdgeType::SmoothStep {
-                                border_radius: 10.0,
-                                offset: 20.0,
-                            })
-                            .color(ACCENT_BLUE)
-                            .stroke_width(2.2)
-                            .marker_end(MarkerType::ArrowClosed),
-                    );
+                    let mut edge = FlowEdge::new(edge_id, source, target)
+                        .edge_type(EdgeType::SmoothStep {
+                            border_radius: 10.0,
+                            offset: 20.0,
+                        })
+                        .color(ACCENT_BLUE)
+                        .stroke_width(2.2)
+                        .marker_end(MarkerType::ArrowClosed);
+                    match drop.from_type {
+                        HandleType::Source => {
+                            edge.source_handle = drop.from_handle.clone();
+                            edge.target_handle = Some("in-left".into());
+                        }
+                        HandleType::Target => {
+                            edge.source_handle = Some("out-right".into());
+                            edge.target_handle = drop.from_handle.clone();
+                        }
+                    }
+                    flow_state.edges.push(edge);
                 })
         });
 
@@ -1262,6 +1551,7 @@ impl Dashboard for WhiteboardSpace {
             Minimap::new(preview_state.clone())
                 .container_bounds(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
         });
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
 
         let mut space = Self {
             focus: cx.focus_handle(),
@@ -1274,6 +1564,9 @@ impl Dashboard for WhiteboardSpace {
             preview_controls,
             preview_minimap,
             preview_mode: PreviewMode::Canvas,
+            conversion: None,
+            source_request: SourceRequest::default(),
+            canvas_origin: Rc::new(Cell::new((0.0, 0.0))),
             active_shape: NodeShape::RoundedRect,
             active_color: ACCENT_BLUE,
             connector_style: ConnectorStyle::SmoothStep,
@@ -1349,6 +1642,9 @@ impl Dashboard for WhiteboardSpace {
         )
         .label(self.connector_style.label())
         .on_click(cx.listener(|this, _, _, cx| {
+            if this.preview_mode != PreviewMode::Canvas {
+                return;
+            }
             this.connector_style = this.connector_style.next();
             let edge_type = this.connector_style.edge_type();
             this.state.update(cx, |state, cx| {
@@ -1358,7 +1654,8 @@ impl Dashboard for WhiteboardSpace {
                 }
                 cx.notify();
             });
-            this.toast_message = format!("Switched connectors to {}", this.connector_style.label()).into();
+            this.toast_message =
+                format!("Switched connectors to {}", this.connector_style.label()).into();
             cx.notify();
         }));
 
@@ -1423,13 +1720,13 @@ impl Dashboard for WhiteboardSpace {
         )
         .label("Export SVG")
         .on_click(cx.listener(|this, _, _, cx| {
-            let svg = this.state.read(cx).export_svg(true);
-            let out_path = "/tmp/subspace-flow-whiteboard.svg";
-            this.toast_message = match std::fs::write(out_path, svg.as_bytes()) {
-                Ok(()) => format!("Exported SVG ({} bytes) → {out_path}", svg.len()).into(),
-                Err(err) => format!("SVG export failed: {err}").into(),
+            let svg = match this.preview_mode {
+                PreviewMode::Canvas => this.state.read(cx).export_svg(true),
+                PreviewMode::ViewAsMermaid | PreviewMode::ViewAsExcalidraw => {
+                    this.preview_state.read(cx).export_svg(true)
+                }
             };
-            cx.notify();
+            this.save_source(svg, "whiteboard.svg", cx);
         }));
 
         let reset_btn = action::toolbar_button(
@@ -1472,3 +1769,6 @@ impl Dashboard for WhiteboardSpace {
         self.reset(cx);
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -4,7 +4,7 @@
 
 use gpui_flow::{
     BackgroundPattern, Controls, FlowEdge, FlowGraph, FlowNode, FlowState, HandleDef,
-    HandlePosition, HandleType, Minimap, Viewport,
+    HandlePosition, Minimap,
 };
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
@@ -12,7 +12,12 @@ use gpui_kit::{
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
 };
-use serde::{Deserialize, Serialize};
+mod document;
+mod drop;
+
+use document::Document;
+use std::path::Path;
+use std::{cell::Cell, rc::Rc};
 use subspace_framework::dashboard::action::{self, Intent};
 use subspace_framework::dashboard::settings::BoardSettings;
 use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp, Tokens};
@@ -26,6 +31,7 @@ use crate::flow_space::{
 };
 
 pub const ID: &str = "builder";
+const PALETTE_NODE_SIZE: (f32, f32) = (175.0, 58.0);
 
 #[derive(Clone, Copy)]
 enum PaletteTemplate {
@@ -34,6 +40,18 @@ enum PaletteTemplate {
     Condition,
     Filter,
     Output,
+}
+
+impl Render for PaletteTemplate {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = Tokens::current(cx);
+        div()
+            .p_2()
+            .rounded_md()
+            .bg(tokens.pane)
+            .text_color(tokens.fg_strong)
+            .child(self.title())
+    }
 }
 
 impl PaletteTemplate {
@@ -102,32 +120,6 @@ impl PaletteTemplate {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct SavedNode {
-    id: String,
-    label: String,
-    node_type: Option<String>,
-    x: f32,
-    y: f32,
-}
-
-#[derive(Serialize, Deserialize)]
-struct SavedEdge {
-    id: String,
-    source: String,
-    target: String,
-    color: Option<u32>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct SavedFlow {
-    nodes: Vec<SavedNode>,
-    edges: Vec<SavedEdge>,
-    viewport_x: f32,
-    viewport_y: f32,
-    viewport_zoom: f32,
-}
-
 pub struct BuilderSpace {
     focus: FocusHandle,
     state: Entity<FlowState>,
@@ -138,7 +130,8 @@ pub struct BuilderSpace {
     helper_lines_enabled: bool,
     proximity_connect: bool,
     next_id: usize,
-    saved_snapshot: Option<String>,
+    file_busy: bool,
+    canvas_origin: Rc<Cell<(f32, f32)>>,
     toast_message: SharedString,
 }
 
@@ -178,14 +171,26 @@ impl BuilderSpace {
     }
 
     fn add_node(&mut self, template: PaletteTemplate, cx: &mut Context<Self>) {
+        self.add_node_at(template, None, cx);
+    }
+
+    fn add_node_at(
+        &mut self,
+        template: PaletteTemplate,
+        position: Option<gpui_flow::FlowPoint>,
+        cx: &mut Context<Self>,
+    ) {
         let seq = self.next_id;
         self.next_id += 1;
-        let id = format!("{}-{seq}", template.id_prefix());
+        let id = self.state.read(cx).unique_id(template.id_prefix());
         let label = format!("{} #{seq}", template.title());
         let col = (seq % 4) as f32;
         let row = ((seq / 4) % 4) as f32;
-        let x = 120.0 + col * 210.0;
-        let y = 80.0 + row * 110.0;
+        let position = position.unwrap_or(gpui_flow::FlowPoint::new(
+            120.0 + col * 210.0,
+            80.0 + row * 110.0,
+        ));
+        let (x, y) = (position.x, position.y);
 
         let mut auto_wired = false;
         self.state.update(cx, |state, cx| {
@@ -194,26 +199,32 @@ impl BuilderSpace {
                 FlowNode::new(id.clone(), x, y)
                     .label(label)
                     .node_type(template.id_prefix())
-                    .size(175.0, 58.0)
+                    .size(PALETTE_NODE_SIZE.0, PALETTE_NODE_SIZE.1)
                     .handles(template.handles()),
             );
             state.rebuild_lookup();
             if let Some(radius) = state.proximity_connect_radius
-                && let Some((src, dst)) = state.find_proximity_candidate(&id.into(), radius)
+                && let Some((src, dst)) = state.find_proximity_candidate(&id, radius)
+                && let Some(connection) = state.connection_between(&src, &dst)
             {
-                let edge_id = format!("e-prox-{src}-{dst}");
-                state.edges.push(
-                    FlowEdge::new(edge_id, src, dst)
+                let edge_id = state.unique_id("e-prox");
+                let mut edge = FlowEdge::new(edge_id, src, dst)
                         .color(ACCENT_EMERALD)
                         .stroke_width(2.2)
-                        .animated(true),
-                );
+                        .animated(true);
+                edge.source_handle = connection.source_handle;
+                edge.target_handle = connection.target_handle;
+                state.edges.push(edge);
                 auto_wired = true;
             }
             cx.notify();
         });
         self.toast_message = if auto_wired {
-            format!("Added {} #{seq} — auto-connected via Proximity", template.title()).into()
+            format!(
+                "Added {} #{seq} — auto-connected via Proximity",
+                template.title()
+            )
+            .into()
         } else {
             format!("Added {} #{seq}", template.title()).into()
         };
@@ -236,121 +247,95 @@ impl BuilderSpace {
     }
 
     fn save_snapshot(&mut self, cx: &mut Context<Self>) {
-        let snapshot = {
+        let bytes = {
             let state = self.state.read(cx);
-            let saved = SavedFlow {
-                nodes: state
-                    .nodes
-                    .iter()
-                    .map(|node| SavedNode {
-                        id: node.id.to_string(),
-                        label: node.label.to_string(),
-                        node_type: node.node_type.as_ref().map(|t| t.to_string()),
-                        x: node.position.x,
-                        y: node.position.y,
-                    })
-                    .collect(),
-                edges: state
-                    .edges
-                    .iter()
-                    .map(|edge| SavedEdge {
-                        id: edge.id.to_string(),
-                        source: edge.source.to_string(),
-                        target: edge.target.to_string(),
-                        color: edge.color,
-                    })
-                    .collect(),
-                viewport_x: state.viewport.x,
-                viewport_y: state.viewport.y,
-                viewport_zoom: state.viewport.zoom,
-            };
-            serde_json::to_string(&saved).ok()
+            Document::new(state.nodes.clone(), state.edges.clone(), state.viewport).encode()
         };
-
-        if let Some(json) = snapshot {
-            let bytes = json.len();
-            self.saved_snapshot = Some(json);
-            self.toast_message = format!("Saved JSON snapshot ({bytes} bytes)").into();
-            cx.notify();
+        match bytes {
+            Ok(bytes) => self.save_file("pipeline.flow.json", bytes, cx),
+            Err(error) => {
+                self.toast_message = format!("Save failed: {error}").into();
+                cx.notify();
+            }
         }
     }
 
-    fn restore_snapshot(&mut self, cx: &mut Context<Self>) {
-        let Some(ref json) = self.saved_snapshot else {
-            self.toast_message = "No saved snapshot yet — click Save first".into();
-            cx.notify();
+    fn save_file(&mut self, name: &'static str, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        if self.file_busy {
             return;
-        };
-        let Ok(saved) = serde_json::from_str::<SavedFlow>(json) else {
-            self.toast_message = "Failed to decode saved snapshot".into();
-            cx.notify();
-            return;
-        };
-
-        let SavedFlow {
-            nodes,
-            edges,
-            viewport_x,
-            viewport_y,
-            viewport_zoom,
-        } = saved;
-
-        let restored_nodes = nodes
-            .into_iter()
-            .map(|item| {
-                let SavedNode {
-                    id,
-                    label,
-                    node_type,
-                    x,
-                    y,
-                } = item;
-                let handles = match node_type.as_deref() {
-                    Some("trigger") => PaletteTemplate::Trigger.handles(),
-                    Some("condition") => PaletteTemplate::Condition.handles(),
-                    Some("output") => PaletteTemplate::Output.handles(),
-                    _ => PaletteTemplate::Transform.handles(),
-                };
-                let mut node = FlowNode::new(id, x, y)
-                    .label(label)
-                    .size(170.0, 58.0)
-                    .handles(handles);
-                if let Some(kind) = node_type {
-                    node = node.node_type(kind);
+        }
+        self.file_busy = true;
+        let picker = cx.prompt_for_new_path(Path::new("."), Some(name));
+        cx.spawn(async move |this, cx| {
+            let message = match picker.await {
+                Ok(Ok(Some(path))) => {
+                    cx.background_spawn(async move {
+                        match document::write_file(&path, &bytes) {
+                            Ok(()) => format!("Saved {}", path.display()),
+                            Err(error) => format!("Save failed: {error}"),
+                        }
+                    })
+                    .await
                 }
-                node
-            })
-            .collect();
-
-        let restored_edges = edges
-            .into_iter()
-            .map(|item| {
-                let SavedEdge {
-                    id,
-                    source,
-                    target,
-                    color,
-                } = item;
-                let mut edge = FlowEdge::new(id, source, target).stroke_width(2.0);
-                if let Some(c) = color {
-                    edge = edge.color(c);
-                }
-                edge
-            })
-            .collect();
-
-        self.state.update(cx, |state, cx| {
-            state.push_undo();
-            state.set_nodes(restored_nodes);
-            state.set_edges(restored_edges);
-            state.set_viewport(Viewport {
-                x: viewport_x,
-                y: viewport_y,
-                zoom: viewport_zoom,
+                Ok(Ok(None)) => "Save cancelled".to_owned(),
+                _ => "Could not open the save dialog".to_owned(),
+            };
+            _ = this.update(cx, |this, cx| {
+                this.file_busy = false;
+                this.toast_message = message.into();
+                cx.notify();
             });
-            cx.notify();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn restore_snapshot(&mut self, cx: &mut Context<Self>) {
+        if self.file_busy {
+            return;
+        }
+        self.file_busy = true;
+        let picker = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open flow document".into()),
         });
-        self.toast_message = "Restored graph & viewport from JSON snapshot".into();
+        cx.spawn(async move |this, cx| {
+            let result = match picker.await {
+                Ok(Ok(Some(paths))) => {
+                    cx.background_spawn(async move {
+                        let Some(path) = paths.first() else {
+                            return Ok(None);
+                        };
+                        Document::read(path).map(Some)
+                    })
+                    .await
+                }
+                Ok(Ok(None)) => Ok(None),
+                _ => Err("Could not open the file dialog".to_owned()),
+            };
+            _ = this.update(cx, |this, cx| {
+                this.file_busy = false;
+                match result {
+                    Ok(Some(document)) => {
+                        this.state.update(cx, |state, cx| {
+                            state.push_document_undo();
+                            state.clear_interactions();
+                            state.set_nodes(document.nodes);
+                            state.set_edges(document.edges);
+                            state.set_viewport(document.viewport);
+                            cx.notify();
+                        });
+                        this.toast_message = "Opened editable graph and viewport".into();
+                    }
+                    Ok(None) => this.toast_message = "Open cancelled".into(),
+                    Err(error) => this.toast_message = format!("Open failed: {error}").into(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -384,11 +369,21 @@ impl BuilderSpace {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.add_node(tpl, cx);
                 }))
+                .on_drag(tpl, |template, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.new(|_| *template)
+                })
                 .child(
                     h_flex()
                         .gap_2()
                         .items_center()
-                        .child(div().w(px(4.0)).h(px(26.0)).rounded(px(2.0)).bg(rgb(tpl.accent())))
+                        .child(
+                            div()
+                                .w(px(4.0))
+                                .h(px(26.0))
+                                .rounded(px(2.0))
+                                .bg(rgb(tpl.accent())),
+                        )
                         .child(
                             v_flex()
                                 .gap_0p5()
@@ -429,7 +424,7 @@ impl BuilderSpace {
                     .text_xs()
                     .text_color(tokens.muted)
                     .pb_1()
-                    .child("Click a template or drag any handle onto empty canvas to spawn & auto-wire a node."),
+                    .child("Drag a template onto the canvas, or click to add. Drag a handle onto empty canvas to spawn and wire a node."),
             )
             .children(items)
             .child(
@@ -458,8 +453,8 @@ impl Render for BuilderSpace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
         let banner = info_banner(
-            "Flow Builder — Edge-Drop Spawn, Fit Selection & Save/Restore",
-            "Drag any handle onto empty canvas to spawn & wire a new node, use Fit Sel to zoom to selection, or Save/Restore JSON snapshots.",
+            "Flow Builder — Palette, Edge-Drop & Documents",
+            "Drop a template onto the canvas. Save JSON preserves the complete editable graph and viewport; Open JSON restores it.",
             &tokens,
         );
 
@@ -470,13 +465,45 @@ impl Render for BuilderSpace {
             .min_h_0()
             .bg(tokens.bg)
             .child(self.render_palette(&tokens, cx))
-            .child(canvas_shell(
-                self.flow.clone(),
-                self.controls.clone(),
-                self.minimap.clone(),
-                Some(banner),
-                &tokens,
-            ))
+            .child(
+                canvas_shell(
+                    self.flow.clone(),
+                    self.controls.clone(),
+                    self.minimap.clone(),
+                    Some(banner),
+                    &tokens,
+                )
+                .id("builder-palette-drop")
+                .on_drop(cx.listener(|this, template: &PaletteTemplate, window, cx| {
+                    let (x, y) = this.canvas_origin.get();
+                    let mouse = window.mouse_position();
+                    let mut position = this
+                        .state
+                        .read(cx)
+                        .viewport
+                        .screen_to_flow(f32::from(mouse.x) - x, f32::from(mouse.y) - y);
+                    position.x -= PALETTE_NODE_SIZE.0 * 0.5;
+                    position.y -= PALETTE_NODE_SIZE.1 * 0.5;
+                    let state = this.state.read(cx);
+                    if state.snap_to_grid {
+                        position.x = (position.x / state.snap_grid.0).round() * state.snap_grid.0;
+                        position.y = (position.y / state.snap_grid.1).round() * state.snap_grid.1;
+                    }
+                    this.add_node_at(*template, Some(position), cx);
+                }))
+                .child({
+                    let origin = self.canvas_origin.clone();
+                    gpui_kit::canvas(
+                        move |bounds, _, _| {
+                            origin.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                }),
+            )
     }
 }
 
@@ -530,7 +557,8 @@ impl Dashboard for BuilderSpace {
                 .context_menu(|menu, state, _w, cx| render_context_menu(menu, state, cx))
                 .viewport_portal(|viewport, _w, cx| {
                     let tokens = Tokens::current(cx);
-                    let (px_x, px_y) = viewport.flow_to_screen(gpui_flow::FlowPoint::new(60.0, 68.0));
+                    let (px_x, px_y) =
+                        viewport.flow_to_screen(gpui_flow::FlowPoint::new(60.0, 68.0));
                     div()
                         .absolute()
                         .left(px(px_x))
@@ -547,39 +575,7 @@ impl Dashboard for BuilderSpace {
                         .child("ViewportPortal (60, 68) · Easy Connect ON")
                         .into_any_element()
                 })
-                .on_connect_end_on_pane(|drop, flow_state| {
-                    flow_state.push_undo();
-                    let next_idx = flow_state.nodes.len() + 1;
-                    let new_id: SharedString = format!("drop-{next_idx}").into();
-                    for n in &mut flow_state.nodes {
-                        n.selected = false;
-                    }
-                    let mut node = FlowNode::new(
-                        new_id.clone(),
-                        drop.flow_position.x - 82.0,
-                        drop.flow_position.y - 29.0,
-                    )
-                    .label(format!("Drop Node {next_idx}"))
-                    .node_type("transform")
-                    .size(165.0, 58.0)
-                    .handles(PaletteTemplate::Transform.handles());
-                    node.selected = true;
-                    flow_state.nodes.push(node);
-                    flow_state.rebuild_lookup();
-
-                    let (source, target) = match drop.from_type {
-                        HandleType::Source => (drop.from_node.clone(), new_id.clone()),
-                        HandleType::Target => (new_id.clone(), drop.from_node.clone()),
-                    };
-                    let edge_id = format!("e-drop-{source}-{target}");
-                    flow_state.edges.push(
-                        FlowEdge::new(edge_id, source, target)
-                            .color(ACCENT_EMERALD)
-                            .stroke_width(2.2)
-                            .animated(true)
-                            .label("dropped"),
-                    );
-                })
+                .on_connect_end_on_pane(drop::spawn)
         });
 
         let controls = cx.new(|_| {
@@ -599,7 +595,8 @@ impl Dashboard for BuilderSpace {
             helper_lines_enabled: true,
             proximity_connect: true,
             next_id: 4,
-            saved_snapshot: None,
+            file_busy: false,
+            canvas_origin: Rc::new(Cell::new((0.0, 0.0))),
             toast_message: "Ready — click any template to add".into(),
         }
     }
@@ -625,7 +622,7 @@ impl Dashboard for BuilderSpace {
         let save_btn = action::toolbar_button(
             "builder-save",
             IconName::Save,
-            "Save graph and viewport to JSON snapshot",
+            "Save the complete editable graph and viewport to a file",
             (Intent::Neutral, false),
             cx,
         )
@@ -637,11 +634,11 @@ impl Dashboard for BuilderSpace {
         let restore_btn = action::toolbar_button(
             "builder-restore",
             IconName::Undo2,
-            "Restore graph and viewport from saved JSON snapshot",
+            "Open an editable flow document",
             (Intent::Neutral, false),
             cx,
         )
-        .label("Restore")
+        .label("Open JSON")
         .on_click(cx.listener(|this, _, _, cx| {
             this.restore_snapshot(cx);
         }));
@@ -837,8 +834,8 @@ impl Dashboard for BuilderSpace {
         .label("Fit Sel")
         .on_click(cx.listener(|this, _, _, cx| {
             let fitted = this.state.update(cx, |state, cx| {
-                let ok =
-                    state.fit_selection_animated(80.0, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT, 320);
+                let (width, height) = state.canvas_size().unwrap_or((DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT));
+                let ok = state.fit_selection_animated(80.0, width, height, 320);
                 if ok {
                     cx.notify();
                 }
@@ -862,12 +859,7 @@ impl Dashboard for BuilderSpace {
         .label("Export SVG")
         .on_click(cx.listener(|this, _, _, cx| {
             let svg = this.state.read(cx).export_svg(true);
-            let out_path = "/tmp/subspace-flow-builder.svg";
-            this.toast_message = match std::fs::write(out_path, svg.as_bytes()) {
-                Ok(()) => format!("Exported SVG ({} bytes) → {out_path}", svg.len()).into(),
-                Err(err) => format!("SVG export failed: {err}").into(),
-            };
-            cx.notify();
+            this.save_file("pipeline.svg", svg.into_bytes(), cx);
         }));
 
         let export_png_btn = action::toolbar_button(
@@ -880,12 +872,12 @@ impl Dashboard for BuilderSpace {
         .label("PNG")
         .on_click(cx.listener(|this, _, _, cx| {
             let png = this.state.read(cx).export_png(true);
-            let out_path = "/tmp/subspace-flow-builder.png";
-            this.toast_message = match std::fs::write(out_path, &png) {
-                Ok(()) => format!("Exported PNG ({} bytes) → {out_path}", png.len()).into(),
-                Err(err) => format!("PNG export failed: {err}").into(),
-            };
-            cx.notify();
+            if png.is_empty() {
+                this.toast_message = "Could not render a PNG from this graph".into();
+                cx.notify();
+            } else {
+                this.save_file("pipeline.png", png, cx);
+            }
         }));
 
         Some(

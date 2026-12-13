@@ -3,6 +3,7 @@
 //! transform nodes, dynamic edge labels, and real-time color swatch outputs.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -28,6 +29,121 @@ use crate::flow_space::{
 };
 
 pub const ID: &str = "computing";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_ancestors_are_evaluated_once_in_a_deep_diamond_graph() {
+        let mut nodes = vec![FlowNode::new("input", 0.0, 0.0).node_type("chan_r")];
+        let mut edges = Vec::new();
+        let mut previous = vec!["input".to_string()];
+        for layer in 0..60 {
+            let current: Vec<_> = (0..2).map(|slot| format!("mix-{layer}-{slot}")).collect();
+            for id in &current {
+                nodes.push(FlowNode::new(id.clone(), 0.0, 0.0).node_type("mixer"));
+                for source in &previous {
+                    edges.push(FlowEdge::new(
+                        format!("{source}-{id}"),
+                        source.clone(),
+                        id.clone(),
+                    ));
+                }
+            }
+            previous = current;
+        }
+        let values = evaluate_colors(
+            &nodes,
+            &edges,
+            RgbChannels {
+                r: 1,
+                g: 0,
+                b: 0,
+                phase: 0.0,
+            },
+        );
+        assert_eq!(values.len(), 121);
+        assert_eq!(values["mix-59-0"].unwrap().hex_u32(), 0xff0000);
+        assert_eq!(values["mix-59-1"].unwrap().hex_u32(), 0xff0000);
+    }
+
+    #[test]
+    fn edge_labels_follow_topology_changes_without_channel_updates() {
+        let channels = RgbChannels::initial();
+        let (nodes, edges) = ComputingSpace::build_graph(channels);
+        let mut state = FlowState::new(nodes, edges);
+        let refresh = |state: &mut FlowState| {
+            let values = evaluate_colors(&state.nodes, &state.edges, channels);
+            update_computed_edges(state, &values);
+        };
+        refresh(&mut state);
+        state.edges.retain(|edge| edge.source.as_ref() != "in-r");
+        refresh(&mut state);
+        assert_eq!(
+            state
+                .edges
+                .iter()
+                .find(|edge| edge.id.as_ref() == "e-mix-primary")
+                .unwrap()
+                .label
+                .as_deref(),
+            Some("#0082F6")
+        );
+        let edge = state
+            .edges
+            .iter_mut()
+            .find(|edge| edge.id.as_ref() == "e-mix-primary")
+            .unwrap();
+        edge.source = "in-r".into();
+        refresh(&mut state);
+        assert_eq!(
+            state
+                .edges
+                .iter()
+                .find(|edge| edge.id.as_ref() == "e-mix-primary")
+                .unwrap()
+                .label
+                .as_deref(),
+            Some("#3B0000")
+        );
+    }
+
+    #[test]
+    fn computing_follows_disconnections_and_reconnected_sources() {
+        let channels = RgbChannels::initial();
+        let (nodes, mut edges) = ComputingSpace::build_graph(channels);
+        assert_eq!(
+            evaluate_color("out-primary", &nodes, &edges, channels)
+                .unwrap()
+                .hex_u32(),
+            0x3b82f6
+        );
+        edges.retain(|edge| edge.source.as_ref() != "in-r");
+        assert_eq!(
+            evaluate_color("out-primary", &nodes, &edges, channels)
+                .unwrap()
+                .hex_u32(),
+            0x0082f6
+        );
+        edges.retain(|edge| edge.target.as_ref() != "out-primary");
+        assert!(evaluate_color("out-primary", &nodes, &edges, channels).is_none());
+        edges.push(FlowEdge::new("rewired", "in-r", "out-primary"));
+        assert_eq!(
+            evaluate_color("out-primary", &nodes, &edges, channels)
+                .unwrap()
+                .hex_u32(),
+            0x3b0000
+        );
+        edges.push(FlowEdge::new("cycle", "mixer", "mixer"));
+        assert_eq!(
+            evaluate_color("mixer", &nodes, &edges, channels)
+                .unwrap()
+                .hex_u32(),
+            0x0082f6
+        );
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 struct RgbChannels {
@@ -78,6 +194,154 @@ impl RgbChannels {
     }
 }
 
+fn evaluate_colors(
+    nodes: &[FlowNode],
+    edges: &[FlowEdge],
+    channels: RgbChannels,
+) -> HashMap<String, Option<RgbChannels>> {
+    let indices: HashMap<_, _> = nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| (node.id.clone(), index))
+        .collect();
+    let mut incoming = vec![Vec::new(); nodes.len()];
+    for edge in edges {
+        let (Some(&source), Some(&target)) = (indices.get(&edge.source), indices.get(&edge.target))
+        else {
+            continue;
+        };
+        incoming[target].push(source);
+    }
+    let mut status = vec![0u8; nodes.len()];
+    let mut values = vec![None::<RgbChannels>; nodes.len()];
+    for root in 0..nodes.len() {
+        if status[root] != 0 {
+            continue;
+        }
+        status[root] = 1;
+        let mut stack = vec![(root, 0)];
+        while let Some((index, next)) = stack.last_mut() {
+            let index = *index;
+            if *next < incoming[index].len() {
+                let source = incoming[index][*next];
+                *next += 1;
+                if status[source] == 0 {
+                    status[source] = 1;
+                    stack.push((source, 0));
+                }
+                continue;
+            }
+            let node = &nodes[index];
+            let mut color = RgbChannels {
+                r: 0,
+                g: 0,
+                b: 0,
+                phase: channels.phase,
+            };
+            let value = match node.node_type.as_deref() {
+                Some("chan_r") => {
+                    color.r = channels.r;
+                    Some(color)
+                }
+                Some("chan_g") => {
+                    color.g = channels.g;
+                    Some(color)
+                }
+                Some("chan_b") => {
+                    color.b = channels.b;
+                    Some(color)
+                }
+                Some("mixer" | "swatch_primary" | "swatch_complement") => {
+                    let mut connected = false;
+                    for &source in &incoming[index] {
+                        // Active ancestors are feedback edges, ignored in this evaluation.
+                        let Some(input) = values[source] else {
+                            continue;
+                        };
+                        connected = true;
+                        color.r = color.r.saturating_add(input.r);
+                        color.g = color.g.saturating_add(input.g);
+                        color.b = color.b.saturating_add(input.b);
+                    }
+                    connected.then(|| {
+                        if node.node_type.as_deref() == Some("swatch_complement") {
+                            color.complement()
+                        } else {
+                            color
+                        }
+                    })
+                }
+                // Unknown custom nodes do not implement an RGB operation.
+                Some(_) | None => None,
+            };
+            values[index] = value;
+            status[index] = 2;
+            stack.pop();
+        }
+    }
+    nodes
+        .iter()
+        .zip(values)
+        .map(|(node, value)| (node.id.to_string(), value))
+        .collect()
+}
+
+#[cfg(test)]
+fn evaluate_color(
+    id: &str,
+    nodes: &[FlowNode],
+    edges: &[FlowEdge],
+    channels: RgbChannels,
+) -> Option<RgbChannels> {
+    evaluate_colors(nodes, edges, channels)
+        .get(id)
+        .copied()
+        .flatten()
+}
+
+fn update_computed_edges(
+    state: &mut FlowState,
+    values: &HashMap<String, Option<RgbChannels>>,
+) -> bool {
+    let mut changed = false;
+    for edge in &mut state.edges {
+        let (label, color) = match values.get(edge.source.as_ref()).copied().flatten() {
+            Some(value) => (value.hex_string(), Some(value.hex_u32())),
+            None => ("Disconnected".to_string(), None),
+        };
+        let label = Some(label.into());
+        if edge.label != label || edge.color != color {
+            edge.label = label;
+            edge.color = color;
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn render_computed_node(node: &FlowNode, color: Option<RgbChannels>, cx: &App) -> AnyElement {
+    let Some(color) = color else {
+        let tokens = Tokens::current(cx);
+        return v_flex()
+            .size_full()
+            .p_3()
+            .rounded_lg()
+            .bg(tokens.pane)
+            .text_color(tokens.muted)
+            .child(node.label.clone())
+            .child("Disconnected")
+            .into_any_element();
+    };
+    match node.node_type.as_deref() {
+        Some("mixer") => render_mixer_node(color, node.selected, cx),
+        Some("swatch_complement") => {
+            render_swatch_node("COMPLEMENTARY OUTPUT", color, node.selected, cx)
+        }
+        // This renderer is registered only for compute/output node types.
+        Some(_) | None => render_swatch_node("PRIMARY OUTPUT", color, node.selected, cx),
+    }
+}
+
 pub struct ComputingSpace {
     focus: FocusHandle,
     state: Entity<FlowState>,
@@ -85,6 +349,7 @@ pub struct ComputingSpace {
     controls: Entity<Controls>,
     minimap: Entity<Minimap>,
     channels: Rc<RefCell<RgbChannels>>,
+    values: Rc<RefCell<HashMap<String, Option<RgbChannels>>>>,
     animating: bool,
     anim_task: Option<Task<()>>,
 }
@@ -187,16 +452,13 @@ impl ComputingSpace {
 
     fn propagate_to_edges(&self, cx: &mut Context<Self>) {
         let ch = *self.channels.borrow();
-        let comp = ch.complement();
         self.state.update(cx, |state, cx| {
-            state.set_edge_label(&"e-r-mix".into(), Some(format!("R = {}", ch.r).into()));
-            state.set_edge_label(&"e-g-mix".into(), Some(format!("G = {}", ch.g).into()));
-            state.set_edge_label(&"e-b-mix".into(), Some(format!("B = {}", ch.b).into()));
-            state.set_edge_label(&"e-mix-primary".into(), Some(ch.hex_string().into()));
-            state.set_edge_color(&"e-mix-primary".into(), Some(ch.hex_u32()));
-            state.set_edge_label(&"e-mix-comp".into(), Some(comp.hex_string().into()));
-            state.set_edge_color(&"e-mix-comp".into(), Some(comp.hex_u32()));
-            cx.notify();
+            let values = evaluate_colors(&state.nodes, &state.edges, ch);
+            let changed = update_computed_edges(state, &values);
+            *self.values.borrow_mut() = values;
+            if changed {
+                cx.notify();
+            }
         });
         self.flow.update(cx, |_, cx| cx.notify());
         cx.notify();
@@ -273,7 +535,13 @@ impl ComputingSpace {
     }
 }
 
-fn render_channel_node(label: &str, value: u8, accent: u32, selected: bool, cx: &App) -> AnyElement {
+fn render_channel_node(
+    label: &str,
+    value: u8,
+    accent: u32,
+    selected: bool,
+    cx: &App,
+) -> AnyElement {
     let tokens = Tokens::current(cx);
     let bar_w = ((value as f32) / 255.0) * 165.0;
     v_flex()
@@ -446,15 +714,13 @@ impl Focusable for ComputingSpace {
 impl Render for ComputingSpace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
-        let ch = *self.channels.borrow();
+        let ch = self.values.borrow().get("mixer").copied().flatten();
         let banner = info_banner(
             "Computing Flows · Live Reactive Dataflow",
             &format!(
-                "Active mix {} (rgb {}, {}, {}) — tweak R/G/B or click Animate Mix to watch values propagate live.",
-                ch.hex_string(),
-                ch.r,
-                ch.g,
-                ch.b
+                "Mix {} · Live wires drive the outputs. Missing channels are zero; disconnected outputs show no value; feedback is ignored.",
+                ch.map(|ch| ch.hex_string())
+                    .unwrap_or_else(|| "disconnected".to_string())
             ),
             &tokens,
         );
@@ -488,9 +754,11 @@ impl Dashboard for ComputingSpace {
         let initial = RgbChannels::initial();
         let (nodes, edges) = Self::build_graph(initial);
         let channels = Rc::new(RefCell::new(initial));
+        let values = Rc::new(RefCell::new(evaluate_colors(&nodes, &edges, initial)));
 
         let state = cx.new(|_| {
             let mut flow_state = FlowState::new(nodes, edges);
+            update_computed_edges(&mut flow_state, &values.borrow());
             flow_state.min_zoom = 0.25;
             flow_state.set_viewport(Viewport {
                 x: 80.0,
@@ -503,33 +771,62 @@ impl Dashboard for ComputingSpace {
         let ch_r = channels.clone();
         let ch_g = channels.clone();
         let ch_b = channels.clone();
-        let ch_mix = channels.clone();
-        let ch_pri = channels.clone();
-        let ch_comp = channels.clone();
+        let values_mix = values.clone();
+        let values_pri = values.clone();
+        let values_comp = values.clone();
 
         let flow = cx.new(|cx| {
             FlowGraph::new(state.clone(), cx)
                 .bg_pattern(BackgroundPattern::Dots)
                 .node_renderer("chan_r", move |node, _w, cx| {
-                    render_channel_node("Red Channel", ch_r.borrow().r, ACCENT_ROSE, node.selected, cx)
+                    render_channel_node(
+                        "Red Channel",
+                        ch_r.borrow().r,
+                        ACCENT_ROSE,
+                        node.selected,
+                        cx,
+                    )
                 })
                 .node_renderer("chan_g", move |node, _w, cx| {
-                    render_channel_node("Green Channel", ch_g.borrow().g, ACCENT_EMERALD, node.selected, cx)
+                    render_channel_node(
+                        "Green Channel",
+                        ch_g.borrow().g,
+                        ACCENT_EMERALD,
+                        node.selected,
+                        cx,
+                    )
                 })
                 .node_renderer("chan_b", move |node, _w, cx| {
-                    render_channel_node("Blue Channel", ch_b.borrow().b, ACCENT_BLUE, node.selected, cx)
+                    render_channel_node(
+                        "Blue Channel",
+                        ch_b.borrow().b,
+                        ACCENT_BLUE,
+                        node.selected,
+                        cx,
+                    )
                 })
                 .node_renderer("mixer", move |node, _w, cx| {
-                    render_mixer_node(*ch_mix.borrow(), node.selected, cx)
+                    render_computed_node(
+                        node,
+                        values_mix.borrow().get(node.id.as_ref()).copied().flatten(),
+                        cx,
+                    )
                 })
                 .node_renderer("swatch_primary", move |node, _w, cx| {
-                    render_swatch_node("PRIMARY OUTPUT", *ch_pri.borrow(), node.selected, cx)
+                    render_computed_node(
+                        node,
+                        values_pri.borrow().get(node.id.as_ref()).copied().flatten(),
+                        cx,
+                    )
                 })
                 .node_renderer("swatch_complement", move |node, _w, cx| {
-                    render_swatch_node(
-                        "COMPLEMENTARY OUTPUT",
-                        ch_comp.borrow().complement(),
-                        node.selected,
+                    render_computed_node(
+                        node,
+                        values_comp
+                            .borrow()
+                            .get(node.id.as_ref())
+                            .copied()
+                            .flatten(),
                         cx,
                     )
                 })
@@ -542,6 +839,9 @@ impl Dashboard for ComputingSpace {
             Minimap::new(state.clone()).container_bounds(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
         });
 
+        cx.observe(&state, |this, _, cx| this.propagate_to_edges(cx))
+            .detach();
+
         Self {
             focus: cx.focus_handle(),
             state,
@@ -549,6 +849,7 @@ impl Dashboard for ComputingSpace {
             controls,
             minimap,
             channels,
+            values,
             animating: false,
             anim_task: None,
         }
@@ -570,7 +871,11 @@ impl Dashboard for ComputingSpace {
             (Intent::Neutral, false),
             cx,
         )
-        .label(if self.animating { "Pause Mix" } else { "Animate Mix" })
+        .label(if self.animating {
+            "Pause Mix"
+        } else {
+            "Animate Mix"
+        })
         .latched(self.animating)
         .on_click(cx.listener(|this, _, _, cx| {
             this.toggle_animate(cx);

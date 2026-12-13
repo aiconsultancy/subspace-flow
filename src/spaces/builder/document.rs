@@ -1,0 +1,317 @@
+use std::collections::{HashMap, HashSet};
+use std::io::Read as _;
+use std::io::Write as _;
+use std::path::Path;
+
+use gpui_flow::{EdgeType, FlowEdge, FlowNode, Viewport};
+use serde::{Deserialize, Serialize};
+
+const MAX_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
+
+pub(super) fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let directory = path.parent().unwrap_or(Path::new("."));
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let temporary = directory.join(format!(".flow-save-{}-{nonce}", std::process::id()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|error| error.to_string())?;
+    let result = (|| {
+        file.write_all(bytes).map_err(|error| error.to_string())?;
+        file.sync_all().map_err(|error| error.to_string())?;
+        std::fs::rename(&temporary, path).map_err(|error| error.to_string())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Document {
+    version: u32,
+    pub nodes: Vec<FlowNode>,
+    pub edges: Vec<FlowEdge>,
+    pub viewport: Viewport,
+}
+
+impl Document {
+    pub fn new(nodes: Vec<FlowNode>, edges: Vec<FlowEdge>, viewport: Viewport) -> Self {
+        Self {
+            version: 1,
+            nodes,
+            edges,
+            viewport,
+        }
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
+        self.validate()?;
+        let bytes = serde_json::to_vec_pretty(self).map_err(|error| error.to_string())?;
+        if bytes.len() as u64 > MAX_DOCUMENT_BYTES {
+            return Err("Document exceeds the 16 MiB limit".into());
+        }
+        Ok(bytes)
+    }
+
+    pub fn read(path: &Path) -> Result<Self, String> {
+        let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+        let mut bytes = Vec::new();
+        file.take(MAX_DOCUMENT_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        Self::decode(&bytes)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() as u64 > MAX_DOCUMENT_BYTES {
+            return Err("Document exceeds the 16 MiB limit".into());
+        }
+        let document: Self = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+        document.validate()?;
+        Ok(document)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.version != 1 {
+            return Err(format!("Unsupported document version {}", self.version));
+        }
+        if !self.viewport.x.is_finite()
+            || !self.viewport.y.is_finite()
+            || !self.viewport.zoom.is_finite()
+            || self.viewport.zoom <= 0.0
+        {
+            return Err("Viewport must have finite coordinates and positive zoom".into());
+        }
+        let mut nodes = HashMap::new();
+        for node in &self.nodes {
+            if node.id.is_empty() || nodes.insert(&node.id, node).is_some() {
+                return Err("Node IDs must be non-empty and unique".into());
+            }
+            validate_node(node)?;
+        }
+        for node in &self.nodes {
+            let mut ancestors = HashSet::new();
+            let mut parent = node.parent_id.as_ref();
+            while let Some(id) = parent {
+                if id == &node.id || !ancestors.insert(id.clone()) {
+                    return Err("Node parent hierarchy contains a cycle".into());
+                }
+                let Some(node) = nodes.get(id) else {
+                    return Err("Node parent does not exist".into());
+                };
+                parent = node.parent_id.as_ref();
+            }
+        }
+        let mut edge_ids = HashSet::new();
+        for edge in &self.edges {
+            if edge.id.is_empty() || !edge_ids.insert(edge.id.clone()) {
+                return Err("Edge IDs must be non-empty and unique".into());
+            }
+            for (id, handle) in [
+                (&edge.source, &edge.source_handle),
+                (&edge.target, &edge.target_handle),
+            ] {
+                let Some(node) = nodes.get(id) else {
+                    return Err("Edge endpoint does not exist".into());
+                };
+                if let Some(handle) = handle
+                    && !node
+                        .handles
+                        .iter()
+                        .any(|item| item.id.as_ref() == Some(handle))
+                {
+                    return Err("Edge handle does not exist".into());
+                }
+            }
+            if edge
+                .stroke_width
+                .is_some_and(|value| !value.is_finite() || value <= 0.0)
+                || edge
+                    .waypoints
+                    .iter()
+                    .any(|point| !point.x.is_finite() || !point.y.is_finite())
+            {
+                return Err("Edge geometry is invalid".into());
+            }
+            let valid = match edge.edge_type {
+                EdgeType::Bezier { curvature } => curvature.is_finite() && curvature >= 0.0,
+                EdgeType::SmoothStep {
+                    border_radius,
+                    offset,
+                } => border_radius.is_finite() && border_radius >= 0.0 && offset.is_finite(),
+                EdgeType::Step { offset } => offset.is_finite(),
+                EdgeType::SimpleBezier | EdgeType::Straight => true,
+            };
+            if !valid {
+                return Err("Edge routing geometry is invalid".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn validate_node(node: &FlowNode) -> Result<(), String> {
+    let dimensions = [
+        node.width,
+        node.height,
+        node.min_width,
+        node.min_height,
+        node.max_width,
+        node.max_height,
+        node.drag_handle_height,
+        node.measured_width.map(f32::from),
+        node.measured_height.map(f32::from),
+    ];
+    if !node.position.x.is_finite()
+        || !node.position.y.is_finite()
+        || dimensions
+            .into_iter()
+            .flatten()
+            .any(|value| !value.is_finite() || value <= 0.0)
+        || node
+            .min_width
+            .zip(node.max_width)
+            .is_some_and(|(min, max)| min > max)
+        || node
+            .min_height
+            .zip(node.max_height)
+            .is_some_and(|(min, max)| min > max)
+    {
+        return Err("Node geometry is invalid".into());
+    }
+    let mut handles = HashSet::new();
+    for handle in &node.handles {
+        if let Some(id) = &handle.id
+            && (id.is_empty() || !handles.insert((handle.handle_type, id.clone())))
+        {
+            return Err("Node has duplicate handle IDs of the same type".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Document;
+    use gpui_flow::{
+        EdgeType, FlowEdge, FlowNode, FlowPoint, HandleDef, HandlePosition, MarkerType, NodeShape,
+        Viewport,
+    };
+
+    #[test]
+    fn native_document_round_trip_preserves_editable_semantics() {
+        let mut node = FlowNode::new("source", 31.0, -42.0)
+            .label("Custom node")
+            .node_type("condition")
+            .size(210.0, 79.0)
+            .shape(NodeShape::Diamond)
+            .fill_color(0x123456)
+            .stroke_color(0xabcdef)
+            .resizable(true)
+            .min_size(20.0, 30.0)
+            .max_size(400.0, 300.0)
+            .handles(vec![
+                HandleDef::source(HandlePosition::Bottom)
+                    .id("branch")
+                    .max_connections(3)
+                    .color(0x112233),
+            ]);
+        node.width = Some(220.0);
+        node.height = Some(80.0);
+        node.selected = true;
+        node.draggable = false;
+        let target = FlowNode::new("target", 400.0, 100.0)
+            .parent("source")
+            .handles(vec![HandleDef::target(HandlePosition::Top).id("input")]);
+        let edge = FlowEdge::new("edge", "source", "target")
+            .source_handle("branch")
+            .target_handle("input")
+            .edge_type(EdgeType::SmoothStep {
+                border_radius: 12.0,
+                offset: 32.0,
+            })
+            .color(0xaabbcc)
+            .stroke_width(3.5)
+            .label("yes")
+            .animated(true)
+            .particle(true)
+            .dashed(true)
+            .marker_start(MarkerType::Diamond)
+            .marker_end(MarkerType::ArrowOpen)
+            .waypoints(vec![FlowPoint::new(50.0, 200.0)]);
+        let document = Document::new(
+            vec![node, target],
+            vec![edge],
+            Viewport {
+                x: -65.0,
+                y: 92.0,
+                zoom: 1.75,
+            },
+        );
+        let bytes = document.encode().unwrap();
+        let restored = Document::decode(&bytes).unwrap();
+        assert_eq!(
+            serde_json::to_value(&document).unwrap(),
+            serde_json::to_value(&restored).unwrap()
+        );
+        assert_eq!(restored.nodes[0].width, Some(220.0));
+        assert_eq!(restored.edges[0].source_handle.as_deref(), Some("branch"));
+        assert_eq!(restored.viewport.zoom, 1.75);
+    }
+
+    #[test]
+    fn invalid_documents_are_rejected_before_replacement() {
+        let node = FlowNode::new("a", 0.0, 0.0);
+        let document = Document::new(vec![node.clone(), node], vec![], Viewport::default());
+        assert!(document.encode().is_err());
+        let document = Document::new(
+            vec![],
+            vec![FlowEdge::new("edge", "missing", "missing")],
+            Viewport::default(),
+        );
+        assert!(document.encode().is_err());
+        assert!(
+            Document::decode(
+                br#"{"version":999,"nodes":[],"edges":[],"viewport":{"x":0,"y":0,"zoom":1}}"#
+            )
+            .is_err()
+        );
+        let document = Document::new(
+            vec![],
+            vec![],
+            Viewport {
+                zoom: 0.0,
+                ..Viewport::default()
+            },
+        );
+        assert!(document.encode().is_err());
+    }
+
+    #[test]
+    fn allocation_survives_delete_restore_and_sparse_ids() {
+        let mut state = gpui_flow::FlowState::new(
+            vec![
+                FlowNode::new("drop-1", 0.0, 0.0),
+                FlowNode::new("drop-3", 0.0, 0.0),
+            ],
+            vec![],
+        );
+        let first = state.unique_id("drop");
+        assert!(state.get_node(&first).is_none());
+        assert!(state.delete_node(&"drop-1".into()));
+        let second = state.unique_id("drop");
+        assert_ne!(second, first);
+        assert!(state.get_node(&second).is_none());
+        assert!(state.undo());
+        let third = state.unique_id("drop");
+        assert_ne!(third, first);
+        assert_ne!(third, second);
+        assert!(state.get_node(&third).is_none());
+    }
+}

@@ -1,10 +1,10 @@
-//! Auto Layout Space: recreates React Flow's Dagre Horizontal / Vertical
-//! hierarchical layout example with live TB (Top-to-Bottom) and LR
-//! (Left-to-Right) switching and handle repositioning.
+//! Graph-driven hierarchical layout with cycle condensation and four orientations.
+
+use std::collections::{HashMap, VecDeque};
 
 use gpui_flow::{
     BackgroundPattern, Controls, EdgeType, FlowEdge, FlowGraph, FlowNode, FlowPoint, FlowState,
-    HandleDef, HandlePosition, Minimap,
+    HandleDef, HandlePosition, HandleType, Minimap,
 };
 use gpui_kit::component::h_flex;
 use gpui_kit::{
@@ -30,15 +30,14 @@ pub const ID: &str = "layout";
 enum LayoutDirection {
     TopBottom,
     LeftRight,
+    BottomTop,
+    RightLeft,
 }
 
 struct NodeSpec {
     id: &'static str,
     label: &'static str,
     kind: &'static str,
-    rank: usize,
-    slot: usize,
-    rank_count: usize,
     is_root: bool,
     is_leaf: bool,
 }
@@ -48,9 +47,6 @@ const DAG_NODES: &[NodeSpec] = &[
         id: "1",
         label: "API Request",
         kind: "input",
-        rank: 0,
-        slot: 0,
-        rank_count: 1,
         is_root: true,
         is_leaf: false,
     },
@@ -58,9 +54,6 @@ const DAG_NODES: &[NodeSpec] = &[
         id: "2",
         label: "Auth Check",
         kind: "stage",
-        rank: 1,
-        slot: 0,
-        rank_count: 2,
         is_root: false,
         is_leaf: false,
     },
@@ -68,9 +61,6 @@ const DAG_NODES: &[NodeSpec] = &[
         id: "3",
         label: "Rate Limiter",
         kind: "stage",
-        rank: 1,
-        slot: 1,
-        rank_count: 2,
         is_root: false,
         is_leaf: false,
     },
@@ -78,9 +68,6 @@ const DAG_NODES: &[NodeSpec] = &[
         id: "4",
         label: "Load Profile",
         kind: "worker",
-        rank: 2,
-        slot: 0,
-        rank_count: 3,
         is_root: false,
         is_leaf: false,
     },
@@ -88,9 +75,6 @@ const DAG_NODES: &[NodeSpec] = &[
         id: "5",
         label: "Query Cache",
         kind: "worker",
-        rank: 2,
-        slot: 1,
-        rank_count: 3,
         is_root: false,
         is_leaf: false,
     },
@@ -98,9 +82,6 @@ const DAG_NODES: &[NodeSpec] = &[
         id: "6",
         label: "Audit Log",
         kind: "sink",
-        rank: 2,
-        slot: 2,
-        rank_count: 3,
         is_root: false,
         is_leaf: true,
     },
@@ -108,9 +89,6 @@ const DAG_NODES: &[NodeSpec] = &[
         id: "7",
         label: "Aggregate",
         kind: "merge",
-        rank: 3,
-        slot: 0,
-        rank_count: 1,
         is_root: false,
         is_leaf: false,
     },
@@ -118,9 +96,6 @@ const DAG_NODES: &[NodeSpec] = &[
         id: "8",
         label: "JSON Response",
         kind: "output",
-        rank: 4,
-        slot: 0,
-        rank_count: 1,
         is_root: false,
         is_leaf: true,
     },
@@ -149,20 +124,169 @@ pub struct LayoutSpace {
     show_inspector: bool,
 }
 
-impl LayoutSpace {
-    fn compute_position(spec: &NodeSpec, direction: LayoutDirection) -> FlowPoint {
-        let rank_f = spec.rank as f32;
-        let center_offset = spec.slot as f32 - (spec.rank_count as f32 - 1.0) / 2.0;
-        match direction {
-            LayoutDirection::TopBottom => FlowPoint::new(360.0 + center_offset * 220.0, 40.0 + rank_f * 125.0),
-            LayoutDirection::LeftRight => FlowPoint::new(40.0 + rank_f * 230.0, 260.0 + center_offset * 120.0),
+fn layout_nodes(nodes: &mut [FlowNode], edges: &[FlowEdge], direction: LayoutDirection) {
+    let count = nodes.len();
+    let indices: HashMap<_, _> = nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| (node.id.clone(), index))
+        .collect();
+    let mut outgoing = vec![Vec::new(); count];
+    let mut incoming = vec![Vec::new(); count];
+    for edge in edges {
+        let Some(&source) = indices.get(&edge.source) else {
+            continue;
+        };
+        let Some(&target) = indices.get(&edge.target) else {
+            continue;
+        };
+        outgoing[source].push(target);
+        incoming[target].push(source);
+    }
+    // Iterative Kosaraju avoids both a reachability matrix and stack overflow on long chains.
+    let mut visited = vec![false; count];
+    let mut order = Vec::with_capacity(count);
+    for root in 0..count {
+        if visited[root] {
+            continue;
+        }
+        visited[root] = true;
+        let mut stack = vec![(root, 0)];
+        while let Some((node, next)) = stack.last_mut() {
+            if *next < outgoing[*node].len() {
+                let child = outgoing[*node][*next];
+                *next += 1;
+                if !visited[child] {
+                    visited[child] = true;
+                    stack.push((child, 0));
+                }
+            } else {
+                order.push(*node);
+                stack.pop();
+            }
         }
     }
+    let mut component = vec![usize::MAX; count];
+    let mut components = 0;
+    for root in order.into_iter().rev() {
+        if component[root] != usize::MAX {
+            continue;
+        }
+        component[root] = components;
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            for &parent in &incoming[node] {
+                if component[parent] == usize::MAX {
+                    component[parent] = components;
+                    stack.push(parent);
+                }
+            }
+        }
+        components += 1;
+    }
+    let mut dag = vec![Vec::new(); components];
+    let mut indegree = vec![0usize; components];
+    for (source, targets) in outgoing.iter().enumerate() {
+        for &target in targets {
+            let (source, target) = (component[source], component[target]);
+            if source != target {
+                dag[source].push(target);
+                indegree[target] += 1;
+            }
+        }
+    }
+    let mut ranks = vec![0usize; components];
+    let mut ready: VecDeque<_> = (0..components)
+        .filter(|&node| indegree[node] == 0)
+        .collect();
+    while let Some(source) = ready.pop_front() {
+        for &target in &dag[source] {
+            ranks[target] = ranks[target].max(ranks[source] + 1);
+            indegree[target] -= 1;
+            if indegree[target] == 0 {
+                ready.push_back(target);
+            }
+        }
+    }
+    let horizontal = match direction {
+        LayoutDirection::LeftRight | LayoutDirection::RightLeft => true,
+        LayoutDirection::TopBottom | LayoutDirection::BottomTop => false,
+    };
+    let reverse = match direction {
+        LayoutDirection::BottomTop | LayoutDirection::RightLeft => true,
+        LayoutDirection::TopBottom | LayoutDirection::LeftRight => false,
+    };
+    let max_rank = ranks.iter().copied().max().unwrap_or(0);
+    let size = |node: &FlowNode| {
+        let width = node
+            .width
+            .or_else(|| node.measured_width.map(|value| value.as_f32()))
+            .unwrap_or(165.0);
+        let height = node
+            .height
+            .or_else(|| node.measured_height.map(|value| value.as_f32()))
+            .unwrap_or(56.0);
+        if horizontal {
+            (width, height)
+        } else {
+            (height, width)
+        }
+    };
+    let mut depths = vec![0.0f32; max_rank + 1];
+    let mut widths = vec![0.0f32; max_rank + 1];
+    for (index, node) in nodes.iter().enumerate() {
+        let rank = ranks[component[index]];
+        let (depth, width) = size(node);
+        depths[rank] = depths[rank].max(depth);
+        widths[rank] += width + 48.0;
+    }
+    let total_depth: f32 = depths.iter().sum::<f32>() + max_rank as f32 * 72.0;
+    let max_width = widths.iter().copied().fold(0.0f32, f32::max);
+    let mut offsets = vec![0.0; max_rank + 1];
+    for rank in 1..=max_rank {
+        offsets[rank] = offsets[rank - 1] + depths[rank - 1] + 72.0;
+    }
+    let mut slots: Vec<_> = widths
+        .iter()
+        .map(|width| 40.0 + (max_width - width) / 2.0)
+        .collect();
+    let (target, source) = match direction {
+        LayoutDirection::TopBottom => (HandlePosition::Top, HandlePosition::Bottom),
+        LayoutDirection::BottomTop => (HandlePosition::Bottom, HandlePosition::Top),
+        LayoutDirection::LeftRight => (HandlePosition::Left, HandlePosition::Right),
+        LayoutDirection::RightLeft => (HandlePosition::Right, HandlePosition::Left),
+    };
+    for (index, node) in nodes.iter_mut().enumerate() {
+        let rank = ranks[component[index]];
+        let (depth, width) = size(node);
+        let position = 40.0
+            + if reverse {
+                total_depth - offsets[rank] - depth
+            } else {
+                offsets[rank]
+            };
+        node.position = if horizontal {
+            FlowPoint::new(position, slots[rank])
+        } else {
+            FlowPoint::new(slots[rank], position)
+        };
+        slots[rank] += width + 48.0;
+        for handle in &mut node.handles {
+            handle.position = match handle.handle_type {
+                HandleType::Source => source,
+                HandleType::Target => target,
+            };
+        }
+    }
+}
 
+impl LayoutSpace {
     fn handles_for(spec: &NodeSpec, direction: LayoutDirection) -> Vec<HandleDef> {
         let (target_pos, source_pos) = match direction {
             LayoutDirection::TopBottom => (HandlePosition::Top, HandlePosition::Bottom),
             LayoutDirection::LeftRight => (HandlePosition::Left, HandlePosition::Right),
+            LayoutDirection::BottomTop => (HandlePosition::Bottom, HandlePosition::Top),
+            LayoutDirection::RightLeft => (HandlePosition::Right, HandlePosition::Left),
         };
         let mut handles = Vec::new();
         if !spec.is_root {
@@ -175,17 +299,16 @@ impl LayoutSpace {
     }
 
     fn build_graph(direction: LayoutDirection, animated: bool) -> (Vec<FlowNode>, Vec<FlowEdge>) {
-        let nodes = DAG_NODES
+        let mut nodes = DAG_NODES
             .iter()
             .map(|spec| {
-                let pos = Self::compute_position(spec, direction);
-                FlowNode::new(spec.id, pos.x, pos.y)
+                FlowNode::new(spec.id, 0.0, 0.0)
                     .label(spec.label)
                     .node_type(spec.kind)
                     .size(165.0, 56.0)
                     .handles(Self::handles_for(spec, direction))
             })
-            .collect();
+            .collect::<Vec<_>>();
 
         let edges = DAG_EDGES
             .iter()
@@ -199,18 +322,17 @@ impl LayoutSpace {
                     .color(ACCENT_BLUE)
                     .stroke_width(2.0)
             })
-            .collect();
+            .collect::<Vec<_>>();
 
+        layout_nodes(&mut nodes, &edges, direction);
         (nodes, edges)
     }
 
     fn apply_direction(&mut self, direction: LayoutDirection, cx: &mut Context<Self>) {
         self.direction = direction;
-        let (nodes, edges) = Self::build_graph(direction, self.animated);
         self.state.update(cx, |state, cx| {
             state.push_undo();
-            state.set_nodes(nodes);
-            state.set_edges(edges);
+            layout_nodes(&mut state.nodes, &state.edges, direction);
             state.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
             cx.notify();
         });
@@ -232,10 +354,14 @@ impl Render for LayoutSpace {
         let dir_text = match self.direction {
             LayoutDirection::TopBottom => "Vertical (Top -> Bottom)",
             LayoutDirection::LeftRight => "Horizontal (Left -> Right)",
+            LayoutDirection::BottomTop => "Vertical (Bottom -> Top)",
+            LayoutDirection::RightLeft => "Horizontal (Right -> Left)",
         };
         let banner = info_banner(
             "Hierarchical Auto-Layout",
-            &format!("Current orientation: {dir_text}. Toggle TB / LR in the toolbar to re-layout nodes and handles."),
+            &format!(
+                "Current orientation: {dir_text}. Layout follows current connections; cycles share a rank. Edits are preserved."
+            ),
             &tokens,
         );
 
@@ -264,12 +390,11 @@ impl Render for LayoutSpace {
 impl Dashboard for LayoutSpace {
     const ID: &'static str = ID;
     const TITLE: &'static str = "Auto Layout";
-    const DESCRIPTION: &'static str =
-        "Dagre-style hierarchical layout switching between Top-to-Bottom and Left-to-Right";
+    const DESCRIPTION: &'static str = "Graph-driven hierarchical layout in four orientations, preserving edits and handling cycles";
 
     fn settings() -> BoardSettings {
         BoardSettings {
-            description: "Recreates React Flow's Dagre / Hierarchical Layout example with dynamic vertical and horizontal orientation.",
+            description: "Hierarchical layout follows current connections in four orientations. Cycles share ranks and graph edits are preserved.",
             ..Default::default()
         }
     }
@@ -333,10 +458,7 @@ impl Dashboard for LayoutSpace {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let is_tb = match self.direction {
-            LayoutDirection::TopBottom => true,
-            LayoutDirection::LeftRight => false,
-        };
+        let is_tb = self.direction == LayoutDirection::TopBottom;
 
         let tb_btn = action::toolbar_button(
             "layout-tb",
@@ -359,9 +481,34 @@ impl Dashboard for LayoutSpace {
             cx,
         )
         .label("Horizontal (LR)")
-        .latched(!is_tb)
+        .latched(self.direction == LayoutDirection::LeftRight)
         .on_click(cx.listener(|this, _, _, cx| {
             this.apply_direction(LayoutDirection::LeftRight, cx);
+        }));
+
+        let bt_btn = action::toolbar_button(
+            "layout-bt",
+            IconName::ArrowUp,
+            "Bottom to Top layout",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("BT")
+        .latched(self.direction == LayoutDirection::BottomTop)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.apply_direction(LayoutDirection::BottomTop, cx);
+        }));
+        let rl_btn = action::toolbar_button(
+            "layout-rl",
+            IconName::ArrowLeft,
+            "Right to Left layout",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("RL")
+        .latched(self.direction == LayoutDirection::RightLeft)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.apply_direction(LayoutDirection::RightLeft, cx);
         }));
 
         let animate_btn = action::toolbar_button(
@@ -404,6 +551,8 @@ impl Dashboard for LayoutSpace {
                 .gap_1()
                 .child(tb_btn)
                 .child(lr_btn)
+                .child(bt_btn)
+                .child(rl_btn)
                 .child(animate_btn)
                 .child(inspector_btn)
                 .into_any_element(),
@@ -420,5 +569,81 @@ impl Dashboard for LayoutSpace {
 
     fn reload(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.apply_direction(self.direction, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_handles_large_chains_and_cycles_without_recursive_or_dense_traversal() {
+        let mut nodes: Vec<_> = (0..10_000)
+            .map(|index| FlowNode::new(format!("n{index}"), 0.0, 0.0))
+            .collect();
+        let mut edges: Vec<_> = (1..10_000)
+            .map(|index| {
+                FlowEdge::new(
+                    format!("e{index}"),
+                    format!("n{}", index - 1),
+                    format!("n{index}"),
+                )
+            })
+            .collect();
+        layout_nodes(&mut nodes, &edges, LayoutDirection::LeftRight);
+        assert!(
+            nodes
+                .windows(2)
+                .all(|pair| pair[0].position.x < pair[1].position.x)
+        );
+        edges.push(FlowEdge::new("back", "n9999", "n9000"));
+        layout_nodes(&mut nodes, &edges, LayoutDirection::LeftRight);
+        assert!(
+            nodes[9000..]
+                .iter()
+                .all(|node| node.position.x == nodes[9000].position.x)
+        );
+        assert!(nodes[8999].position.x < nodes[9000].position.x);
+    }
+
+    #[test]
+    fn layout_uses_edited_graph_and_keeps_cycle_members_together() {
+        let mut nodes = vec![
+            FlowNode::new("a", 0.0, 0.0)
+                .label("Edited")
+                .size(300.0, 90.0),
+            FlowNode::new("b", 0.0, 0.0),
+            FlowNode::new("c", 0.0, 0.0),
+            FlowNode::new("added", 0.0, 0.0),
+        ];
+        nodes[0].handles = vec![HandleDef::source(HandlePosition::Bottom).id("custom")];
+        let edges = vec![
+            FlowEdge::new("edited", "c", "a"),
+            FlowEdge::new("cycle-1", "a", "b"),
+            FlowEdge::new("cycle-2", "b", "a"),
+            FlowEdge::new("added-edge", "b", "added"),
+        ];
+        for direction in [
+            LayoutDirection::LeftRight,
+            LayoutDirection::RightLeft,
+            LayoutDirection::TopBottom,
+            LayoutDirection::BottomTop,
+        ] {
+            layout_nodes(&mut nodes, &edges, direction);
+            assert_eq!(nodes[0].label.as_ref(), "Edited");
+            assert_eq!(nodes[0].handles[0].id.as_deref(), Some("custom"));
+            assert_eq!(edges[0].id.as_ref(), "edited");
+            let axis = |node: &FlowNode| match direction {
+                LayoutDirection::LeftRight | LayoutDirection::RightLeft => node.position.x,
+                LayoutDirection::TopBottom | LayoutDirection::BottomTop => node.position.y,
+            };
+            let forward = match direction {
+                LayoutDirection::LeftRight | LayoutDirection::TopBottom => 1.0,
+                LayoutDirection::RightLeft | LayoutDirection::BottomTop => -1.0,
+            };
+            assert!(forward * axis(&nodes[2]) < forward * axis(&nodes[0]));
+            assert!(forward * axis(&nodes[0]) < forward * axis(&nodes[3]));
+            assert_ne!(nodes[0].position, nodes[1].position);
+        }
     }
 }

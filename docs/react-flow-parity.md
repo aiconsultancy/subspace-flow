@@ -1,9 +1,9 @@
 # React Flow → Native GPUI Rust Parity Checklist
 
-Living audit mapping every example on [`reactflow.dev/examples`](https://reactflow.dev/examples) and the React Flow API reference against **`gpui-flow`** (`aiconsultancy/gpui-flow`) and **`subspace-flow`** (`aiconsultancy/subspace-flow`).
+Coverage checklist for selected [React Flow examples](https://reactflow.dev/examples) and APIs, across **`gpui-flow`** and **`subspace-flow`**. This is not a claim of full React Flow API or behavioral parity.
 
 > **Status legend**: `Done` · `Partial` · `Missing` · `N/A (native)`
-> Every row is verified directly against the current `gpui-flow` and `subspace-flow` Rust code and updated on every PR.
+> `Done` covers the behavior described in the row. Separate platform or format limits are listed where they affect the result.
 
 ---
 
@@ -49,21 +49,21 @@ Living audit mapping every example on [`reactflow.dev/examples`](https://reactfl
 ### Layout & Subflows
 | React Flow Example | Status | Implementation / Gap Notes |
 | --- | --- | --- |
-| Dagre / Hierarchical Auto-Layout | **Done** | `Auto Layout` space (`src/spaces/layout.rs`) — TB/LR/BT/RL topological layout |
+| Dagre / Hierarchical Auto-Layout | **Partial** | Native hierarchical layout in `Auto Layout` (`src/spaces/layout.rs`). Dagre-specific placement and edge routing are not reproduced. |
 | Force-Directed Layout | **Done** | `Force Layout` space (`src/spaces/force.rs`) — live `apply_force_step` physics simulation |
 | Subflows / Nested Parent-Child Groups | **Done** | `Subflows` space (`src/spaces/subflows.rs`) — `parent_id`, `z_index`, group dragging & resizing |
 | Expand & Collapse Subtrees | **Done** | `gpui-flow#18` (`toggle_subtree_collapse`, `descendant_count`) + `Mind Map` space |
 | Helper Lines (Smart Alignment Guides) | **Done** | `gpui-flow#17` (`snap_helper_lines`, `HelperLines`) + `Flow Builder` |
 | Align & Distribute Multi-Selection | **Done** | `gpui-flow#23` (`align_selected_left/top`, `distribute_selected_horizontally`) + `Flow Builder` |
 | Mind Map App | **Done** | `Mind Map` space (`src/spaces/mindmap.rs`) |
-| Computing Flows (Reactive Dataflow) | **Done** | `Computing Flows` space (`src/spaces/computing.rs`) — RGB channels → Mixer → live swatches |
+| Computing Flows (Reactive Dataflow) | **Done** | `Computing Flows` evaluates the RGB mixer and swatches from the current connections. Its operators are specific to the demo. |
 
 ### Interaction, Viewport & Utilities
 | React Flow Example | Status | Implementation / Gap Notes |
 | --- | --- | --- |
 | Overview / Kitchen Sink | **Done** | `Overview` space (`src/spaces/overview.rs`) |
 | Drag & Drop Node Palette | **Done** | `Flow Builder` space (`src/spaces/builder.rs`) |
-| Save & Restore (JSON) | **Done** | `Flow Builder` JSON snapshot save/restore including viewport |
+| Save & Restore (JSON) | **Done** | `Flow Builder` opens and saves native graph documents with nodes, edges, and viewport. |
 | Undo & Redo | **Done** | `FlowState::undo/redo/undo_depth/redo_depth` + `Cmd+Z` / `Cmd+Shift+Z` + live badges |
 | Copy, Paste & Duplicate | **Done** | `gpui-flow#16` (`Cmd+C/V/D`) remapping internal edges & `parent_id` |
 | Context Menu | **Done** | `gpui-flow#19` (`FlowGraph::context_menu`) in `Overview` & `Flow Builder` |
@@ -76,8 +76,8 @@ Living audit mapping every example on [`reactflow.dev/examples`](https://reactfl
 | Contextual Zoom (Zoom-level LOD) | **Done** | Zoom-threshold LOD rendering (`zoom < 0.75` compact pills vs `>= 0.75` full coordinate cards) in `Stress Test` (`subspace-flow#50`) |
 | Viewport Portal | **Done** | `FlowGraph::viewport_portal(renderer)` rendering flow-coordinate overlays outside node wrappers (`gpui-flow#37`, `Flow Builder`) |
 | Configurable Delete Key | **Done** | `FlowState::delete_key_codes: Vec<SharedString>` (default `["backspace", "delete"]`, `gpui-flow#31`) |
-| Keyboard Accessibility | **Done** | `Tab`/`Shift+Tab` focus cycling + amber visible focus ring (`gpui-flow#33`, `Overview` `Focus Next`), `Enter`/`Space` toggle, `Esc` clear, Arrow nudge, `Cmd+A/C/V/D/Z`, Delete. *(Platform note: OS VoiceOver/AX tree requires upstream GPUI accessibility APIs.)* |
-| Download Image (SVG / PNG) | **Done** | Standalone `FlowState::export_svg` (`gpui-flow#25`) + zero-dependency pure-Rust `FlowState::export_png` (`gpui-flow#38`, `Flow Builder`) |
+| Keyboard Accessibility | **Partial** | Keyboard focus cycling, visible focus, selection, nudging and editing shortcuts work in the graph. VoiceOver behavior requires separate runtime verification. |
+| Download Image (SVG / PNG) | **Partial** | Both formats use the same document drawing, including routed edges, labels, and shapes. Custom GPUI widgets are represented by their document shapes and labels; animation is static. |
 | Dark Mode Toggle Example | **Done** | All 13 Spaces live-sync with Subspace's 12 Light/Dark themes (`Twilight Two`, `Flexoki Light`, etc.) via `sync_flow_theme` |
 | SSR / HTML / CSS-in-JS / React Hooks (`useReactFlow`, `ReactFlowProvider`) | **N/A (native)** | Web/React-specific; replaced natively by GPUI `Entity<FlowState>` + `gpui-kit` components |
 

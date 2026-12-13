@@ -306,14 +306,12 @@ impl Dashboard for EdgeTypesSpace {
                     };
                     target.node_type.as_deref() != Some("blocked")
                 })
-                .on_connect(|conn, flow_state| {
-                    let id = format!("e-{}-{}", conn.source, conn.target);
-                    flow_state.edges.push(
-                        FlowEdge::new(id, conn.source.clone(), conn.target.clone())
-                            .color(ACCENT_AMBER)
-                            .stroke_width(2.0)
-                            .label("custom"),
-                    );
+                .on_connect(|_, edge_id, flow_state| {
+                    if let Some(edge) = flow_state.get_edge_mut(edge_id) {
+                        edge.color = Some(ACCENT_AMBER);
+                        edge.stroke_width = Some(2.0);
+                        edge.label = Some("custom".into());
+                    }
                 })
                 .node_renderer("source", |node, _w, cx| {
                     render_accent_node(node, ACCENT_BLUE, "SOURCE", None, cx)

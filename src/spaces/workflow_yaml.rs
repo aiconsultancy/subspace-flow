@@ -12,6 +12,9 @@ pub enum JobStatus {
     WaitingApproval,
     Passed,
     Failed,
+    Unknown,
+    Neutral,
+    Skipped,
 }
 
 impl JobStatus {
@@ -22,6 +25,9 @@ impl JobStatus {
             JobStatus::WaitingApproval => "APPROVAL",
             JobStatus::Passed => "PASSED",
             JobStatus::Failed => "FAILED",
+            JobStatus::Unknown => "UNKNOWN",
+            JobStatus::Neutral => "NEUTRAL",
+            JobStatus::Skipped => "SKIPPED",
         }
     }
 
@@ -32,6 +38,7 @@ impl JobStatus {
             JobStatus::WaitingApproval => 0xf59e0b,
             JobStatus::Passed => 0x10b981,
             JobStatus::Failed => 0xf43f5e,
+            JobStatus::Unknown | JobStatus::Neutral | JobStatus::Skipped => 0x64748b,
         }
     }
 
@@ -42,6 +49,9 @@ impl JobStatus {
             JobStatus::WaitingApproval => "⏸",
             JobStatus::Passed => "✓",
             JobStatus::Failed => "✗",
+            JobStatus::Unknown => "?",
+            JobStatus::Neutral => "−",
+            JobStatus::Skipped => "⊘",
         }
     }
 }
@@ -57,6 +67,7 @@ pub enum NodeKind {
 pub struct StepDoc {
     pub name: String,
     pub duration: String,
+    pub status: Option<JobStatus>,
 }
 
 #[derive(Clone, Debug)]
@@ -80,6 +91,7 @@ pub struct WorkflowDoc {
     pub trigger_summary: String,
     pub default_selected: String,
     pub from_disk: bool,
+    pub supports_live_overlay: bool,
     pub jobs: Vec<JobDoc>,
 }
 
@@ -152,6 +164,7 @@ pub fn parse_github_workflow_yaml(file_label: &str, yaml: &str) -> Option<Workfl
     let mut workflow_name: Option<String> = None;
     let mut triggers: Vec<String> = Vec::new();
     let mut raw_jobs: Vec<RawJob> = Vec::new();
+    let mut supports_live_overlay = true;
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Section {
@@ -248,6 +261,11 @@ pub fn parse_github_workflow_yaml(file_label: &str, yaml: &str) -> Option<Workfl
                     if indent == 4 {
                         in_needs_list = false;
                         in_steps = false;
+                        // A matrix or reusable workflow is not one runtime job.
+                        // Without expansion metadata we cannot establish its edges.
+                        if trimmed.starts_with("strategy:") || trimmed.starts_with("uses:") {
+                            supports_live_overlay = false;
+                        }
                         if let Some(rest) = trimmed.strip_prefix("name:") {
                             let val = strip_yaml_quotes(rest);
                             if !val.is_empty() {
@@ -327,6 +345,13 @@ pub fn parse_github_workflow_yaml(file_label: &str, yaml: &str) -> Option<Workfl
 
     // Topological depth calculation (column 0 = trigger, column 1+ = jobs)
     let job_ids: Vec<String> = raw_jobs.iter().map(|j| j.id.clone()).collect();
+    // Unsupported/dynamic dependencies must not silently become trigger edges.
+    if raw_jobs
+        .iter()
+        .any(|job| job.needs.iter().any(|dep| !job_ids.contains(dep)))
+    {
+        return None;
+    }
     let mut depths: HashMap<String, usize> = HashMap::new();
     for _ in 0..=raw_jobs.len() {
         for job in &raw_jobs {
@@ -356,16 +381,17 @@ pub fn parse_github_workflow_yaml(file_label: &str, yaml: &str) -> Option<Workfl
         id: "trigger".to_string(),
         title: trigger_text.clone(),
         runner: "event: github".to_string(),
-        duration: "0s".to_string(),
+        duration: "unknown".to_string(),
         kind: NodeKind::Trigger,
         x: 20.0,
         y: 175.0,
         needs: Vec::new(),
         steps: vec![StepDoc {
             name: format!("Triggered by {trigger_text}"),
-            duration: "0s".to_string(),
+            duration: "unknown".to_string(),
+            status: None,
         }],
-        initial_status: JobStatus::Passed,
+        initial_status: JobStatus::Unknown,
     });
 
     for (idx, raw) in raw_jobs.iter().enumerate() {
@@ -400,27 +426,22 @@ pub fn parse_github_workflow_yaml(file_label: &str, yaml: &str) -> Option<Workfl
         let steps: Vec<StepDoc> = if raw.steps.is_empty() {
             vec![StepDoc {
                 name: "Run workflow job".to_string(),
-                duration: "12s".to_string(),
+                duration: "unknown".to_string(),
+                status: None,
             }]
         } else {
             raw.steps
                 .iter()
                 .take(6)
-                .enumerate()
-                .map(|(i, s)| StepDoc {
+                .map(|s| StepDoc {
                     name: s.clone(),
-                    duration: format!("{}s", 4 + i * 7),
+                    duration: "unknown".to_string(),
+                    status: None,
                 })
                 .collect()
         };
 
-        let initial_status = if col == 1 {
-            JobStatus::Passed
-        } else if kind == NodeKind::ApprovalGate {
-            JobStatus::WaitingApproval
-        } else {
-            JobStatus::Running { progress: 62 }
-        };
+        let initial_status = JobStatus::Unknown;
 
         jobs.push(JobDoc {
             id: raw.id.clone(),
@@ -451,6 +472,7 @@ pub fn parse_github_workflow_yaml(file_label: &str, yaml: &str) -> Option<Workfl
         trigger_summary: format!("on: {trigger_text} (parsed live from disk YAML)"),
         default_selected,
         from_disk: true,
+        supports_live_overlay,
         jobs,
     })
 }
@@ -474,7 +496,7 @@ fn strip_yaml_quotes(s: &str) -> String {
 }
 
 fn parse_inline_list(raw: &str) -> Vec<String> {
-    let trimmed = raw.trim();
+    let trimmed = raw.split(" #").next().unwrap_or(raw).trim();
     if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
         inner
             .split(',')
@@ -494,6 +516,49 @@ fn parse_inline_list(raw: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disk_yaml_has_unknown_execution_state_and_rejects_dynamic_dependencies() {
+        let yaml = "jobs:\n  build:\n    runs-on: ubuntu-latest\n";
+        let doc = parse_github_workflow_yaml("ci.yml", yaml).unwrap();
+        assert!(
+            doc.jobs
+                .iter()
+                .all(|job| job.initial_status == JobStatus::Unknown)
+        );
+        assert!(
+            doc.jobs
+                .iter()
+                .flat_map(|job| &job.steps)
+                .all(|step| step.duration == "unknown")
+        );
+        assert!(
+            parse_github_workflow_yaml(
+                "ci.yml",
+                "jobs:\n  build:\n    needs: ${{ inputs.jobs }}\n"
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn matrix_and_reusable_jobs_keep_static_dependencies_without_live_overlay() {
+        let doc = parse_github_workflow_yaml(
+            "ci.yml",
+            "jobs:\n  build:\n    strategy:\n      matrix:\n        os: [linux, macos]\n  publish:\n    needs: build\n    uses: owner/repo/.github/workflows/publish.yml@main\n",
+        ).unwrap();
+        assert!(doc.from_disk);
+        assert!(!doc.supports_live_overlay);
+        assert_eq!(doc.jobs.len(), 3);
+        assert_eq!(
+            doc.jobs
+                .iter()
+                .find(|job| job.id == "publish")
+                .unwrap()
+                .needs,
+            vec!["build"]
+        );
+    }
 
     #[test]
     fn parses_real_github_workflow_dag() {

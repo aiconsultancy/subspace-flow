@@ -282,13 +282,14 @@ pub fn render_node_toolbar(
                 .hover(|s| s.bg(tokens.button_hover))
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     state_dup.update(cx, |s, cx| {
-                        let Some(orig) = s.get_node(&dup_id).cloned() else {
+                        let Some(orig) = s.get_node(&dup_id).filter(|_| s.interactive).cloned() else {
                             return;
                         };
                         s.push_undo();
-                        let new_id = format!("{}-copy-{}", orig.id, s.nodes.len() + 1);
+                        let new_id = s.unique_id(&format!("{}-copy", orig.id));
                         let mut cloned = orig;
-                        cloned.id = new_id.into();
+                        cloned.id = new_id;
+                        cloned.dragging = false;
                         cloned.position =
                             FlowPoint::new(cloned.position.x + 28.0, cloned.position.y + 28.0);
                         for n in &mut s.nodes {
@@ -339,12 +340,9 @@ pub fn render_node_toolbar(
                 .hover(|s| s.bg(tokens.button_hover))
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     state_del.update(cx, |s, cx| {
-                        s.push_undo();
-                        s.edges
-                            .retain(|e| e.source != del_id && e.target != del_id);
-                        s.nodes.retain(|n| n.id != del_id);
-                        s.rebuild_lookup();
-                        cx.notify();
+                        if s.delete_node(&del_id) {
+                            cx.notify();
+                        }
                     });
                 })
                 .child("Delete"),
@@ -477,6 +475,9 @@ pub fn render_edge_toolbar(
                 .hover(|s| s.bg(tokens.button_hover))
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     state_del.update(cx, |s, cx| {
+                        if !s.interactive || !s.edges.iter().any(|edge| edge.id == edge_id_del && edge.deletable) {
+                            return;
+                        }
                         s.push_undo();
                         s.edges.retain(|e| e.id != edge_id_del);
                         cx.notify();
@@ -568,10 +569,7 @@ pub fn render_context_menu(
             &tokens,
             move |cx| {
                 st_del.update(cx, |s, cx| {
-                    s.push_undo();
-                    s.edges.retain(|e| e.source != del_id && e.target != del_id);
-                    s.nodes.retain(|n| n.id != del_id);
-                    s.rebuild_lookup();
+                    s.delete_node(&del_id);
                     s.context_menu = None;
                     cx.notify();
                 });
@@ -641,6 +639,7 @@ pub fn render_context_menu(
 
     panel.into_any_element()
 }
+
 
 fn menu_row(
     id: &'static str,

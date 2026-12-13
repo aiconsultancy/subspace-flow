@@ -3102,6 +3102,8 @@ name = "gpui-flow"
 version = "0.1.0"
 dependencies = [
  "gpui-fast",
+ "resvg",
+ "serde",
 ]
 
 [[package]]

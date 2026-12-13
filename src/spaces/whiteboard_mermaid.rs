@@ -70,11 +70,21 @@ pub fn export_to_mermaid(nodes: &[FlowNode], edges: &[FlowEdge]) -> MermaidExpor
         let shape = node.shape.unwrap_or(NodeShape::RoundedRect);
         if shape == NodeShape::Text {
             dropped_text.push(node.label.to_string());
-            let _ = writeln!(out, "  %% dropped free-standing text: {}", node.label);
+            let _ = writeln!(
+                out,
+                "  %% dropped free-standing text: {}",
+                escape_label(&node.label)
+            );
             continue;
         }
 
-        let mid = sanitize_id(node.id.as_ref());
+        let base = sanitize_id(node.id.as_ref());
+        let mut mid = base.clone();
+        let mut suffix = 2;
+        while id_map.values().any(|id| id == &mid) {
+            mid = format!("{base}_{suffix}");
+            suffix += 1;
+        }
         id_map.insert(node.id.to_string(), mid.clone());
         let label = escape_label(node.label.as_ref());
         let decl = match shape {
@@ -99,6 +109,10 @@ pub fn export_to_mermaid(nodes: &[FlowNode], edges: &[FlowEdge]) -> MermaidExpor
 
     for edge in edges {
         if edge.hidden {
+            losses.push(LossItem {
+                category: "Visibility",
+                message: format!("Hidden edge {} omitted from Mermaid", edge.id),
+            });
             continue;
         }
         let (Some(src), Some(dst)) = (
@@ -117,7 +131,7 @@ pub fn export_to_mermaid(nodes: &[FlowNode], edges: &[FlowEdge]) -> MermaidExpor
 
         let arrow = if edge.dashed { "-.->" } else { "-->" };
         if let Some(lbl) = edge.label.as_deref().filter(|l| !l.trim().is_empty()) {
-            let safe_lbl = lbl.replace('|', "/");
+            let safe_lbl = escape_label(lbl).replace('|', "/");
             let _ = writeln!(out, "  {src} {arrow}|{safe_lbl}| {dst}");
         } else {
             let _ = writeln!(out, "  {src} {arrow} {dst}");
@@ -126,7 +140,7 @@ pub fn export_to_mermaid(nodes: &[FlowNode], edges: &[FlowEdge]) -> MermaidExpor
         if edge.animated || edge.particle {
             animated_edges += 1;
         }
-        if edge.color.is_some() || edge.floating {
+        if edge.color.is_some() || edge.floating || edge.edge_type != EdgeType::Straight {
             styled_edges += 1;
         }
     }
@@ -182,6 +196,12 @@ pub fn export_to_mermaid(nodes: &[FlowNode], edges: &[FlowEdge]) -> MermaidExpor
             ),
         });
     }
+    if !id_map.is_empty() {
+        losses.push(LossItem {
+            category: "Appearance",
+            message: "Ellipse becomes a circle. Font, fill opacity, resize/aspect constraints, ports, arrowheads and stroke widths are not stored; node IDs are sanitised. Quotes/newlines in labels are flattened and edge-label pipes become slashes.".to_string(),
+        });
+    }
 
     MermaidExport {
         source: out,
@@ -214,7 +234,7 @@ fn parse_node_token(raw: &str) -> Option<ParsedNode> {
         Some(idx) => (&token[..idx], &token[idx..]),
         None => {
             let id = token.trim();
-            if id.is_empty() {
+            if !valid_id(id) {
                 return None;
             }
             return Some(ParsedNode {
@@ -226,7 +246,10 @@ fn parse_node_token(raw: &str) -> Option<ParsedNode> {
     };
 
     let id = id_part.trim();
-    if id.is_empty() {
+    if !valid_id(id) {
+        return None;
+    }
+    if top_level_positions(rest)?.len() != 1 {
         return None;
     }
 
@@ -237,10 +260,9 @@ fn parse_node_token(raw: &str) -> Option<ParsedNode> {
         (NodeShape::Rectangle, s)
     } else if let Some(s) = rest.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
         (NodeShape::RoundedRect, s)
-    } else if let Some(s) = rest.strip_prefix('{').and_then(|r| r.strip_suffix('}')) {
-        (NodeShape::Diamond, s)
     } else {
-        (NodeShape::RoundedRect, rest)
+        let s = rest.strip_prefix('{').and_then(|r| r.strip_suffix('}'))?;
+        (NodeShape::Diamond, s)
     };
 
     let label = inner.trim().trim_matches('"').trim().to_string();
@@ -255,23 +277,78 @@ fn parse_node_token(raw: &str) -> Option<ParsedNode> {
     })
 }
 
-fn split_edge_line(line: &str) -> Option<(&str, &str, Option<String>, bool)> {
-    for &(op, dashed) in &[("-.->", true), ("-->", false), ("==>", false), ("---", false)] {
-        if let Some(pos) = line.find(op) {
-            let left = line[..pos].trim();
-            let mut right = line[pos + op.len()..].trim();
-            let mut label = None;
-            if let Some(after_bar) = right.strip_prefix('|')
-                && let Some(end_bar) = after_bar.find('|')
-            {
-                let lbl = after_bar[..end_bar].trim();
-                if !lbl.is_empty() {
-                    label = Some(lbl.to_string());
-                }
-                right = after_bar[end_bar + 1..].trim();
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+/// Byte offsets outside quoted labels and balanced shape delimiters.
+fn top_level_positions(source: &str) -> Option<Vec<usize>> {
+    let mut positions = Vec::new();
+    let mut delimiters = Vec::new();
+    let mut quoted = false;
+    let mut escaped = false;
+    for (index, ch) in source.char_indices() {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                quoted = false;
             }
-            if !left.is_empty() && !right.is_empty() {
-                return Some((left, right, label, dashed));
+            continue;
+        }
+        if delimiters.is_empty() {
+            positions.push(index);
+        }
+        match ch {
+            '"' => quoted = true,
+            '[' | '(' | '{' => delimiters.push(ch),
+            ']' | ')' | '}' => {
+                let expected = match ch {
+                    ']' => '[',
+                    ')' => '(',
+                    '}' => '{',
+                    _ => unreachable!(),
+                };
+                if delimiters.pop() != Some(expected) {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    if quoted || !delimiters.is_empty() {
+        return None;
+    }
+    Some(positions)
+}
+
+fn split_edge_line(line: &str) -> Option<(&str, &str, Option<String>, bool)> {
+    let positions = top_level_positions(line)?;
+    for pos in positions {
+        for &(op, dashed) in &[
+            ("-.->", true),
+            ("-->", false),
+            ("==>", false),
+            ("---", false),
+        ] {
+            if line[pos..].starts_with(op) {
+                let left = line[..pos].trim();
+                let mut right = line[pos + op.len()..].trim();
+                let mut label = None;
+                if let Some(after_bar) = right.strip_prefix('|')
+                    && let Some(end_bar) = after_bar.find('|')
+                {
+                    let lbl = after_bar[..end_bar].trim();
+                    if !lbl.is_empty() {
+                        label = Some(lbl.to_string());
+                    }
+                    right = after_bar[end_bar + 1..].trim();
+                }
+                if !left.is_empty() && !right.is_empty() {
+                    return Some((left, right, label, dashed));
+                }
             }
         }
     }
@@ -302,6 +379,28 @@ fn shape_default_size(shape: NodeShape) -> (f32, f32) {
 /// and `FlowEdge`s with topological auto-layout and an explicit loss report.
 pub fn import_from_mermaid(source: &str) -> MermaidImport {
     let mut losses = Vec::new();
+    let header = source
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("%%"));
+    let valid_header = header.is_some_and(|header| {
+        let words: Vec<_> = header.split_whitespace().collect();
+        words.len() == 2
+            && (words[0] == "flowchart" || words[0] == "graph")
+            && ["LR", "RL", "TD", "TB", "BT"].contains(&words[1])
+    });
+    if !valid_header {
+        return MermaidImport {
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            losses: vec![LossItem {
+                category: "Parse",
+                message:
+                    "Expected flowchart/graph followed by LR, RL, TD, TB or BT on its own line"
+                        .to_string(),
+            }],
+        };
+    }
     let mut horizontal = true;
     let mut order: Vec<String> = Vec::new();
     let mut nodes_map: HashMap<String, ParsedNode> = HashMap::new();
@@ -315,6 +414,23 @@ pub fn import_from_mermaid(source: &str) -> MermaidImport {
         if line.starts_with("flowchart ") || line.starts_with("graph ") {
             let dir = line.split_whitespace().nth(1).unwrap_or("LR");
             horizontal = matches!(dir, "LR" | "RL");
+            continue;
+        }
+        let Some(positions) = top_level_positions(line) else {
+            losses.push(LossItem {
+                category: "Parse",
+                message: format!("Unbalanced Mermaid statement: {line}"),
+            });
+            continue;
+        };
+        if positions
+            .iter()
+            .any(|&index| line[index..].starts_with(';') && index + 1 < line.len())
+        {
+            losses.push(LossItem {
+                category: "Parse",
+                message: format!("Multiple Mermaid statements on one line are unsupported; use separate lines: {line}"),
+            });
             continue;
         }
         if line.starts_with("subgraph ")
@@ -347,12 +463,22 @@ pub fn import_from_mermaid(source: &str) -> MermaidImport {
                     label,
                     dashed,
                 });
+            } else {
+                losses.push(LossItem {
+                    category: "Parse",
+                    message: format!("Invalid or unsupported Mermaid statement: {line}"),
+                });
             }
         } else if let Some(parsed) = parse_node_token(line) {
             if !nodes_map.contains_key(&parsed.id) {
                 order.push(parsed.id.clone());
             }
             nodes_map.insert(parsed.id.clone(), parsed);
+        } else {
+            losses.push(LossItem {
+                category: "Parse",
+                message: format!("Invalid or unsupported Mermaid statement: {line}"),
+            });
         }
     }
 
@@ -414,9 +540,15 @@ pub fn import_from_mermaid(source: &str) -> MermaidImport {
                 continue;
             };
             let (x, y) = if horizontal {
-                (40.0 + (*l_idx as f32) * 310.0, 90.0 + (row_idx as f32) * 145.0)
+                (
+                    40.0 + (*l_idx as f32) * 310.0,
+                    90.0 + (row_idx as f32) * 145.0,
+                )
             } else {
-                (90.0 + (row_idx as f32) * 240.0, 70.0 + (*l_idx as f32) * 145.0)
+                (
+                    90.0 + (row_idx as f32) * 240.0,
+                    70.0 + (*l_idx as f32) * 145.0,
+                )
             };
             let (w, h) = shape_default_size(parsed.shape);
             let color = shape_color(parsed.shape);
@@ -464,6 +596,10 @@ pub fn import_from_mermaid(source: &str) -> MermaidImport {
         })
         .collect();
 
+    losses.push(LossItem {
+        category: "Rendering",
+        message: "Native preview uses default shape sizes, theme colours, fonts and step arrows, not Mermaid.js rendering. RL/BT direction, circle aspect ratio and custom styling are approximated.".to_string(),
+    });
     MermaidImport {
         nodes: flow_nodes,
         edges: flow_edges,
@@ -475,6 +611,71 @@ pub fn import_from_mermaid(source: &str) -> MermaidImport {
 mod tests {
     use super::*;
     use crate::spaces::whiteboard::WhiteboardSpace;
+
+    #[test]
+    fn arrow_operators_inside_shape_labels_are_not_edges() {
+        let nodes = vec![
+            FlowNode::new("a", 0.0, 0.0).label("A --> B; [nested]"),
+            FlowNode::new("b", 100.0, 0.0).label("B -.-> C"),
+        ];
+        let exported = export_to_mermaid(&nodes, &[FlowEdge::new("e", "a", "b")]);
+        let imported = import_from_mermaid(&exported.source);
+        assert!(!imported.losses.iter().any(|loss| loss.category == "Parse"));
+        assert_eq!(imported.nodes.len(), 2);
+        assert_eq!(imported.edges.len(), 1);
+        assert!(
+            imported
+                .nodes
+                .iter()
+                .any(|node| node.label.as_ref() == "A --> B; [nested]")
+        );
+        let imported = import_from_mermaid("flowchart LR\nA[One --> Two] --> B[Three]");
+        assert_eq!(imported.nodes.len(), 2);
+        assert_eq!(imported.edges.len(), 1);
+    }
+
+    #[test]
+    fn multiple_top_level_statements_are_rejected_not_merged() {
+        let imported = import_from_mermaid("flowchart LR\nA[One]; B[Two]");
+        assert!(imported.nodes.is_empty());
+        assert!(
+            imported
+                .losses
+                .iter()
+                .any(|loss| loss.category == "Parse" && loss.message.contains("separate lines"))
+        );
+        let imported = import_from_mermaid("flowchart LR\nA[\"One; Two\"];");
+        assert_eq!(imported.nodes.len(), 1);
+        assert!(!imported.losses.iter().any(|loss| loss.category == "Parse"));
+    }
+
+    #[test]
+    fn rejects_non_mermaid_and_broken_shapes() {
+        for source in [
+            "hello world",
+            "flowchart LR\nx[broken",
+            "flowchart LR\nx -->",
+        ] {
+            let imported = import_from_mermaid(source);
+            assert!(
+                imported.losses.iter().any(|loss| loss.category == "Parse"),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn sanitised_ids_do_not_merge_distinct_nodes() {
+        let nodes = vec![
+            FlowNode::new("a-b", 0.0, 0.0).label("First"),
+            FlowNode::new("a_b", 100.0, 0.0).label("Second"),
+        ];
+        let edges = vec![FlowEdge::new("e", "a-b", "a_b")];
+        let exported = export_to_mermaid(&nodes, &edges);
+        let imported = import_from_mermaid(&exported.source);
+        assert_eq!(imported.nodes.len(), 2);
+        assert_ne!(imported.edges[0].source, imported.edges[0].target);
+    }
 
     #[test]
     fn exports_shapes_and_reports_losses() {
