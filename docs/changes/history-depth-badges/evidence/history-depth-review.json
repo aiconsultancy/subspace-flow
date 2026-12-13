@@ -1,0 +1,14 @@
+{
+  "title": "Live Undo/Redo History Depth Badges in Flow Builder",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "/tmp/capn-hist-before/before.png",
+      "label": "Before (plain Undo / Redo buttons with no history depth count)"
+    },
+    {
+      "image": "/tmp/capn-hist-after/after.png",
+      "label": "After (Undo (1) badge updates live as edits are recorded)"
+    }
+  ]
+}
