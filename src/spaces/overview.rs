@@ -299,7 +299,7 @@ impl Dashboard for OverviewSpace {
         .label("Fit View")
         .on_click(cx.listener(|this, _, _, cx| {
             this.state.update(cx, |state, cx| {
-                state.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
+                state.fit_view_animated(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT, 280);
                 cx.notify();
             });
             cx.notify();

@@ -1,0 +1,15 @@
+{
+  "title": "Animated Zoom / Fit Transitions (Cubic Ease-Out)",
+  "subtitle": "gpui-flow#34 + subspace-flow#45 · Twilight Two · Smooth 320ms Fit Sel transition + animated Controls",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "/tmp/cap-anim-zoom-before/before.png",
+      "label": "BEFORE — Initial Flow Builder viewport (full graph at 141%)"
+    },
+    {
+      "image": "/tmp/cap-anim-zoom-frames/after.png",
+      "label": "AFTER — Smooth cubic ease-out Fit Sel framing selected Map Transform (see GIF)"
+    }
+  ]
+}

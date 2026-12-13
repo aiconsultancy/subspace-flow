@@ -817,7 +817,8 @@ impl Dashboard for BuilderSpace {
         .label("Fit Sel")
         .on_click(cx.listener(|this, _, _, cx| {
             let fitted = this.state.update(cx, |state, cx| {
-                let ok = state.fit_selection(80.0, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
+                let ok =
+                    state.fit_selection_animated(80.0, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT, 320);
                 if ok {
                     cx.notify();
                 }

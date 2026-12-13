@@ -72,7 +72,7 @@ Living audit mapping every example on [`reactflow.dev/examples`](https://reactfl
 | Drag-to-Select Rectangle (Selection Box) | **Done** | `SelectionBox` via `Shift+drag` on empty canvas (`selection_on_drag` without Shift is tracked below) |
 | Interaction Props (`nodesDraggable`, `nodesConnectable`, `elementsSelectable`, `panOnScroll`, `zoomOnScroll`, `selectionOnDrag`) | **Done** | All 6 granular interaction toggles on `FlowState` (`gpui-flow#31`, `Overview` toolbar toggles) |
 | Viewport & Node Extents (`translateExtent`, `nodeExtent`) | **Done** | `FlowState::{translate_extent, node_extent}` + `clamp_viewport_extent` / `clamp_node_position` (`gpui-flow#31`, `Overview` `Extents` toggle) |
-| Animated Zoom / Fit Transitions | **Missing** | `fit_view` / `focus_node` / `zoom_in` / `zoom_out` jump immediately without easing |
+| Animated Zoom / Fit Transitions | **Done** | Cubic ease-out `ViewportTransition` (`gpui-flow#34`: `fit_view_animated`, `fit_selection_animated`, `focus_node_animated`, `zoom_in/out_animated`, animated `Controls`) |
 | Contextual Zoom (Zoom-level LOD) | **Missing** | No zoom-threshold detail-level switching example |
 | Viewport Portal | **Missing** | No flow-coordinate arbitrary overlay portal outside node wrappers |
 | Configurable Delete Key | **Done** | `FlowState::delete_key_codes: Vec<SharedString>` (default `["backspace", "delete"]`, `gpui-flow#31`) |

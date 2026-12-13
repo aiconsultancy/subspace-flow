@@ -166,7 +166,7 @@ impl StressSpace {
                 })
                 .map(|n| n.id.clone());
             if let Some(id) = matched
-                && state.focus_node(&id, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT, 1.15)
+                && state.focus_node_animated(&id, 1.15, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT, 320)
             {
                 cx.notify();
             }
