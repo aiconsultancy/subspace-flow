@@ -1,0 +1,93 @@
+# React Flow → Native GPUI Rust Parity Checklist
+
+Living audit mapping every example on [`reactflow.dev/examples`](https://reactflow.dev/examples) and the React Flow API reference against **`gpui-flow`** (`aiconsultancy/gpui-flow`) and **`subspace-flow`** (`aiconsultancy/subspace-flow`).
+
+> **Status legend**: `Done` · `Partial` · `Missing` · `N/A (native)`
+> Every row is verified directly against the current `gpui-flow` and `subspace-flow` Rust code and updated on every PR.
+
+---
+
+## 1. React Flow Examples (`reactflow.dev/examples`)
+
+### Nodes
+| React Flow Example | Status | Implementation / Gap Notes |
+| --- | --- | --- |
+| Custom Nodes | **Done** | `Custom Nodes` space (`src/spaces/custom_nodes.rs`) with live sliders, color picker, text input, status badges |
+| Update Node | **Done** | `Custom Nodes` & `Computing Flows` live node data/label updates (`set_node_label`) |
+| Stress Test | **Done** | `Stress Test` space (`src/spaces/stress.rs`) — 120-node grid with Focus Node jump & interactive minimap |
+| Drag Handle | **Missing** | Entire node body drags when `draggable: true`; no restricted drag-handle sub-region yet |
+| Moving Handles / Dynamic Handles | **Partial** | `FlowNode::handles` supports dynamic handle vectors & IDs; no live handle-reposition demo |
+| Hidden Nodes | **Partial** | `FlowNode::hidden` & `FlowEdge::hidden` implemented (used by Expand/Collapse); no dedicated Hidden toggle example |
+| Add Node on Edge Drop | **Done** | `gpui-flow#28` (`FlowGraph::on_connect_end_on_pane`) + `Flow Builder` (`src/spaces/builder.rs`) |
+| Proximity Connect | **Done** | `gpui-flow#20` (`proximity_connect_radius`, live emerald preview) + `Flow Builder` |
+| Node Resizer | **Partial** | `FlowNode::resizable` + bottom-right resize handle implemented (`Subflows`); missing `min`/`max` & `keepAspectRatio` constraints |
+| Node Toolbar | **Done** | `FlowGraph::node_toolbar` floating action bar above selected node (`Overview`, `Flow Builder`) |
+| Rotatable Nodes | **Missing** | `FlowNode` has no `rotation` angle or rotation drag handle |
+| Easy Connect | **Missing** | Connections currently require snapping to a handle; whole-node easy-connect drop target not yet built |
+| Connection Limit | **Missing** | `HandleDef` has no `max_connections` cap yet |
+| Intersections / Collisions | **Partial** | `FlowState::resolve_collisions` exists in `layout.rs`; no live drag-time intersection highlight API |
+| Shapes / Diagramming Nodes | **Missing** | No built-in `Rectangle` / `RoundedRect` / `Ellipse` / `Diamond` / `Text` shape node primitives yet (Whiteboard track) |
+| Delete Middle Node | **Missing** | Deleting a node removes incident edges; no reconnect-predecessors-to-successors helper yet |
+
+### Edges
+| React Flow Example | Status | Implementation / Gap Notes |
+| --- | --- | --- |
+| Edge Types (`bezier`, `smoothstep`, `straight`, `step`, `simplebezier`) | **Partial** | `Bezier`, `SmoothStep`, `Straight` done (`Edge Types` space); `SimpleBezier` & plain sharp `Step` missing |
+| Custom Edges & Edge Labels | **Done** | Midpoint label pills (`FlowEdge::label`), inline `×` delete, `Inspector` label presets |
+| Edge Markers | **Done** | `MarkerType::{None, ArrowClosed, ArrowOpen, Diamond}` on both `marker_start` and `marker_end` |
+| Floating Edges | **Done** | `FlowEdge::floating(true)` dynamically attaches to closest perimeter side (`Edge Types`) |
+| Reconnect Edge | **Done** | Draggable blue endpoint rings on selected edges update `source`/`target` in place |
+| Delete Edge on Drop | **Done** | `gpui-flow#27` (`FlowState::delete_edge_on_drop`) deletes reconnecting edge dropped on empty canvas |
+| Animating Edges (Marching Ants + Particles) | **Done** | Marching-ants `animated(true)` + glowing path pulse `particle(true)` (`gpui-flow#21`) |
+| Editable Edges (Waypoints) | **Missing** | No draggable intermediate control/bend waypoints on edges |
+| Temporary Edges | **Partial** | Live `ConnectionDraft` & `proximity_preview` exist; no general temporary edge flag/API |
+| Edge Toolbar | **Missing** | Only `NodeToolbar` exists; no floating `EdgeToolbar` renderer at edge midpoint |
+| Validation (`isValidConnection`) | **Done** | `FlowGraph::validate_connection` + 12th Space `Connection Rules` (typed ports + DAG cycle guard) |
+| Connected-Path Highlighting | **Done** | `gpui-flow#24` (`highlight_connected_edges`) highlights incident edges & dims unrelated edges |
+
+### Layout & Subflows
+| React Flow Example | Status | Implementation / Gap Notes |
+| --- | --- | --- |
+| Dagre / Hierarchical Auto-Layout | **Done** | `Auto Layout` space (`src/spaces/layout.rs`) — TB/LR/BT/RL topological layout |
+| Force-Directed Layout | **Done** | `Force Layout` space (`src/spaces/force.rs`) — live `apply_force_step` physics simulation |
+| Subflows / Nested Parent-Child Groups | **Done** | `Subflows` space (`src/spaces/subflows.rs`) — `parent_id`, `z_index`, group dragging & resizing |
+| Expand & Collapse Subtrees | **Done** | `gpui-flow#18` (`toggle_subtree_collapse`, `descendant_count`) + `Mind Map` space |
+| Helper Lines (Smart Alignment Guides) | **Done** | `gpui-flow#17` (`snap_helper_lines`, `HelperLines`) + `Flow Builder` |
+| Align & Distribute Multi-Selection | **Done** | `gpui-flow#23` (`align_selected_left/top`, `distribute_selected_horizontally`) + `Flow Builder` |
+| Mind Map App | **Done** | `Mind Map` space (`src/spaces/mindmap.rs`) |
+| Computing Flows (Reactive Dataflow) | **Done** | `Computing Flows` space (`src/spaces/computing.rs`) — RGB channels → Mixer → live swatches |
+
+### Interaction, Viewport & Utilities
+| React Flow Example | Status | Implementation / Gap Notes |
+| --- | --- | --- |
+| Overview / Kitchen Sink | **Done** | `Overview` space (`src/spaces/overview.rs`) |
+| Drag & Drop Node Palette | **Done** | `Flow Builder` space (`src/spaces/builder.rs`) |
+| Save & Restore (JSON) | **Done** | `Flow Builder` JSON snapshot save/restore including viewport |
+| Undo & Redo | **Done** | `FlowState::undo/redo/undo_depth/redo_depth` + `Cmd+Z` / `Cmd+Shift+Z` + live badges |
+| Copy, Paste & Duplicate | **Done** | `gpui-flow#16` (`Cmd+C/V/D`) remapping internal edges & `parent_id` |
+| Context Menu | **Done** | `gpui-flow#19` (`FlowGraph::context_menu`) in `Overview` & `Flow Builder` |
+| Interactive Minimap & Controls | **Done** | `gpui-flow#22` pannable/zoomable `Minimap` + `Controls` (+/−/Fit/Lock) |
+| Zoom to Selection (`fit_selection`) | **Done** | `gpui-flow#28` (`FlowState::fit_selection`) + `Flow Builder` `Fit Sel` button |
+| Drag-to-Select Rectangle (Selection Box) | **Done** | `SelectionBox` via `Shift+drag` on empty canvas (`selection_on_drag` without Shift is tracked below) |
+| Interaction Props (`nodesDraggable`, `nodesConnectable`, `elementsSelectable`, `panOnScroll`, `zoomOnScroll`, `selectionOnDrag`) | **Missing** | Only global `interactive` lock & per-node flags exist; granular canvas interaction toggles not yet exposed |
+| Viewport & Node Extents (`translateExtent`, `nodeExtent`) | **Missing** | No min/max pan or node-position clamping bounds |
+| Animated Zoom / Fit Transitions | **Missing** | `fit_view` / `focus_node` / `zoom_in` / `zoom_out` jump immediately without easing |
+| Contextual Zoom (Zoom-level LOD) | **Missing** | No zoom-threshold detail-level switching example |
+| Viewport Portal | **Missing** | No flow-coordinate arbitrary overlay portal outside node wrappers |
+| Configurable Delete Key | **Partial** | `Backspace`/`Delete` hardcoded in `graph.rs`; not configurable via `FlowState` |
+| Keyboard Accessibility | **Partial** | Arrow nudge, `Cmd+A/C/V/D/Z`, `Esc`, `Backspace/Delete` done; Tab node/edge focus cycling missing |
+| Download Image (SVG / PNG) | **Partial** | Standalone SVG export done (`FlowState::export_svg`); PNG raster export missing |
+| Dark Mode Toggle Example | **Partial** | All Spaces live-sync with Subspace themes (`Twilight Two`, `Flexoki Light`, etc.); no dedicated in-space toggle |
+| SSR / HTML / CSS-in-JS / React Hooks (`useReactFlow`, `ReactFlowProvider`) | **N/A (native)** | Web/React-specific; replaced natively by GPUI `Entity<FlowState>` + `gpui-kit` components |
+
+---
+
+## 2. Excalidraw-Style Whiteboard Track (Beyond React Flow)
+
+| Milestone | Status | Notes |
+| --- | --- | --- |
+| Built-in Shape Nodes (`Rectangle`, `RoundedRect`, `Ellipse`, `Diamond`, `Text`) + `NodeResizer` `min`/`max`/`keepAspectRatio` | **Planned** | Next PR wave (`gpui-flow#29` + `subspace-flow#37`) |
+| Whiteboard Space (freeform canvas, shape palette, color swatches, resize & connect) | **Planned** | Next PR wave (`subspace-flow#37`) |
+| Mermaid Flowchart Export & Import + Loss Report + Round-Trip Tests | **Planned** | `whiteboard_mermaid.rs` |
+| Excalidraw `.excalidraw` JSON Export & Import + Loss Report + Round-Trip Tests | **Planned** | `whiteboard_excalidraw.rs` |
+| Lossy Round-Trip Previews (`View as Mermaid` & `View as Excalidraw`) | **Planned** | Side-by-side / toggle live re-imported graph + loss report + source text |
