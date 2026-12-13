@@ -430,6 +430,40 @@ pub fn render_edge_toolbar(
                 .child("Pulse"),
         )
         .child(div().w(px(1.0)).h(px(12.0)).bg(tokens.line))
+        .child({
+            let edge_id_wp = edge.id.clone();
+            let state_wp = state.clone();
+            let has_wp = !edge.waypoints.is_empty();
+            div()
+                .id("edge-tb-waypoint")
+                .cursor_pointer()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(ACCENT_AMBER))
+                .hover(|s| s.bg(tokens.button_hover))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    state_wp.update(cx, |s, cx| {
+                        if has_wp {
+                            s.clear_edge_waypoints(&edge_id_wp);
+                        } else if let Some(e) = s.edges.iter().find(|e| e.id == edge_id_wp)
+                            && let (Some(src), Some(dst)) =
+                                (s.get_node(&e.source), s.get_node(&e.target))
+                        {
+                            let mid = FlowPoint::new(
+                                (src.position.x + dst.position.x) * 0.5 + 80.0,
+                                (src.position.y + dst.position.y) * 0.5 - 24.0,
+                            );
+                            s.add_edge_waypoint(&edge_id_wp, mid);
+                        }
+                        cx.notify();
+                    });
+                })
+                .child(if has_wp { "Clear Bend" } else { "+ Bend" })
+        })
+        .child(div().w(px(1.0)).h(px(12.0)).bg(tokens.line))
         .child(
             div()
                 .id("edge-tb-delete")
@@ -882,5 +916,18 @@ mod tests {
         assert!(restricted.can_start_drag_at(12.0));
         assert!(restricted.can_start_drag_at(28.0));
         assert!(!restricted.can_start_drag_at(40.0));
+    }
+
+    #[test]
+    fn edge_waypoints_add_clear_and_undo() {
+        let mut s = sample_state();
+        let eid = "e1".into();
+        assert!(s.add_edge_waypoint(&eid, gpui_flow::FlowPoint::new(120.0, 45.0)));
+        assert_eq!(s.edges[0].waypoints.len(), 1);
+        assert!(s.clear_edge_waypoints(&eid));
+        assert!(s.edges[0].waypoints.is_empty());
+        // Undo restores the waypoint
+        assert!(s.undo());
+        assert_eq!(s.edges[0].waypoints.len(), 1);
     }
 }

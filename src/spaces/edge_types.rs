@@ -3,7 +3,7 @@
 
 use gpui_flow::{
     BackgroundPattern, ConnectionMode, Controls, EdgeType, FlowEdge, FlowGraph, FlowNode,
-    FlowState, HandleDef, HandlePosition, MarkerType, Minimap,
+    FlowPoint, FlowState, HandleDef, HandlePosition, MarkerType, Minimap,
 };
 use gpui_kit::component::h_flex;
 use gpui_kit::{
@@ -139,13 +139,17 @@ impl EdgeTypesSpace {
                 border_radius: 14.0,
                 offset: 24.0,
             })
-            .label("SmoothStep · Diamond -> Arrow")
+            .label("Editable · Drag Amber Waypoints")
             .animated(true)
             .particle(true)
             .marker_start(MarkerType::Diamond)
             .marker_end(MarkerType::ArrowClosed)
             .color(ACCENT_VIOLET)
-            .stroke_width(2.5);
+            .stroke_width(2.5)
+            .waypoints(vec![
+                FlowPoint::new(262.0, 152.0),
+                FlowPoint::new(318.0, 232.0),
+            ]);
         step_edge.selected = true;
 
         let edges = vec![
