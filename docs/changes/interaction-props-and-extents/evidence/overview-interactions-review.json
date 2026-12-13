@@ -1,0 +1,15 @@
+{
+  "title": "Overview — Interaction Props, Scroll Mode & Viewport/Node Extents",
+  "subtitle": "gpui-flow#31 + subspace-flow#40 · Twilight Two · Box Select, Scroll: Pan/Zoom & Extents toolbar toggles",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "/tmp/cap-interact-before/before.png",
+      "label": "BEFORE (main) — No selectionOnDrag, panOnScroll, or extent clamping toggles"
+    },
+    {
+      "image": "/tmp/cap-interact-after/after.png",
+      "label": "AFTER — Box Select, Scroll: Pan/Zoom & Extents toolbar controls wired to FlowState"
+    }
+  ]
+}
