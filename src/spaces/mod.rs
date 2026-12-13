@@ -10,6 +10,7 @@ pub mod stress;
 pub mod subflows;
 pub mod validation;
 pub mod whiteboard;
+pub mod whiteboard_excalidraw;
 pub mod whiteboard_mermaid;
 pub mod workflow_live;
 pub mod workflow_yaml;

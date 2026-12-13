@@ -1,0 +1,15 @@
+{
+  "title": "Whiteboard — Excalidraw (.excalidraw v2 JSON) Export/Import & Loss Report",
+  "subtitle": "subspace-flow#41 · Twilight Two · Mermaid / Excalidraw format switcher, explicit loss badges & round-trip import",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "/tmp/cap-wb-excalidraw-before/before.png",
+      "label": "BEFORE (main) — Mermaid export/import only"
+    },
+    {
+      "image": "/tmp/cap-wb-excalidraw-after/after.png",
+      "label": "AFTER — Excalidraw v2 JSON export/import + format tabs + explicit 3-item loss report"
+    }
+  ]
+}
