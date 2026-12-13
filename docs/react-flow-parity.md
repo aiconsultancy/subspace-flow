@@ -40,7 +40,7 @@ Living audit mapping every example on [`reactflow.dev/examples`](https://reactfl
 | Reconnect Edge | **Done** | Draggable blue endpoint rings on selected edges update `source`/`target` in place |
 | Delete Edge on Drop | **Done** | `gpui-flow#27` (`FlowState::delete_edge_on_drop`) deletes reconnecting edge dropped on empty canvas |
 | Animating Edges (Marching Ants + Particles) | **Done** | Marching-ants `animated(true)` + glowing path pulse `particle(true)` (`gpui-flow#21`) |
-| Editable Edges (Waypoints) | **Missing** | No draggable intermediate control/bend waypoints on edges |
+| Editable Edges (Waypoints) | **Done** | `FlowEdge::waypoints`, draggable amber bend handles & `add_edge_waypoint`/`clear_edge_waypoints` (`gpui-flow#36`, `Edge Types` + `EdgeToolbar`) |
 | Temporary Edges | **Partial** | Live `ConnectionDraft` & `proximity_preview` exist; no general temporary edge flag/API |
 | Edge Toolbar | **Done** | `FlowGraph::edge_toolbar` (`gpui-flow#32`) + floating `Anim / Pulse / Delete` toolbar in `Edge Types` (`subspace-flow#43`) |
 | Validation (`isValidConnection`) | **Done** | `FlowGraph::validate_connection` + 12th Space `Connection Rules` (typed ports + DAG cycle guard) |

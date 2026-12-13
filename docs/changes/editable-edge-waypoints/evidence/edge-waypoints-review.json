@@ -1,0 +1,15 @@
+{
+  "title": "Edge Types — Editable Edge Waypoints & Clear Bend Control",
+  "subtitle": "gpui-flow#36 + subspace-flow#47 · Twilight Two · Draggable amber bend handles + EdgeToolbar Clear Bend",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "/tmp/cap-waypoints-before/before.png",
+      "label": "BEFORE (main) — Fixed SmoothStep curve, no draggable bend waypoints"
+    },
+    {
+      "image": "/tmp/cap-waypoints-after/after.png",
+      "label": "AFTER — 2 draggable amber bend waypoints + routed polyline + Clear Bend in EdgeToolbar"
+    }
+  ]
+}
