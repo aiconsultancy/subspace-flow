@@ -70,12 +70,12 @@ Living audit mapping every example on [`reactflow.dev/examples`](https://reactfl
 | Interactive Minimap & Controls | **Done** | `gpui-flow#22` pannable/zoomable `Minimap` + `Controls` (+/−/Fit/Lock) |
 | Zoom to Selection (`fit_selection`) | **Done** | `gpui-flow#28` (`FlowState::fit_selection`) + `Flow Builder` `Fit Sel` button |
 | Drag-to-Select Rectangle (Selection Box) | **Done** | `SelectionBox` via `Shift+drag` on empty canvas (`selection_on_drag` without Shift is tracked below) |
-| Interaction Props (`nodesDraggable`, `nodesConnectable`, `elementsSelectable`, `panOnScroll`, `zoomOnScroll`, `selectionOnDrag`) | **Missing** | Only global `interactive` lock & per-node flags exist; granular canvas interaction toggles not yet exposed |
-| Viewport & Node Extents (`translateExtent`, `nodeExtent`) | **Missing** | No min/max pan or node-position clamping bounds |
+| Interaction Props (`nodesDraggable`, `nodesConnectable`, `elementsSelectable`, `panOnScroll`, `zoomOnScroll`, `selectionOnDrag`) | **Done** | All 6 granular interaction toggles on `FlowState` (`gpui-flow#31`, `Overview` toolbar toggles) |
+| Viewport & Node Extents (`translateExtent`, `nodeExtent`) | **Done** | `FlowState::{translate_extent, node_extent}` + `clamp_viewport_extent` / `clamp_node_position` (`gpui-flow#31`, `Overview` `Extents` toggle) |
 | Animated Zoom / Fit Transitions | **Missing** | `fit_view` / `focus_node` / `zoom_in` / `zoom_out` jump immediately without easing |
 | Contextual Zoom (Zoom-level LOD) | **Missing** | No zoom-threshold detail-level switching example |
 | Viewport Portal | **Missing** | No flow-coordinate arbitrary overlay portal outside node wrappers |
-| Configurable Delete Key | **Partial** | `Backspace`/`Delete` hardcoded in `graph.rs`; not configurable via `FlowState` |
+| Configurable Delete Key | **Done** | `FlowState::delete_key_codes: Vec<SharedString>` (default `["backspace", "delete"]`, `gpui-flow#31`) |
 | Keyboard Accessibility | **Partial** | Arrow nudge, `Cmd+A/C/V/D/Z`, `Esc`, `Backspace/Delete` done; Tab node/edge focus cycling missing |
 | Download Image (SVG / PNG) | **Partial** | Standalone SVG export done (`FlowState::export_svg`); PNG raster export missing |
 | Dark Mode Toggle Example | **Partial** | All Spaces live-sync with Subspace themes (`Twilight Two`, `Flexoki Light`, etc.); no dedicated in-space toggle |

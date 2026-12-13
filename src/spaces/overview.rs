@@ -350,6 +350,71 @@ impl Dashboard for OverviewSpace {
             this.reset(cx);
         }));
 
+        let selection_on_drag = self.state.read(cx).selection_on_drag;
+        let box_select_btn = action::toolbar_button(
+            "overview-box-select",
+            IconName::LayoutGrid,
+            "Toggle selectionOnDrag (left-drag on canvas draws selection rectangle without Shift)",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Box Select")
+        .latched(selection_on_drag)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.state.update(cx, |state, cx| {
+                state.selection_on_drag = !state.selection_on_drag;
+                cx.notify();
+            });
+            cx.notify();
+        }));
+
+        let pan_on_scroll = self.state.read(cx).pan_on_scroll;
+        let scroll_btn = action::toolbar_button(
+            "overview-scroll-mode",
+            IconName::Crosshair,
+            "Toggle panOnScroll (plain scroll pans vs plain scroll zooms)",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label(if pan_on_scroll {
+            "Scroll: Pan"
+        } else {
+            "Scroll: Zoom"
+        })
+        .latched(!pan_on_scroll)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.state.update(cx, |state, cx| {
+                state.pan_on_scroll = !state.pan_on_scroll;
+                cx.notify();
+            });
+            cx.notify();
+        }));
+
+        let has_extents = self.state.read(cx).node_extent.is_some();
+        let extent_btn = action::toolbar_button(
+            "overview-extents",
+            IconName::Maximize2,
+            "Toggle translateExtent & nodeExtent coordinate clamping bounds",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Extents")
+        .latched(has_extents)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.state.update(cx, |state, cx| {
+                if state.node_extent.is_some() {
+                    state.node_extent = None;
+                    state.translate_extent = None;
+                } else {
+                    state.node_extent = Some(((-120.0, -80.0), (900.0, 560.0)));
+                    state.translate_extent = Some(((-400.0, -300.0), (500.0, 350.0)));
+                    state.clamp_viewport_extent();
+                }
+                cx.notify();
+            });
+            cx.notify();
+        }));
+
         let menu_btn = action::toolbar_button(
             "overview-ctx-menu",
             IconName::Menu,
@@ -385,6 +450,9 @@ impl Dashboard for OverviewSpace {
                 .gap_1()
                 .child(pattern_btn)
                 .child(animate_btn)
+                .child(box_select_btn)
+                .child(scroll_btn)
+                .child(extent_btn)
                 .child(menu_btn)
                 .child(inspector_btn)
                 .child(fit_btn)

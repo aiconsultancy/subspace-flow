@@ -651,4 +651,26 @@ mod tests {
         s.connection_mode = ConnectionMode::Loose;
         assert_eq!(s.connection_mode, ConnectionMode::Loose);
     }
+
+    #[test]
+    fn interaction_props_and_extent_clamping() {
+        let mut s = sample_state();
+        assert!(s.nodes_draggable && s.nodes_connectable && s.elements_selectable);
+        assert!(s.pan_on_scroll && s.zoom_on_scroll && !s.selection_on_drag);
+        assert_eq!(s.delete_key_codes.len(), 2);
+
+        s.node_extent = Some(((0.0, 0.0), (300.0, 200.0)));
+        let clamped = s.clamp_node_position(-50.0, 420.0);
+        assert_eq!(clamped.x, 0.0);
+        assert_eq!(clamped.y, 200.0);
+
+        s.translate_extent = Some(((-100.0, -50.0), (100.0, 50.0)));
+        s.set_viewport(gpui_flow::Viewport {
+            x: 500.0,
+            y: -400.0,
+            zoom: 1.0,
+        });
+        assert_eq!(s.viewport.x, 100.0);
+        assert_eq!(s.viewport.y, -50.0);
+    }
 }
