@@ -4,6 +4,7 @@ pub mod custom_nodes;
 pub mod edge_types;
 pub mod force;
 pub mod layout;
+pub mod max_patcher;
 pub mod mindmap;
 pub mod overview;
 pub mod stress;
