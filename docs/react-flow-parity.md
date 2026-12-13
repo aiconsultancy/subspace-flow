@@ -76,7 +76,7 @@ Living audit mapping every example on [`reactflow.dev/examples`](https://reactfl
 | Contextual Zoom (Zoom-level LOD) | **Missing** | No zoom-threshold detail-level switching example |
 | Viewport Portal | **Missing** | No flow-coordinate arbitrary overlay portal outside node wrappers |
 | Configurable Delete Key | **Done** | `FlowState::delete_key_codes: Vec<SharedString>` (default `["backspace", "delete"]`, `gpui-flow#31`) |
-| Keyboard Accessibility | **Partial** | Arrow nudge, `Cmd+A/C/V/D/Z`, `Esc`, `Backspace/Delete` done; Tab node/edge focus cycling missing |
+| Keyboard Accessibility | **Done** | `Tab`/`Shift+Tab` focus cycling + amber visible focus ring (`gpui-flow#33`, `Overview` `Focus Next`), `Enter`/`Space` toggle, `Esc` clear, Arrow nudge, `Cmd+A/C/V/D/Z`, Delete. *(Platform note: OS VoiceOver/AX tree requires upstream GPUI accessibility APIs.)* |
 | Download Image (SVG / PNG) | **Partial** | Standalone SVG export done (`FlowState::export_svg`); PNG raster export missing |
 | Dark Mode Toggle Example | **Partial** | All Spaces live-sync with Subspace themes (`Twilight Two`, `Flexoki Light`, etc.); no dedicated in-space toggle |
 | SSR / HTML / CSS-in-JS / React Hooks (`useReactFlow`, `ReactFlowProvider`) | **N/A (native)** | Web/React-specific; replaced natively by GPUI `Entity<FlowState>` + `gpui-kit` components |

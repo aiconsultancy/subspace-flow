@@ -28,6 +28,8 @@ pub const STANDARD_KEYS: &[KeyHelp] = &[
     KeyHelp::new("Cmd+Click", "Toggle multi-selection"),
     KeyHelp::new("Shift+Drag", "Box-select nodes"),
     KeyHelp::new("Cmd+A", "Select all nodes"),
+    KeyHelp::new("Tab / Shift+Tab", "Cycle visible keyboard focus across nodes & edges"),
+    KeyHelp::new("Enter / Space", "Toggle selection on focused element"),
     KeyHelp::new("Arrows / Shift+Arrows", "Nudge selected nodes (8px / 24px)"),
     KeyHelp::new("Cmd+C / Cmd+V / Cmd+D", "Copy / Paste / Duplicate selection"),
     KeyHelp::new("Delete / Backspace", "Remove selected nodes and edges"),
@@ -814,5 +816,28 @@ mod tests {
         assert!(s.undo());
         assert_eq!(s.nodes.len(), 3);
         assert_eq!(s.edges.len(), 2);
+    }
+
+    #[test]
+    fn keyboard_focus_cycles_nodes_and_edges_with_wrap() {
+        use gpui_flow::FocusedElement;
+
+        let mut s = sample_state();
+        // 3 nodes (a, b, c) + 2 edges (e1, e2) = 5 focusable items
+        assert_eq!(s.focus_next_element(false), Some(FocusedElement::Node("a".into())));
+        assert_eq!(s.focus_next_element(false), Some(FocusedElement::Node("b".into())));
+        assert_eq!(s.focus_next_element(false), Some(FocusedElement::Node("c".into())));
+        assert_eq!(s.focus_next_element(false), Some(FocusedElement::Edge("e1".into())));
+        assert_eq!(s.focus_next_element(false), Some(FocusedElement::Edge("e2".into())));
+        // Wraps back to first node
+        assert_eq!(s.focus_next_element(false), Some(FocusedElement::Node("a".into())));
+        // Reverse wraps back to last edge
+        assert_eq!(s.focus_next_element(true), Some(FocusedElement::Edge("e2".into())));
+        // Enter/Space toggles selection on focused edge
+        assert!(s.toggle_focused_selection());
+        assert!(!s.edges[1].selected);
+        // Escape clears focus
+        assert!(s.clear_focus());
+        assert!(s.focused_element.is_none());
     }
 }

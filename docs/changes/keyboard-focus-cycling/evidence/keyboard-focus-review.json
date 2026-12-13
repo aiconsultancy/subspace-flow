@@ -1,0 +1,15 @@
+{
+  "title": "Keyboard Focus Cycling (Tab / Shift+Tab) & Visible Focus Ring",
+  "subtitle": "gpui-flow#33 + subspace-flow#44 · Twilight Two · Amber focus ring distinct from blue selection",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "/tmp/cap-kbd-focus-before/before.png",
+      "label": "BEFORE (main) — No Tab focus cycling or visible keyboard focus ring"
+    },
+    {
+      "image": "/tmp/cap-kbd-focus-after/after.png",
+      "label": "AFTER — High-contrast amber keyboard focus ring cycling via Tab / Focus Next + Enter/Esc"
+    }
+  ]
+}
