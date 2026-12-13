@@ -214,6 +214,7 @@ struct ParsedNode {
     id: String,
     label: String,
     shape: NodeShape,
+    declared: bool,
 }
 
 #[derive(Clone)]
@@ -241,6 +242,7 @@ fn parse_node_token(raw: &str) -> Option<ParsedNode> {
                 id: id.to_string(),
                 label: id.to_string(),
                 shape: NodeShape::RoundedRect,
+                declared: false,
             });
         }
     };
@@ -274,7 +276,23 @@ fn parse_node_token(raw: &str) -> Option<ParsedNode> {
             label
         },
         shape,
+        declared: true,
     })
+}
+
+fn record_node(nodes: &mut HashMap<String, ParsedNode>, order: &mut Vec<String>, node: ParsedNode) {
+    use std::collections::hash_map::Entry;
+
+    match nodes.entry(node.id.clone()) {
+        Entry::Vacant(slot) => {
+            order.push(node.id.clone());
+            slot.insert(node);
+        }
+        Entry::Occupied(mut slot) if node.declared => {
+            slot.insert(node);
+        }
+        Entry::Occupied(_) => {}
+    }
 }
 
 fn valid_id(id: &str) -> bool {
@@ -451,12 +469,8 @@ pub fn import_from_mermaid(source: &str) -> MermaidImport {
             if let (Some(src), Some(dst)) = (parse_node_token(left), parse_node_token(right)) {
                 let src_id = src.id.clone();
                 let dst_id = dst.id.clone();
-                for parsed in [src, dst] {
-                    if !nodes_map.contains_key(&parsed.id) {
-                        order.push(parsed.id.clone());
-                        nodes_map.insert(parsed.id.clone(), parsed);
-                    }
-                }
+                record_node(&mut nodes_map, &mut order, src);
+                record_node(&mut nodes_map, &mut order, dst);
                 parsed_edges.push(ParsedEdge {
                     source: src_id,
                     target: dst_id,
@@ -470,10 +484,7 @@ pub fn import_from_mermaid(source: &str) -> MermaidImport {
                 });
             }
         } else if let Some(parsed) = parse_node_token(line) {
-            if !nodes_map.contains_key(&parsed.id) {
-                order.push(parsed.id.clone());
-            }
-            nodes_map.insert(parsed.id.clone(), parsed);
+            record_node(&mut nodes_map, &mut order, parsed);
         } else {
             losses.push(LossItem {
                 category: "Parse",
@@ -745,4 +756,20 @@ mod tests {
         assert_eq!(by_label.get("Valid JWT?"), Some(&NodeShape::Diamond));
         assert_eq!(by_label.get("Core Service"), Some(&NodeShape::Rectangle));
     }
+}
+#[test]
+fn explicit_node_declarations_override_bare_references() {
+    let imported = import_from_mermaid("flowchart LR\nA --> B\nB --> C{Decision}\nB[Build]\nB\n");
+    let find = |id: &str| {
+        imported
+            .nodes
+            .iter()
+            .find(|node| node.id.as_ref() == id)
+            .unwrap()
+    };
+    assert_eq!(find("B").label.as_ref(), "Build");
+    assert_eq!(find("B").shape, Some(NodeShape::Rectangle));
+    assert_eq!(find("C").label.as_ref(), "Decision");
+    assert_eq!(find("C").shape, Some(NodeShape::Diamond));
+    assert_eq!(imported.edges.len(), 2);
 }
