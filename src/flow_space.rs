@@ -930,4 +930,23 @@ mod tests {
         assert!(s.undo());
         assert_eq!(s.edges[0].waypoints.len(), 1);
     }
+
+    #[test]
+    fn easy_connect_intersections_and_temporary_edges() {
+        let mut s = sample_state();
+        // Move node "b" to overlap node "a" (0..140, 0..50)
+        s.get_node_mut(&"b".into()).unwrap().position = gpui_flow::FlowPoint::new(50.0, 10.0);
+        let hits = s.get_intersecting_nodes(&"a".into());
+        assert_eq!(hits, vec![gpui_flow::NodeId::from("b")]);
+
+        // Temporary edges can be added and cleared cleanly
+        s.edges.push(FlowEdge::new("tmp-1", "a", "c").temporary(true));
+        assert_eq!(s.clear_temporary_edges(), 1);
+        assert!(s.edges.iter().all(|e| !e.temporary));
+
+        // Easy connect flag toggles cleanly
+        assert!(!s.easy_connect);
+        s.easy_connect = true;
+        assert!(s.easy_connect);
+    }
 }

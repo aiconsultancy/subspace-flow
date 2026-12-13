@@ -23,10 +23,10 @@ Living audit mapping every example on [`reactflow.dev/examples`](https://reactfl
 | Node Resizer | **Done** | `FlowNode::resizable` + `min_width`/`min_height`/`max_width`/`max_height`/`keep_aspect_ratio` (`gpui-flow#29`, `Subflows`, `Whiteboard`) |
 | Node Toolbar | **Done** | `FlowGraph::node_toolbar` floating action bar above selected node (`Overview`, `Flow Builder`) |
 | Rotatable Nodes | **Missing** | `FlowNode` has no `rotation` angle or rotation drag handle |
-| Easy Connect | **Missing** | Connections currently require snapping to a handle; whole-node easy-connect drop target not yet built |
+| Easy Connect | **Done** | `FlowState::easy_connect` snaps whole-node drop targets to closest handle (`gpui-flow#37`, enabled in `Flow Builder`) |
 | Connection Limit | **Done** | `HandleDef::max_connections(limit)` enforced in `find_snap_target` & `is_valid_connection` (`gpui-flow#30`, `Edge Types`) |
 | Loose Connection Mode | **Done** | `FlowState::connection_mode = ConnectionMode::{Strict, Loose}` (`gpui-flow#30`, `Edge Types` `Mode: Strict/Loose` toggle) |
-| Intersections / Collisions | **Partial** | `FlowState::resolve_collisions` exists in `layout.rs`; no live drag-time intersection highlight API |
+| Intersections / Collisions | **Done** | `FlowState::get_intersecting_nodes` + live rose drag-time collision highlight (`gpui-flow#37`) + `resolve_collisions` |
 | Shapes / Diagramming Nodes | **Done** | `NodeShape::{Rectangle, RoundedRect, Ellipse, Diamond, Text}` + shape-aware SVG export (`gpui-flow#29`) + 13th Space `Whiteboard` |
 | Delete Middle Node | **Done** | `FlowState::delete_node_reconnect` (`gpui-flow#32`) + `Bypass` action in `NodeToolbar` (`subspace-flow#43`) |
 
@@ -41,7 +41,7 @@ Living audit mapping every example on [`reactflow.dev/examples`](https://reactfl
 | Delete Edge on Drop | **Done** | `gpui-flow#27` (`FlowState::delete_edge_on_drop`) deletes reconnecting edge dropped on empty canvas |
 | Animating Edges (Marching Ants + Particles) | **Done** | Marching-ants `animated(true)` + glowing path pulse `particle(true)` (`gpui-flow#21`) |
 | Editable Edges (Waypoints) | **Done** | `FlowEdge::waypoints`, draggable amber bend handles & `add_edge_waypoint`/`clear_edge_waypoints` (`gpui-flow#36`, `Edge Types` + `EdgeToolbar`) |
-| Temporary Edges | **Partial** | Live `ConnectionDraft` & `proximity_preview` exist; no general temporary edge flag/API |
+| Temporary Edges | **Done** | `FlowEdge::temporary(bool)` translucent dashed preview + `FlowState::clear_temporary_edges()` (`gpui-flow#37`) |
 | Edge Toolbar | **Done** | `FlowGraph::edge_toolbar` (`gpui-flow#32`) + floating `Anim / Pulse / Delete` toolbar in `Edge Types` (`subspace-flow#43`) |
 | Validation (`isValidConnection`) | **Done** | `FlowGraph::validate_connection` + 12th Space `Connection Rules` (typed ports + DAG cycle guard) |
 | Connected-Path Highlighting | **Done** | `gpui-flow#24` (`highlight_connected_edges`) highlights incident edges & dims unrelated edges |
@@ -74,7 +74,7 @@ Living audit mapping every example on [`reactflow.dev/examples`](https://reactfl
 | Viewport & Node Extents (`translateExtent`, `nodeExtent`) | **Done** | `FlowState::{translate_extent, node_extent}` + `clamp_viewport_extent` / `clamp_node_position` (`gpui-flow#31`, `Overview` `Extents` toggle) |
 | Animated Zoom / Fit Transitions | **Done** | Cubic ease-out `ViewportTransition` (`gpui-flow#34`: `fit_view_animated`, `fit_selection_animated`, `focus_node_animated`, `zoom_in/out_animated`, animated `Controls`) |
 | Contextual Zoom (Zoom-level LOD) | **Missing** | No zoom-threshold detail-level switching example |
-| Viewport Portal | **Missing** | No flow-coordinate arbitrary overlay portal outside node wrappers |
+| Viewport Portal | **Done** | `FlowGraph::viewport_portal(renderer)` rendering flow-coordinate overlays outside node wrappers (`gpui-flow#37`, `Flow Builder`) |
 | Configurable Delete Key | **Done** | `FlowState::delete_key_codes: Vec<SharedString>` (default `["backspace", "delete"]`, `gpui-flow#31`) |
 | Keyboard Accessibility | **Done** | `Tab`/`Shift+Tab` focus cycling + amber visible focus ring (`gpui-flow#33`, `Overview` `Focus Next`), `Enter`/`Space` toggle, `Esc` clear, Arrow nudge, `Cmd+A/C/V/D/Z`, Delete. *(Platform note: OS VoiceOver/AX tree requires upstream GPUI accessibility APIs.)* |
 | Download Image (SVG / PNG) | **Partial** | Standalone SVG export done (`FlowState::export_svg`); PNG raster export missing |
