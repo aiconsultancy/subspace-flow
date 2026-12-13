@@ -607,4 +607,48 @@ mod tests {
         assert!((center_screen.0 - 400.0).abs() < 0.5);
         assert!((center_screen.1 - 300.0).abs() < 0.5);
     }
+
+    #[test]
+    fn loose_mode_and_handle_connection_limit() {
+        use gpui_flow::{Connection, ConnectionMode, HandleDef, HandlePosition};
+
+        let a = FlowNode::new("a", 0.0, 0.0)
+            .size(120.0, 50.0)
+            .handles(vec![HandleDef::source(HandlePosition::Right).id("out")]);
+        let b = FlowNode::new("b", 240.0, 0.0)
+            .size(120.0, 50.0)
+            .handles(vec![
+                HandleDef::target(HandlePosition::Left)
+                    .id("in")
+                    .max_connections(1),
+            ]);
+        let c = FlowNode::new("c", 0.0, 120.0)
+            .size(120.0, 50.0)
+            .handles(vec![HandleDef::source(HandlePosition::Right).id("out")]);
+
+        let mut s = FlowState::new(vec![a, b, c], vec![]);
+        let conn1 = Connection {
+            source: "a".into(),
+            target: "b".into(),
+            source_handle: Some("out".into()),
+            target_handle: Some("in".into()),
+        };
+        assert!(s.is_valid_connection(&conn1));
+        s.add_edge_from_connection(&conn1, "e-ab");
+        assert_eq!(s.handle_connection_count(&"b".into(), &Some("in".into())), 1);
+
+        // Second connection into b's max_connections(1) handle must be rejected
+        let conn2 = Connection {
+            source: "c".into(),
+            target: "b".into(),
+            source_handle: Some("out".into()),
+            target_handle: Some("in".into()),
+        };
+        assert!(!s.is_valid_connection(&conn2));
+
+        // Loose mode toggles cleanly
+        assert_eq!(s.connection_mode, ConnectionMode::Strict);
+        s.connection_mode = ConnectionMode::Loose;
+        assert_eq!(s.connection_mode, ConnectionMode::Loose);
+    }
 }

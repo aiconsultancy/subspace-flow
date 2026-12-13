@@ -1,0 +1,15 @@
+{
+  "title": "Edge Types — All 5 Curves, Loose Mode & Connection Limits",
+  "subtitle": "gpui-flow#30 + subspace-flow#38 · Twilight Two · SimpleBezier, Step 90°, ConnectionMode::Loose & max_connections(1)",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "/tmp/cap-edge-types-w3-before/before.png",
+      "label": "BEFORE (main) — 3 edge types, Strict mode only, unlimited handle connections"
+    },
+    {
+      "image": "/tmp/cap-edge-types-w3-after/after.png",
+      "label": "AFTER — All 5 curves (Bezier/Simple/Smooth/Step 90°/Straight), Mode: Strict/Loose & Max 1 limit"
+    }
+  ]
+}

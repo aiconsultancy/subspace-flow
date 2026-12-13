@@ -2,8 +2,8 @@
 //! Labels, and Connection Validation examples side by side.
 
 use gpui_flow::{
-    BackgroundPattern, Controls, EdgeType, FlowEdge, FlowGraph, FlowNode, FlowState, HandleDef,
-    HandlePosition, MarkerType, Minimap,
+    BackgroundPattern, ConnectionMode, Controls, EdgeType, FlowEdge, FlowGraph, FlowNode,
+    FlowState, HandleDef, HandlePosition, MarkerType, Minimap,
 };
 use gpui_kit::component::h_flex;
 use gpui_kit::{
@@ -29,7 +29,9 @@ pub const ID: &str = "edge-types";
 enum EdgePreset {
     Mixed,
     Bezier,
+    SimpleBezier,
     SmoothStep,
+    Step,
     Straight,
 }
 
@@ -37,18 +39,22 @@ impl EdgePreset {
     fn next(self) -> Self {
         match self {
             Self::Mixed => Self::Bezier,
-            Self::Bezier => Self::SmoothStep,
-            Self::SmoothStep => Self::Straight,
+            Self::Bezier => Self::SimpleBezier,
+            Self::SimpleBezier => Self::SmoothStep,
+            Self::SmoothStep => Self::Step,
+            Self::Step => Self::Straight,
             Self::Straight => Self::Mixed,
         }
     }
 
     fn label(self) -> &'static str {
         match self {
-            Self::Mixed => "Edges: Mixed",
-            Self::Bezier => "Edges: All Bezier",
-            Self::SmoothStep => "Edges: All SmoothStep",
-            Self::Straight => "Edges: All Straight",
+            Self::Mixed => "Edges: All 5 Types",
+            Self::Bezier => "Edges: Bezier",
+            Self::SimpleBezier => "Edges: SimpleBezier",
+            Self::SmoothStep => "Edges: SmoothStep",
+            Self::Step => "Edges: Step 90°",
+            Self::Straight => "Edges: Straight",
         }
     }
 }
@@ -60,6 +66,7 @@ pub struct EdgeTypesSpace {
     controls: Entity<Controls>,
     minimap: Entity<Minimap>,
     preset: EdgePreset,
+    loose_mode: bool,
     show_inspector: bool,
 }
 
@@ -102,10 +109,10 @@ impl EdgeTypesSpace {
                 .size(175.0, 58.0)
                 .handles(vec![HandleDef::source(HandlePosition::Bottom)]),
             FlowNode::new("valid-target", 580.0, 260.0)
-                .label("Valid Target (OK)")
+                .label("Valid Target (Max 1)")
                 .node_type("target")
-                .size(175.0, 58.0)
-                .handles(vec![HandleDef::target(HandlePosition::Top)]),
+                .size(185.0, 58.0)
+                .handles(vec![HandleDef::target(HandlePosition::Top).max_connections(1)]),
             FlowNode::new("blocked-target", 790.0, 260.0)
                 .label("Blocked Target")
                 .node_type("blocked")
@@ -163,18 +170,16 @@ impl EdgeTypesSpace {
                 .color(ACCENT_CYAN)
                 .stroke_width(2.0),
             FlowEdge::new("e-float-a", "float-hub", "float-nw")
+                .edge_type(EdgeType::SimpleBezier)
                 .floating(true)
                 .animated(true)
-                .label("floating")
+                .label("SimpleBezier · floating")
                 .color(ACCENT_AMBER)
                 .stroke_width(2.2),
             FlowEdge::new("e-float-b", "float-hub", "float-se")
                 .floating(true)
-                .edge_type(EdgeType::SmoothStep {
-                    border_radius: 10.0,
-                    offset: 18.0,
-                })
-                .label("floating step")
+                .edge_type(EdgeType::Step { offset: 18.0 })
+                .label("Step 90° · floating")
                 .color(ACCENT_CYAN)
                 .stroke_width(2.2),
         ];
@@ -198,10 +203,12 @@ impl EdgeTypesSpace {
                         _ => EdgeType::Bezier { curvature: 0.35 },
                     },
                     EdgePreset::Bezier => EdgeType::Bezier { curvature: 0.3 },
+                    EdgePreset::SimpleBezier => EdgeType::SimpleBezier,
                     EdgePreset::SmoothStep => EdgeType::SmoothStep {
                         border_radius: 10.0,
                         offset: 22.0,
                     },
+                    EdgePreset::Step => EdgeType::Step { offset: 22.0 },
                     EdgePreset::Straight => EdgeType::Straight,
                 };
             }
@@ -343,6 +350,7 @@ impl Dashboard for EdgeTypesSpace {
             controls,
             minimap,
             preset: EdgePreset::Mixed,
+            loose_mode: false,
             show_inspector: true,
         }
     }
@@ -362,6 +370,33 @@ impl Dashboard for EdgeTypesSpace {
         .label(self.preset.label())
         .on_click(cx.listener(|this, _, _, cx| {
             this.cycle_preset(cx);
+        }));
+
+        let mode_btn = action::toolbar_button(
+            "edge-types-mode",
+            IconName::Link,
+            "Toggle Strict (Source->Target) vs Loose (any-to-any) connection mode",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label(if self.loose_mode {
+            "Mode: Loose"
+        } else {
+            "Mode: Strict"
+        })
+        .latched(self.loose_mode)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.loose_mode = !this.loose_mode;
+            let mode = if this.loose_mode {
+                ConnectionMode::Loose
+            } else {
+                ConnectionMode::Strict
+            };
+            this.state.update(cx, |s, cx| {
+                s.connection_mode = mode;
+                cx.notify();
+            });
+            cx.notify();
         }));
 
         let inspector_btn = action::toolbar_button(
@@ -394,6 +429,7 @@ impl Dashboard for EdgeTypesSpace {
             h_flex()
                 .gap_1()
                 .child(preset_btn)
+                .child(mode_btn)
                 .child(inspector_btn)
                 .child(reset_btn)
                 .into_any_element(),
