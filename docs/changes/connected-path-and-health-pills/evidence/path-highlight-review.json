@@ -1,0 +1,14 @@
+{
+  "title": "Connected-Path Edge Highlighting & CI Health Summary Pills",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "/tmp/capn-path-before/before.png",
+      "label": "Before (all edges equal brightness, no CI status summary pills)"
+    },
+    {
+      "image": "/tmp/capn-path-after/after.png",
+      "label": "After (selected Build job's upstream/downstream edges glow while unrelated edges dim + CI health pills)"
+    }
+  ]
+}
