@@ -301,6 +301,29 @@ pub fn render_node_toolbar(
                 .child("Duplicate"),
         )
         .child(div().w(px(1.0)).h(px(14.0)).bg(tokens.line))
+        .child({
+            let state_bypass = state.clone();
+            let bypass_id = node.id.clone();
+            div()
+                .id("node-tb-bypass")
+                .cursor_pointer()
+                .px(px(7.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(ACCENT_AMBER))
+                .hover(|s| s.bg(tokens.button_hover))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    state_bypass.update(cx, |s, cx| {
+                        if s.delete_node_reconnect(&bypass_id) {
+                            cx.notify();
+                        }
+                    });
+                })
+                .child("Bypass")
+        })
+        .child(div().w(px(1.0)).h(px(14.0)).bg(tokens.line))
         .child(
             div()
                 .id("node-tb-delete")
@@ -319,6 +342,107 @@ pub fn render_node_toolbar(
                             .retain(|e| e.source != del_id && e.target != del_id);
                         s.nodes.retain(|n| n.id != del_id);
                         s.rebuild_lookup();
+                        cx.notify();
+                    });
+                })
+                .child("Delete"),
+        )
+        .into_any_element()
+}
+
+/// Renders a floating Subspace-styled EdgeToolbar above a single selected edge
+/// midpoint (`Anim`, `Pulse`, `Dash`, `Delete`).
+pub fn render_edge_toolbar(
+    edge: &gpui_flow::FlowEdge,
+    state: &Entity<FlowState>,
+    cx: &mut App,
+) -> AnyElement {
+    let tokens = Tokens::current(cx);
+    let edge_id_anim = edge.id.clone();
+    let edge_id_pulse = edge.id.clone();
+    let edge_id_del = edge.id.clone();
+    let state_anim = state.clone();
+    let state_pulse = state.clone();
+    let state_del = state.clone();
+
+    div()
+        .flex()
+        .items_center()
+        .gap_1()
+        .px(px(6.0))
+        .py(px(3.0))
+        .rounded(px(6.0))
+        .bg(tokens.surface)
+        .border_1()
+        .border_color(rgb(ACCENT_BLUE))
+        .shadow_md()
+        .child(
+            div()
+                .id("edge-tb-anim")
+                .cursor_pointer()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if edge.animated {
+                    rgb(ACCENT_BLUE).into()
+                } else {
+                    tokens.fg_strong
+                })
+                .hover(|s| s.bg(tokens.button_hover))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    state_anim.update(cx, |s, cx| {
+                        if let Some(e) = s.get_edge_mut(&edge_id_anim) {
+                            e.animated = !e.animated;
+                        }
+                        cx.notify();
+                    });
+                })
+                .child("Anim"),
+        )
+        .child(div().w(px(1.0)).h(px(12.0)).bg(tokens.line))
+        .child(
+            div()
+                .id("edge-tb-pulse")
+                .cursor_pointer()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if edge.particle {
+                    rgb(ACCENT_CYAN).into()
+                } else {
+                    tokens.fg_strong
+                })
+                .hover(|s| s.bg(tokens.button_hover))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    state_pulse.update(cx, |s, cx| {
+                        if let Some(e) = s.get_edge_mut(&edge_id_pulse) {
+                            e.particle = !e.particle;
+                        }
+                        cx.notify();
+                    });
+                })
+                .child("Pulse"),
+        )
+        .child(div().w(px(1.0)).h(px(12.0)).bg(tokens.line))
+        .child(
+            div()
+                .id("edge-tb-delete")
+                .cursor_pointer()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(ACCENT_ROSE))
+                .hover(|s| s.bg(tokens.button_hover))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    state_del.update(cx, |s, cx| {
+                        s.push_undo();
+                        s.edges.retain(|e| e.id != edge_id_del);
                         cx.notify();
                     });
                 })
@@ -672,5 +796,23 @@ mod tests {
         });
         assert_eq!(s.viewport.x, 100.0);
         assert_eq!(s.viewport.y, -50.0);
+    }
+
+    #[test]
+    fn delete_middle_node_bridges_predecessors_to_successors() {
+        let mut s = sample_state();
+        // sample_state has a -> b -> c
+        assert!(s.delete_node_reconnect(&"b".into()));
+        assert!(s.get_node(&"b".into()).is_none());
+        assert_eq!(s.nodes.len(), 2);
+        assert!(
+            s.edges
+                .iter()
+                .any(|e| e.source.as_ref() == "a" && e.target.as_ref() == "c")
+        );
+        // Undo restores b and original 2 edges
+        assert!(s.undo());
+        assert_eq!(s.nodes.len(), 3);
+        assert_eq!(s.edges.len(), 2);
     }
 }

@@ -17,7 +17,7 @@ Living audit mapping every example on [`reactflow.dev/examples`](https://reactfl
 | Stress Test | **Done** | `Stress Test` space (`src/spaces/stress.rs`) — 120-node grid with Focus Node jump & interactive minimap |
 | Drag Handle | **Missing** | Entire node body drags when `draggable: true`; no restricted drag-handle sub-region yet |
 | Moving Handles / Dynamic Handles | **Partial** | `FlowNode::handles` supports dynamic handle vectors & IDs; no live handle-reposition demo |
-| Hidden Nodes | **Partial** | `FlowNode::hidden` & `FlowEdge::hidden` implemented (used by Expand/Collapse); no dedicated Hidden toggle example |
+| Hidden Nodes | **Done** | `FlowNode::hidden` & `FlowEdge::hidden` + `Hide Blocked` toggle in `Edge Types` (`subspace-flow#43`) & Expand/Collapse in `Mind Map` |
 | Add Node on Edge Drop | **Done** | `gpui-flow#28` (`FlowGraph::on_connect_end_on_pane`) + `Flow Builder` (`src/spaces/builder.rs`) |
 | Proximity Connect | **Done** | `gpui-flow#20` (`proximity_connect_radius`, live emerald preview) + `Flow Builder` |
 | Node Resizer | **Done** | `FlowNode::resizable` + `min_width`/`min_height`/`max_width`/`max_height`/`keep_aspect_ratio` (`gpui-flow#29`, `Subflows`, `Whiteboard`) |
@@ -28,7 +28,7 @@ Living audit mapping every example on [`reactflow.dev/examples`](https://reactfl
 | Loose Connection Mode | **Done** | `FlowState::connection_mode = ConnectionMode::{Strict, Loose}` (`gpui-flow#30`, `Edge Types` `Mode: Strict/Loose` toggle) |
 | Intersections / Collisions | **Partial** | `FlowState::resolve_collisions` exists in `layout.rs`; no live drag-time intersection highlight API |
 | Shapes / Diagramming Nodes | **Done** | `NodeShape::{Rectangle, RoundedRect, Ellipse, Diamond, Text}` + shape-aware SVG export (`gpui-flow#29`) + 13th Space `Whiteboard` |
-| Delete Middle Node | **Missing** | Deleting a node removes incident edges; no reconnect-predecessors-to-successors helper yet |
+| Delete Middle Node | **Done** | `FlowState::delete_node_reconnect` (`gpui-flow#32`) + `Bypass` action in `NodeToolbar` (`subspace-flow#43`) |
 
 ### Edges
 | React Flow Example | Status | Implementation / Gap Notes |
@@ -42,7 +42,7 @@ Living audit mapping every example on [`reactflow.dev/examples`](https://reactfl
 | Animating Edges (Marching Ants + Particles) | **Done** | Marching-ants `animated(true)` + glowing path pulse `particle(true)` (`gpui-flow#21`) |
 | Editable Edges (Waypoints) | **Missing** | No draggable intermediate control/bend waypoints on edges |
 | Temporary Edges | **Partial** | Live `ConnectionDraft` & `proximity_preview` exist; no general temporary edge flag/API |
-| Edge Toolbar | **Missing** | Only `NodeToolbar` exists; no floating `EdgeToolbar` renderer at edge midpoint |
+| Edge Toolbar | **Done** | `FlowGraph::edge_toolbar` (`gpui-flow#32`) + floating `Anim / Pulse / Delete` toolbar in `Edge Types` (`subspace-flow#43`) |
 | Validation (`isValidConnection`) | **Done** | `FlowGraph::validate_connection` + 12th Space `Connection Rules` (typed ports + DAG cycle guard) |
 | Connected-Path Highlighting | **Done** | `gpui-flow#24` (`highlight_connected_edges`) highlights incident edges & dims unrelated edges |
 

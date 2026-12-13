@@ -1,0 +1,15 @@
+{
+  "title": "Edge Toolbar, Delete Middle Node & Hidden Nodes Toggle",
+  "subtitle": "gpui-flow#32 + subspace-flow#43 · Twilight Two · Floating EdgeToolbar (Anim/Pulse/Delete), NodeToolbar Bypass & Hide Blocked",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "/tmp/cap-edgetoolbar-before/before.png",
+      "label": "BEFORE (main) — No floating EdgeToolbar above selected edge or Hide Blocked toggle"
+    },
+    {
+      "image": "/tmp/cap-edgetoolbar-after/after.png",
+      "label": "AFTER — Floating EdgeToolbar (Anim | Pulse | Delete) above SmoothStep edge + Hide Blocked toggle"
+    }
+  ]
+}

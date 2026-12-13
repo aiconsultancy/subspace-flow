@@ -19,7 +19,8 @@ use subspace_framework::lucide::IconName;
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
     DEFAULT_FIT_HEIGHT, DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell,
-    dashboard_key_context, flow_status, info_banner, render_accent_node, sync_flow_theme,
+    dashboard_key_context, flow_status, info_banner, render_accent_node, render_edge_toolbar,
+    sync_flow_theme,
 };
 use crate::inspector::render_inspector;
 
@@ -334,6 +335,7 @@ impl Dashboard for EdgeTypesSpace {
                         cx,
                     )
                 })
+                .edge_toolbar(|edge, state, _w, cx| render_edge_toolbar(edge, state, cx))
         });
 
         let controls = cx.new(|_| {
@@ -399,6 +401,34 @@ impl Dashboard for EdgeTypesSpace {
             cx.notify();
         }));
 
+        let blocked_hidden = self
+            .state
+            .read(cx)
+            .get_node(&"blocked-target".into())
+            .is_some_and(|n| n.hidden);
+        let hide_btn = action::toolbar_button(
+            "edge-types-hide-node",
+            IconName::PanelRight,
+            "Toggle hidden state on the Blocked Target node (React Flow Hidden Nodes)",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label(if blocked_hidden {
+            "Show Blocked"
+        } else {
+            "Hide Blocked"
+        })
+        .latched(blocked_hidden)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.state.update(cx, |s, cx| {
+                if let Some(node) = s.get_node_mut(&"blocked-target".into()) {
+                    node.hidden = !node.hidden;
+                }
+                cx.notify();
+            });
+            cx.notify();
+        }));
+
         let inspector_btn = action::toolbar_button(
             "edge-types-inspector",
             IconName::PanelRight,
@@ -430,6 +460,7 @@ impl Dashboard for EdgeTypesSpace {
                 .gap_1()
                 .child(preset_btn)
                 .child(mode_btn)
+                .child(hide_btn)
                 .child(inspector_btn)
                 .child(reset_btn)
                 .into_any_element(),
