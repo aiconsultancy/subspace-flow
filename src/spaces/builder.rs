@@ -761,6 +761,24 @@ impl Dashboard for BuilderSpace {
             cx.notify();
         }));
 
+        let export_svg_btn = action::toolbar_button(
+            "builder-export-svg",
+            IconName::Download,
+            "Export current graph as a standalone SVG file",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Export SVG")
+        .on_click(cx.listener(|this, _, _, cx| {
+            let svg = this.state.read(cx).export_svg(true);
+            let out_path = "/tmp/subspace-flow-builder.svg";
+            this.toast_message = match std::fs::write(out_path, svg.as_bytes()) {
+                Ok(()) => format!("Exported SVG ({} bytes) → {out_path}", svg.len()).into(),
+                Err(err) => format!("SVG export failed: {err}").into(),
+            };
+            cx.notify();
+        }));
+
         Some(
             h_flex()
                 .gap_1()
@@ -768,6 +786,7 @@ impl Dashboard for BuilderSpace {
                 .child(guides_btn)
                 .child(proximity_btn)
                 .child(align_btn)
+                .child(export_svg_btn)
                 .child(copy_btn)
                 .child(paste_btn)
                 .child(save_btn)
