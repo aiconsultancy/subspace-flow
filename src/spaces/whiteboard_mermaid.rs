@@ -414,9 +414,9 @@ pub fn import_from_mermaid(source: &str) -> MermaidImport {
                 continue;
             };
             let (x, y) = if horizontal {
-                (60.0 + (*l_idx as f32) * 240.0, 90.0 + (row_idx as f32) * 135.0)
+                (40.0 + (*l_idx as f32) * 310.0, 90.0 + (row_idx as f32) * 145.0)
             } else {
-                (90.0 + (row_idx as f32) * 220.0, 70.0 + (*l_idx as f32) * 140.0)
+                (90.0 + (row_idx as f32) * 240.0, 70.0 + (*l_idx as f32) * 145.0)
             };
             let (w, h) = shape_default_size(parsed.shape);
             let color = shape_color(parsed.shape);

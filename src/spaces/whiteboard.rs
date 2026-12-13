@@ -37,6 +37,13 @@ enum ExportFormat {
     Excalidraw,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreviewMode {
+    Canvas,
+    ViewAsMermaid,
+    ViewAsExcalidraw,
+}
+
 const SHAPE_PALETTE: &[(NodeShape, &str, &str, &str)] = &[
     (NodeShape::Rectangle, "rect", "Rectangle", "Sharp 90° box"),
     (
@@ -101,6 +108,11 @@ pub struct WhiteboardSpace {
     flow: Entity<FlowGraph>,
     controls: Entity<Controls>,
     minimap: Entity<Minimap>,
+    preview_state: Entity<FlowState>,
+    preview_flow: Entity<FlowGraph>,
+    preview_controls: Entity<Controls>,
+    preview_minimap: Entity<Minimap>,
+    preview_mode: PreviewMode,
     active_shape: NodeShape,
     active_color: u32,
     connector_style: ConnectorStyle,
@@ -355,7 +367,62 @@ impl WhiteboardSpace {
         cx.notify();
     }
 
+    fn set_preview_mode(&mut self, mode: PreviewMode, cx: &mut Context<Self>) {
+        self.preview_mode = mode;
+        match mode {
+            PreviewMode::Canvas => {
+                self.toast_message = "Editing live Whiteboard canvas".into();
+            }
+            PreviewMode::ViewAsMermaid => {
+                self.export_format = ExportFormat::Mermaid;
+                self.show_export_panel = true;
+                let (orig_count, imported) = {
+                    let snapshot = self.state.read(cx);
+                    let exp = export_to_mermaid(&snapshot.nodes, &snapshot.edges);
+                    (snapshot.nodes.len(), import_from_mermaid(&exp.source))
+                };
+                let kept = imported.nodes.len();
+                let edges = imported.edges.len();
+                self.preview_state.update(cx, |s, cx| {
+                    s.set_nodes(imported.nodes);
+                    s.set_edges(imported.edges);
+                    s.interactive = false;
+                    s.fit_view(32.0, DEFAULT_FIT_WIDTH - 300.0, DEFAULT_FIT_HEIGHT);
+                    cx.notify();
+                });
+                self.toast_message = format!(
+                    "Lossy preview · View as Mermaid ({kept}/{orig_count} nodes, {edges} edges)"
+                )
+                .into();
+            }
+            PreviewMode::ViewAsExcalidraw => {
+                self.export_format = ExportFormat::Excalidraw;
+                self.show_export_panel = true;
+                let (orig_count, imported) = {
+                    let snapshot = self.state.read(cx);
+                    let exp = export_to_excalidraw(&snapshot.nodes, &snapshot.edges);
+                    (snapshot.nodes.len(), import_from_excalidraw(&exp.json))
+                };
+                let kept = imported.nodes.len();
+                let edges = imported.edges.len();
+                self.preview_state.update(cx, |s, cx| {
+                    s.set_nodes(imported.nodes);
+                    s.set_edges(imported.edges);
+                    s.interactive = false;
+                    s.fit_view(32.0, DEFAULT_FIT_WIDTH - 300.0, DEFAULT_FIT_HEIGHT);
+                    cx.notify();
+                });
+                self.toast_message = format!(
+                    "Lossy preview · View as Excalidraw ({kept}/{orig_count} nodes, {edges} edges)"
+                )
+                .into();
+            }
+        }
+        cx.notify();
+    }
+
     fn reset(&mut self, cx: &mut Context<Self>) {
+        self.preview_mode = PreviewMode::Canvas;
         let (nodes, edges) = Self::initial_graph();
         self.next_id = 1;
         self.state.update(cx, |state, cx| {
@@ -1030,11 +1097,45 @@ impl Focusable for WhiteboardSpace {
 impl Render for WhiteboardSpace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
-        let banner = info_banner(
-            "Whiteboard — Freeform Shapes, Resize & Connect",
-            "Add rectangles, rounded boxes, ellipses, diamonds, or free-standing text; drag any corner to resize or drag handles onto empty canvas to spawn connected shapes.",
-            &tokens,
+        let _ = sync_flow_theme(
+            &self.preview_flow,
+            &self.preview_controls,
+            &self.preview_minimap,
+            cx,
         );
+
+        let (active_flow, active_controls, active_minimap, banner) = match self.preview_mode {
+            PreviewMode::Canvas => (
+                self.flow.clone(),
+                self.controls.clone(),
+                self.minimap.clone(),
+                info_banner(
+                    "Whiteboard — Freeform Shapes, Resize & Connect",
+                    "Add rectangles, rounded boxes, ellipses, diamonds, or free-standing text; use View as Mermaid / View as Excalidraw to inspect lossy round-trips before exporting.",
+                    &tokens,
+                ),
+            ),
+            PreviewMode::ViewAsMermaid => (
+                self.preview_flow.clone(),
+                self.preview_controls.clone(),
+                self.preview_minimap.clone(),
+                info_banner(
+                    "LOSSY ROUND-TRIP PREVIEW — View as Mermaid (read-only)",
+                    "Showing the exact result after export → re-import through Mermaid flowchart syntax. Free-standing text notes, custom colors, and exact coordinates are lost; original canvas is untouched.",
+                    &tokens,
+                ),
+            ),
+            PreviewMode::ViewAsExcalidraw => (
+                self.preview_flow.clone(),
+                self.preview_controls.clone(),
+                self.preview_minimap.clone(),
+                info_banner(
+                    "LOSSY ROUND-TRIP PREVIEW — View as Excalidraw (read-only)",
+                    "Showing the exact result after export → re-import through .excalidraw v2 JSON. Exact coordinates, sizes, colors, and free-standing text survive; edge animation & handle IDs are dropped.",
+                    &tokens,
+                ),
+            ),
+        };
 
         let mut layout = h_flex()
             .key_context(dashboard_key_context(cx.platform_info().os, Self::ID))
@@ -1044,9 +1145,9 @@ impl Render for WhiteboardSpace {
             .bg(tokens.bg)
             .child(self.render_palette(&tokens, cx))
             .child(canvas_shell(
-                self.flow.clone(),
-                self.controls.clone(),
-                self.minimap.clone(),
+                active_flow,
+                active_controls,
+                active_minimap,
                 Some(banner),
                 &tokens,
             ));
@@ -1134,12 +1235,39 @@ impl Dashboard for WhiteboardSpace {
             Minimap::new(state.clone()).container_bounds(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
         });
 
-        Self {
+        let preview_state = cx.new(|_| {
+            let mut ps = FlowState::new(Vec::new(), Vec::new());
+            ps.min_zoom = 0.25;
+            ps.interactive = false;
+            ps
+        });
+        let preview_flow = cx.new(|cx| {
+            FlowGraph::new(preview_state.clone(), cx)
+                .bg_pattern(BackgroundPattern::Cross)
+                .no_node_chrome()
+                .node_renderer("shape", |node, _w, cx| render_shape_node(node, cx))
+                .default_renderer(|node, _w, cx| render_shape_node(node, cx))
+        });
+        let preview_controls = cx.new(|_| {
+            Controls::new(preview_state.clone())
+                .container_size(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
+        });
+        let preview_minimap = cx.new(|_| {
+            Minimap::new(preview_state.clone())
+                .container_bounds(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
+        });
+
+        let mut space = Self {
             focus: cx.focus_handle(),
             state,
             flow,
             controls,
             minimap,
+            preview_state,
+            preview_flow,
+            preview_controls,
+            preview_minimap,
+            preview_mode: PreviewMode::Canvas,
             active_shape: NodeShape::RoundedRect,
             active_color: ACCENT_BLUE,
             connector_style: ConnectorStyle::SmoothStep,
@@ -1149,7 +1277,17 @@ impl Dashboard for WhiteboardSpace {
             export_format: ExportFormat::Excalidraw,
             next_id: 1,
             toast_message: "Ready — click any shape or drag handles to connect".into(),
+        };
+
+        if let Ok(mode) = std::env::var("CAPTURE_WHITEBOARD_VIEW") {
+            match mode.as_str() {
+                "mermaid" => space.set_preview_mode(PreviewMode::ViewAsMermaid, cx),
+                "excalidraw" => space.set_preview_mode(PreviewMode::ViewAsExcalidraw, cx),
+                _ => {}
+            }
         }
+
+        space
     }
 
     fn render_toolbar(
@@ -1157,6 +1295,45 @@ impl Dashboard for WhiteboardSpace {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let view_canvas_btn = action::toolbar_button(
+            "wb-view-canvas",
+            IconName::LayoutGrid,
+            "Edit the live native Whiteboard canvas",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Canvas")
+        .latched(self.preview_mode == PreviewMode::Canvas)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.set_preview_mode(PreviewMode::Canvas, cx);
+        }));
+
+        let view_mmd_btn = action::toolbar_button(
+            "wb-view-mermaid",
+            IconName::FileText,
+            "Preview what this diagram looks like after a lossy round-trip through Mermaid",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("View as Mermaid")
+        .latched(self.preview_mode == PreviewMode::ViewAsMermaid)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.set_preview_mode(PreviewMode::ViewAsMermaid, cx);
+        }));
+
+        let view_exc_btn = action::toolbar_button(
+            "wb-view-excalidraw",
+            IconName::Copy,
+            "Preview what this diagram looks like after a lossy round-trip through Excalidraw",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("View as Excalidraw")
+        .latched(self.preview_mode == PreviewMode::ViewAsExcalidraw)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.set_preview_mode(PreviewMode::ViewAsExcalidraw, cx);
+        }));
+
         let style_btn = action::toolbar_button(
             "wb-edge-style",
             IconName::GitBranch,
@@ -1264,6 +1441,9 @@ impl Dashboard for WhiteboardSpace {
         Some(
             h_flex()
                 .gap_1()
+                .child(view_canvas_btn)
+                .child(view_mmd_btn)
+                .child(view_exc_btn)
                 .child(style_btn)
                 .child(snap_btn)
                 .child(guides_btn)
