@@ -591,4 +591,20 @@ mod tests {
         assert_eq!(guides.vertical, Some(0.0));
         assert_eq!(guides.horizontal, Some(0.0));
     }
+
+    #[test]
+    fn fit_selection_frames_only_selected_nodes() {
+        let mut s = sample_state();
+        for n in &mut s.nodes {
+            n.selected = false;
+        }
+        assert!(!s.fit_selection(40.0, 800.0, 600.0));
+
+        s.get_node_mut(&"c".into()).unwrap().selected = true;
+        assert!(s.fit_selection(40.0, 800.0, 600.0));
+        // Node "c" is at (500, 80) with size (140, 50) -> center (570, 105)
+        let center_screen = s.viewport.flow_to_screen(gpui_flow::FlowPoint::new(570.0, 105.0));
+        assert!((center_screen.0 - 400.0).abs() < 0.5);
+        assert!((center_screen.1 - 300.0).abs() < 0.5);
+    }
 }

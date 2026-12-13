@@ -1,0 +1,15 @@
+{
+  "title": "Flow Builder — Add Node on Edge Drop & Zoom to Selection",
+  "subtitle": "gpui-flow#28 + subspace-flow#35 · Twilight Two · on_connect_end_on_pane + fit_selection",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "/tmp/cap-drop-node-before/before.png",
+      "label": "BEFORE (main) — Full-graph fit only, no edge-drop node spawn or Fit Sel"
+    },
+    {
+      "image": "/tmp/cap-drop-node-after/after.png",
+      "label": "AFTER — Fit Sel toolbar button + Edge-Drop Spawn callback & updated banner/palette hint"
+    }
+  ]
+}

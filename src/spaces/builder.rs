@@ -4,7 +4,7 @@
 
 use gpui_flow::{
     BackgroundPattern, Controls, FlowEdge, FlowGraph, FlowNode, FlowState, HandleDef,
-    HandlePosition, Minimap, Viewport,
+    HandlePosition, HandleType, Minimap, Viewport,
 };
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
@@ -429,7 +429,7 @@ impl BuilderSpace {
                     .text_xs()
                     .text_color(tokens.muted)
                     .pb_1()
-                    .child("Click a template to add it to the canvas, then drag handles to connect."),
+                    .child("Click a template or drag any handle onto empty canvas to spawn & auto-wire a node."),
             )
             .children(items)
             .child(
@@ -458,8 +458,8 @@ impl Render for BuilderSpace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
         let banner = info_banner(
-            "Flow Builder & Save / Restore",
-            "Add nodes from the palette, toggle Snap to Grid, and Save/Restore JSON snapshots from the toolbar.",
+            "Flow Builder — Edge-Drop Spawn, Fit Selection & Save/Restore",
+            "Drag any handle onto empty canvas to spawn & wire a new node, use Fit Sel to zoom to selection, or Save/Restore JSON snapshots.",
             &tokens,
         );
 
@@ -527,6 +527,39 @@ impl Dashboard for BuilderSpace {
                 })
                 .node_toolbar(|node, state, _w, cx| render_node_toolbar(node, state, cx))
                 .context_menu(|menu, state, _w, cx| render_context_menu(menu, state, cx))
+                .on_connect_end_on_pane(|drop, flow_state| {
+                    flow_state.push_undo();
+                    let next_idx = flow_state.nodes.len() + 1;
+                    let new_id: SharedString = format!("drop-{next_idx}").into();
+                    for n in &mut flow_state.nodes {
+                        n.selected = false;
+                    }
+                    let mut node = FlowNode::new(
+                        new_id.clone(),
+                        drop.flow_position.x - 82.0,
+                        drop.flow_position.y - 29.0,
+                    )
+                    .label(format!("Drop Node {next_idx}"))
+                    .node_type("transform")
+                    .size(165.0, 58.0)
+                    .handles(PaletteTemplate::Transform.handles());
+                    node.selected = true;
+                    flow_state.nodes.push(node);
+                    flow_state.rebuild_lookup();
+
+                    let (source, target) = match drop.from_type {
+                        HandleType::Source => (drop.from_node.clone(), new_id.clone()),
+                        HandleType::Target => (new_id.clone(), drop.from_node.clone()),
+                    };
+                    let edge_id = format!("e-drop-{source}-{target}");
+                    flow_state.edges.push(
+                        FlowEdge::new(edge_id, source, target)
+                            .color(ACCENT_EMERALD)
+                            .stroke_width(2.2)
+                            .animated(true)
+                            .label("dropped"),
+                    );
+                })
         });
 
         let controls = cx.new(|_| {
@@ -774,6 +807,30 @@ impl Dashboard for BuilderSpace {
             cx.notify();
         }));
 
+        let fit_sel_btn = action::toolbar_button(
+            "builder-fit-selection",
+            IconName::Maximize2,
+            "Zoom viewport to frame only the currently selected nodes",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Fit Sel")
+        .on_click(cx.listener(|this, _, _, cx| {
+            let fitted = this.state.update(cx, |state, cx| {
+                let ok = state.fit_selection(80.0, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
+                if ok {
+                    cx.notify();
+                }
+                ok
+            });
+            this.toast_message = if fitted {
+                "Framed selected node(s) in viewport".into()
+            } else {
+                "Select one or more nodes first to fit selection".into()
+            };
+            cx.notify();
+        }));
+
         let export_svg_btn = action::toolbar_button(
             "builder-export-svg",
             IconName::Download,
@@ -799,6 +856,7 @@ impl Dashboard for BuilderSpace {
                 .child(guides_btn)
                 .child(proximity_btn)
                 .child(align_btn)
+                .child(fit_sel_btn)
                 .child(export_svg_btn)
                 .child(copy_btn)
                 .child(paste_btn)
