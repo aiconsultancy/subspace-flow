@@ -91,37 +91,99 @@ pub fn render_inspector<V: 'static>(
                 |e| e.edge_type = EdgeType::Straight,
             ));
 
-        let style_row = h_flex()
+        let style_row = v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(segment_button(
+                        "insp-animated",
+                        if edge.animated { "Anim: On" } else { "Anim: Off" },
+                        edge.animated,
+                        tokens,
+                        state.clone(),
+                        edge_id.clone(),
+                        cx,
+                        |e| e.animated = !e.animated,
+                    ))
+                    .child(segment_button(
+                        "insp-particle",
+                        if edge.particle { "Pulse: On" } else { "Pulse: Off" },
+                        edge.particle,
+                        tokens,
+                        state.clone(),
+                        edge_id.clone(),
+                        cx,
+                        |e| e.particle = !e.particle,
+                    )),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(segment_button(
+                        "insp-dashed",
+                        if edge.dashed { "Dash: On" } else { "Dash: Off" },
+                        edge.dashed,
+                        tokens,
+                        state.clone(),
+                        edge_id.clone(),
+                        cx,
+                        |e| e.dashed = !e.dashed,
+                    ))
+                    .child(segment_button(
+                        "insp-floating",
+                        if edge.floating { "Float: On" } else { "Float: Off" },
+                        edge.floating,
+                        tokens,
+                        state.clone(),
+                        edge_id.clone(),
+                        cx,
+                        |e| e.floating = !e.floating,
+                    )),
+            );
+
+        let current_label = edge.label.as_deref();
+        let label_row = h_flex()
             .gap_1()
             .child(segment_button(
-                "insp-animated",
-                if edge.animated { "Anim: On" } else { "Anim: Off" },
-                edge.animated,
+                "insp-lbl-sync",
+                "sync",
+                current_label == Some("sync"),
                 tokens,
                 state.clone(),
                 edge_id.clone(),
                 cx,
-                |e| e.animated = !e.animated,
+                |e| e.label = Some("sync".into()),
             ))
             .child(segment_button(
-                "insp-dashed",
-                if edge.dashed { "Dash: On" } else { "Dash: Off" },
-                edge.dashed,
+                "insp-lbl-async",
+                "async",
+                current_label == Some("async"),
                 tokens,
                 state.clone(),
                 edge_id.clone(),
                 cx,
-                |e| e.dashed = !e.dashed,
+                |e| e.label = Some("async".into()),
             ))
             .child(segment_button(
-                "insp-floating",
-                if edge.floating { "Float: On" } else { "Float: Off" },
-                edge.floating,
+                "insp-lbl-retry",
+                "retry",
+                current_label == Some("retry"),
                 tokens,
                 state.clone(),
                 edge_id.clone(),
                 cx,
-                |e| e.floating = !e.floating,
+                |e| e.label = Some("retry".into()),
+            ))
+            .child(segment_button(
+                "insp-lbl-clear",
+                "Clear",
+                current_label.is_none(),
+                tokens,
+                state.clone(),
+                edge_id.clone(),
+                cx,
+                |e| e.label = None,
             ));
 
         let marker_start_row = h_flex()
@@ -254,9 +316,9 @@ pub fn render_inspector<V: 'static>(
         let delete_btn = div()
             .id("insp-delete-edge")
             .cursor_pointer()
-            .mt_2()
+            .mt_1()
             .px(px(10.0))
-            .py(px(6.0))
+            .py(px(5.0))
             .rounded(px(6.0))
             .bg(tokens.pane)
             .border_1()
@@ -276,7 +338,7 @@ pub fn render_inspector<V: 'static>(
             }));
 
         v_flex()
-            .gap_3()
+            .gap_2()
             .child(
                 v_flex()
                     .gap_0p5()
@@ -305,6 +367,7 @@ pub fn render_inspector<V: 'static>(
             .child(section("START MARKER", marker_start_row.into_any_element(), tokens))
             .child(section("END MARKER", marker_end_row.into_any_element(), tokens))
             .child(section("ANIMATION & STROKE", style_row.into_any_element(), tokens))
+            .child(section("EDGE LABEL", label_row.into_any_element(), tokens))
             .child(section("STROKE WIDTH", width_row.into_any_element(), tokens))
             .child(section("COLOR", swatch_row.into_any_element(), tokens))
             .child(
@@ -316,7 +379,7 @@ pub fn render_inspector<V: 'static>(
                     .border_color(tokens.line)
                     .text_xs()
                     .text_color(tokens.muted)
-                    .child("Tip: drag either blue endpoint ring on the selected edge to reconnect it to another handle."),
+                    .child("Tip: drag a blue endpoint ring to reconnect, or drop it on empty canvas to delete."),
             )
             .child(delete_btn)
             .into_any_element()
@@ -376,8 +439,8 @@ pub fn render_inspector<V: 'static>(
         .bg(tokens.sidebar)
         .border_l_1()
         .border_color(tokens.sidebar_line)
-        .p(px(14.0))
-        .gap_3()
+        .p(px(12.0))
+        .gap_2()
         .child(
             div()
                 .text_xs()

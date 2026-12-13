@@ -133,6 +133,7 @@ impl EdgeTypesSpace {
             })
             .label("SmoothStep · Diamond -> Arrow")
             .animated(true)
+            .particle(true)
             .marker_start(MarkerType::Diamond)
             .marker_end(MarkerType::ArrowClosed)
             .color(ACCENT_VIOLET)
@@ -235,8 +236,8 @@ impl Render for EdgeTypesSpace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
         let banner = info_banner(
-            "Edge Types, Floating, Reconnection & Inline Delete",
-            "Click any edge to edit its properties in the Inspector, drag its blue endpoint rings to reconnect, or click × on its label to remove.",
+            "Edge Types, Floating, Reconnection & Drop-to-Delete",
+            "Click any edge to edit its curve, pulse, and label in the Inspector; drag a blue ring to reconnect or drop on empty canvas to delete.",
             &tokens,
         );
 
