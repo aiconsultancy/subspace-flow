@@ -1,0 +1,15 @@
+{
+  "title": "Whiteboard — Destination-Renderer Preview Labeling & Excalidraw v2 Schema",
+  "subtitle": "subspace-flow#48 · Twilight Two · Clearly distinguishes native GPUI round-trip preview from Mermaid.js & Excalidraw.com",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "/tmp/cap-wb-verify-before/before.png",
+      "label": "BEFORE (main) — Generic 'LOSSY ROUND-TRIP PREVIEW' banner without renderer-difference note"
+    },
+    {
+      "image": "/tmp/cap-wb-verify-after/after.png",
+      "label": "AFTER — Explicit 'NATIVE ROUND-TRIP PREVIEW (differs from Mermaid.js renderer)' + mmdc 11.17 verified"
+    }
+  ]
+}
