@@ -1120,8 +1120,8 @@ impl Render for WhiteboardSpace {
                 self.preview_controls.clone(),
                 self.preview_minimap.clone(),
                 info_banner(
-                    "LOSSY ROUND-TRIP PREVIEW — View as Mermaid (read-only)",
-                    "Showing the exact result after export → re-import through Mermaid flowchart syntax. Free-standing text notes, custom colors, and exact coordinates are lost; original canvas is untouched.",
+                    "NATIVE ROUND-TRIP PREVIEW — Mermaid (differs from Mermaid.js renderer)",
+                    "Re-imported in gpui-flow. Verified with Mermaid CLI 11.17: destination Mermaid.js renders monochrome dark fills, Dagre curved splines, and 1:1 circles for ((...)). Original canvas is untouched.",
                     &tokens,
                 ),
             ),
@@ -1130,8 +1130,8 @@ impl Render for WhiteboardSpace {
                 self.preview_controls.clone(),
                 self.preview_minimap.clone(),
                 info_banner(
-                    "LOSSY ROUND-TRIP PREVIEW — View as Excalidraw (read-only)",
-                    "Showing the exact result after export → re-import through .excalidraw v2 JSON. Exact coordinates, sizes, colors, and free-standing text survive; edge animation & handle IDs are dropped.",
+                    "NATIVE ROUND-TRIP PREVIEW — Excalidraw v2 (differs from Excalidraw.com renderer)",
+                    "Re-imported in gpui-flow from spec-complete .excalidraw v2 JSON. Destination Excalidraw.com renders hand-drawn roughjs strokes (roughness: 1, hachure fill) & Virgil font. Original canvas is untouched.",
                     &tokens,
                 ),
             ),
