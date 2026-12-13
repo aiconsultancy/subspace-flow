@@ -26,6 +26,8 @@ use crate::flow_space::{
     sync_flow_theme,
 };
 
+use crate::spaces::whiteboard_mermaid::{export_to_mermaid, import_from_mermaid};
+
 pub const ID: &str = "whiteboard";
 
 const SHAPE_PALETTE: &[(NodeShape, &str, &str, &str)] = &[
@@ -97,6 +99,7 @@ pub struct WhiteboardSpace {
     connector_style: ConnectorStyle,
     snap_to_grid: bool,
     helper_lines_enabled: bool,
+    show_mermaid_panel: bool,
     next_id: usize,
     toast_message: SharedString,
 }
@@ -146,7 +149,7 @@ impl WhiteboardSpace {
             .handles(Self::shape_handles(shape))
     }
 
-    fn initial_graph() -> (Vec<FlowNode>, Vec<FlowEdge>) {
+    pub(crate) fn initial_graph() -> (Vec<FlowNode>, Vec<FlowEdge>) {
         let title = Self::make_shape_node(
             "wb-title",
             "Auth & Request Flow — Freeform Whiteboard",
@@ -547,6 +550,165 @@ impl WhiteboardSpace {
             )
             .into_any_element()
     }
+
+    fn render_mermaid_panel(&self, tokens: &Tokens, cx: &mut Context<Self>) -> AnyElement {
+        let snapshot = self.state.read(cx);
+        let exported = export_to_mermaid(&snapshot.nodes, &snapshot.edges);
+        let loss_count = exported.losses.len();
+        let source_for_save = exported.source.clone();
+        let source_for_import = exported.source.clone();
+
+        let loss_rows = exported.losses.iter().map(|loss| {
+            h_flex()
+                .gap_1p5()
+                .items_start()
+                .child(
+                    div()
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded(px(4.0))
+                        .bg(rgba((ACCENT_AMBER << 8) | 0x26))
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(ACCENT_AMBER))
+                        .child(loss.category),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(tokens.muted)
+                        .child(loss.message.clone()),
+                )
+        });
+
+        let save_btn = div()
+            .id("wb-save-mmd")
+            .cursor_pointer()
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(5.0))
+            .bg(tokens.pane)
+            .border_1()
+            .border_color(rgb(ACCENT_BLUE))
+            .hover(|s| s.bg(tokens.button_hover))
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(tokens.fg_strong)
+            .child("Save .mmd")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let path = "/tmp/subspace-flow-whiteboard.mmd";
+                this.toast_message = match std::fs::write(path, source_for_save.as_bytes()) {
+                    Ok(()) => format!("Saved Mermaid ({} bytes) → {path}", source_for_save.len()).into(),
+                    Err(err) => format!("Save failed: {err}").into(),
+                };
+                cx.notify();
+            }));
+
+        let import_btn = div()
+            .id("wb-import-mmd")
+            .cursor_pointer()
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(5.0))
+            .bg(tokens.pane)
+            .border_1()
+            .border_color(rgb(ACCENT_AMBER))
+            .hover(|s| s.bg(tokens.button_hover))
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(tokens.fg_strong)
+            .child("Round-Trip Import")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let imported = import_from_mermaid(&source_for_import);
+                let n = imported.nodes.len();
+                let e = imported.edges.len();
+                let skipped = imported.losses.len();
+                this.state.update(cx, |state, cx| {
+                    state.push_undo();
+                    state.set_nodes(imported.nodes);
+                    state.set_edges(imported.edges);
+                    state.fit_view(48.0, DEFAULT_FIT_WIDTH - 480.0, DEFAULT_FIT_HEIGHT);
+                    cx.notify();
+                });
+                this.toast_message = format!(
+                    "Re-imported Mermaid ({n} shapes, {e} edges, {skipped} skipped) — Cmd+Z to restore"
+                )
+                .into();
+                cx.notify();
+            }));
+
+        v_flex()
+            .w(px(286.0))
+            .h_full()
+            .bg(tokens.sidebar)
+            .border_l_1()
+            .border_color(tokens.sidebar_line)
+            .p(px(12.0))
+            .gap_2()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(tokens.fg_strong)
+                            .child("MERMAID EXPORT"),
+                    )
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(rgba((ACCENT_AMBER << 8) | 0x26))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(ACCENT_AMBER))
+                            .child(format!("{loss_count} lossy items")),
+                    ),
+            )
+            .child(h_flex().gap_1p5().child(save_btn).child(import_btn))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(tokens.muted)
+                    .child("WHAT IS LOST IN MERMAID"),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .p(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(tokens.pane)
+                    .border_1()
+                    .border_color(tokens.line)
+                    .children(loss_rows),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(tokens.muted)
+                    .child("GENERATED SOURCE (.mmd)"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .p(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(tokens.pane)
+                    .border_1()
+                    .border_color(tokens.line)
+                    .text_xs()
+                    .text_color(tokens.fg_strong)
+                    .child(exported.source),
+            )
+            .into_any_element()
+    }
 }
 
 fn shape_glyph(shape: NodeShape, color: u32) -> AnyElement {
@@ -782,7 +944,7 @@ impl Render for WhiteboardSpace {
             &tokens,
         );
 
-        h_flex()
+        let mut layout = h_flex()
             .key_context(dashboard_key_context(cx.platform_info().os, Self::ID))
             .track_focus(&self.focus)
             .size_full()
@@ -795,7 +957,13 @@ impl Render for WhiteboardSpace {
                 self.minimap.clone(),
                 Some(banner),
                 &tokens,
-            ))
+            ));
+
+        if self.show_mermaid_panel {
+            layout = layout.child(self.render_mermaid_panel(&tokens, cx));
+        }
+
+        layout
     }
 }
 
@@ -885,6 +1053,7 @@ impl Dashboard for WhiteboardSpace {
             connector_style: ConnectorStyle::SmoothStep,
             snap_to_grid: false,
             helper_lines_enabled: true,
+            show_mermaid_panel: true,
             next_id: 1,
             toast_message: "Ready — click any shape or drag handles to connect".into(),
         }
@@ -955,6 +1124,20 @@ impl Dashboard for WhiteboardSpace {
             cx.notify();
         }));
 
+        let mermaid_btn = action::toolbar_button(
+            "wb-mermaid-panel",
+            IconName::FileText,
+            "Toggle live Mermaid export & loss report panel",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Mermaid")
+        .latched(self.show_mermaid_panel)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.show_mermaid_panel = !this.show_mermaid_panel;
+            cx.notify();
+        }));
+
         let export_svg_btn = action::toolbar_button(
             "wb-export-svg",
             IconName::Download,
@@ -991,6 +1174,7 @@ impl Dashboard for WhiteboardSpace {
                 .child(style_btn)
                 .child(snap_btn)
                 .child(guides_btn)
+                .child(mermaid_btn)
                 .child(export_svg_btn)
                 .child(reset_btn)
                 .into_any_element(),
