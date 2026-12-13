@@ -24,7 +24,8 @@ Living audit mapping every example on [`reactflow.dev/examples`](https://reactfl
 | Node Toolbar | **Done** | `FlowGraph::node_toolbar` floating action bar above selected node (`Overview`, `Flow Builder`) |
 | Rotatable Nodes | **Missing** | `FlowNode` has no `rotation` angle or rotation drag handle |
 | Easy Connect | **Missing** | Connections currently require snapping to a handle; whole-node easy-connect drop target not yet built |
-| Connection Limit | **Missing** | `HandleDef` has no `max_connections` cap yet |
+| Connection Limit | **Done** | `HandleDef::max_connections(limit)` enforced in `find_snap_target` & `is_valid_connection` (`gpui-flow#30`, `Edge Types`) |
+| Loose Connection Mode | **Done** | `FlowState::connection_mode = ConnectionMode::{Strict, Loose}` (`gpui-flow#30`, `Edge Types` `Mode: Strict/Loose` toggle) |
 | Intersections / Collisions | **Partial** | `FlowState::resolve_collisions` exists in `layout.rs`; no live drag-time intersection highlight API |
 | Shapes / Diagramming Nodes | **Done** | `NodeShape::{Rectangle, RoundedRect, Ellipse, Diamond, Text}` + shape-aware SVG export (`gpui-flow#29`) + 13th Space `Whiteboard` |
 | Delete Middle Node | **Missing** | Deleting a node removes incident edges; no reconnect-predecessors-to-successors helper yet |
@@ -32,7 +33,7 @@ Living audit mapping every example on [`reactflow.dev/examples`](https://reactfl
 ### Edges
 | React Flow Example | Status | Implementation / Gap Notes |
 | --- | --- | --- |
-| Edge Types (`bezier`, `smoothstep`, `straight`, `step`, `simplebezier`) | **Partial** | `Bezier`, `SmoothStep`, `Straight` done (`Edge Types` space); `SimpleBezier` & plain sharp `Step` missing |
+| Edge Types (`bezier`, `smoothstep`, `straight`, `step`, `simplebezier`) | **Done** | All 5 React Flow edge types (`Bezier`, `SimpleBezier`, `SmoothStep`, `Step`, `Straight`) in `gpui-flow#30` & `Edge Types` + `Inspector` |
 | Custom Edges & Edge Labels | **Done** | Midpoint label pills (`FlowEdge::label`), inline `×` delete, `Inspector` label presets |
 | Edge Markers | **Done** | `MarkerType::{None, ArrowClosed, ArrowOpen, Diamond}` on both `marker_start` and `marker_end` |
 | Floating Edges | **Done** | `FlowEdge::floating(true)` dynamically attaches to closest perimeter side (`Edge Types`) |

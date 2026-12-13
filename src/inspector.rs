@@ -38,58 +38,79 @@ pub fn render_inspector<V: 'static>(
 
     let body: AnyElement = if let Some(edge) = selected_edge {
         let edge_id = edge.id.clone();
-        let is_bezier = match edge.edge_type {
-            EdgeType::Bezier { .. } => true,
-            EdgeType::SmoothStep { .. } | EdgeType::Straight => false,
-        };
-        let is_step = match edge.edge_type {
-            EdgeType::SmoothStep { .. } => true,
-            EdgeType::Bezier { .. } | EdgeType::Straight => false,
-        };
-        let is_straight = match edge.edge_type {
-            EdgeType::Straight => true,
-            EdgeType::Bezier { .. } | EdgeType::SmoothStep { .. } => false,
-        };
+        let is_bezier = matches!(edge.edge_type, EdgeType::Bezier { .. });
+        let is_simple = matches!(edge.edge_type, EdgeType::SimpleBezier);
+        let is_smooth = matches!(edge.edge_type, EdgeType::SmoothStep { .. });
+        let is_step = matches!(edge.edge_type, EdgeType::Step { .. });
+        let is_straight = matches!(edge.edge_type, EdgeType::Straight);
         let current_width = edge.stroke_width.unwrap_or(2.0);
         let current_color = edge.color.unwrap_or(ACCENT_BLUE);
 
-        let curve_row = h_flex()
+        let curve_row = v_flex()
             .gap_1()
-            .child(segment_button(
-                "insp-bezier",
-                "Bezier",
-                is_bezier,
-                tokens,
-                state.clone(),
-                edge_id.clone(),
-                cx,
-                |e| e.edge_type = EdgeType::Bezier { curvature: 0.3 },
-            ))
-            .child(segment_button(
-                "insp-step",
-                "Smooth",
-                is_step,
-                tokens,
-                state.clone(),
-                edge_id.clone(),
-                cx,
-                |e| {
-                    e.edge_type = EdgeType::SmoothStep {
-                        border_radius: 12.0,
-                        offset: 22.0,
-                    };
-                },
-            ))
-            .child(segment_button(
-                "insp-straight",
-                "Straight",
-                is_straight,
-                tokens,
-                state.clone(),
-                edge_id.clone(),
-                cx,
-                |e| e.edge_type = EdgeType::Straight,
-            ));
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(segment_button(
+                        "insp-bezier",
+                        "Bezier",
+                        is_bezier,
+                        tokens,
+                        state.clone(),
+                        edge_id.clone(),
+                        cx,
+                        |e| e.edge_type = EdgeType::Bezier { curvature: 0.3 },
+                    ))
+                    .child(segment_button(
+                        "insp-simple",
+                        "Simple",
+                        is_simple,
+                        tokens,
+                        state.clone(),
+                        edge_id.clone(),
+                        cx,
+                        |e| e.edge_type = EdgeType::SimpleBezier,
+                    ))
+                    .child(segment_button(
+                        "insp-straight",
+                        "Straight",
+                        is_straight,
+                        tokens,
+                        state.clone(),
+                        edge_id.clone(),
+                        cx,
+                        |e| e.edge_type = EdgeType::Straight,
+                    )),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(segment_button(
+                        "insp-smooth",
+                        "Smooth",
+                        is_smooth,
+                        tokens,
+                        state.clone(),
+                        edge_id.clone(),
+                        cx,
+                        |e| {
+                            e.edge_type = EdgeType::SmoothStep {
+                                border_radius: 12.0,
+                                offset: 22.0,
+                            };
+                        },
+                    ))
+                    .child(segment_button(
+                        "insp-step",
+                        "Step 90°",
+                        is_step,
+                        tokens,
+                        state.clone(),
+                        edge_id.clone(),
+                        cx,
+                        |e| e.edge_type = EdgeType::Step { offset: 22.0 },
+                    )),
+            );
 
         let style_row = v_flex()
             .gap_1()
@@ -372,7 +393,7 @@ pub fn render_inspector<V: 'static>(
             .child(section("COLOR", swatch_row.into_any_element(), tokens))
             .child(
                 div()
-                    .p(px(8.0))
+                    .p(px(6.0))
                     .rounded(px(6.0))
                     .bg(tokens.pane)
                     .border_1()
@@ -495,8 +516,8 @@ fn segment_button<V: 'static>(
     let mut btn = div()
         .id(id)
         .cursor_pointer()
-        .px(px(8.0))
-        .py(px(5.0))
+        .px(px(7.0))
+        .py(px(3.5))
         .rounded(px(5.0))
         .border_1()
         .text_xs()
