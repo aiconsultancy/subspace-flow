@@ -1,0 +1,14 @@
+{
+  "title": "Cycling '74 Max / MSP Patcher Space - Multi-inlet Boxes, Audio Cords, Live Metro",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "/tmp/cap-max-before/before.png",
+      "label": "Before (Custom Nodes space)"
+    },
+    {
+      "image": "/tmp/cap-max-after/f03.png",
+      "label": "After (Max Patcher: hot/cold/MSP ports, live metro + meter~)"
+    }
+  ]
+}

@@ -68,6 +68,7 @@ fn descriptor() -> ProductDescriptor {
             board(spaces::computing::ID),
             board(spaces::validation::ID),
             board(spaces::whiteboard::ID),
+            board(spaces::max_patcher::ID),
         ],
         update: None,
     }
@@ -88,6 +89,7 @@ fn registrations() -> Vec<BoardRegistration> {
         BoardRegistration::new::<spaces::computing::ComputingSpace>(),
         BoardRegistration::new::<spaces::validation::ValidationSpace>(),
         BoardRegistration::new::<spaces::whiteboard::WhiteboardSpace>(),
+        BoardRegistration::new::<spaces::max_patcher::MaxPatcherSpace>(),
     ]
 }
 
