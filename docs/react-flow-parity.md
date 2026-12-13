@@ -89,6 +89,6 @@ Living audit mapping every example on [`reactflow.dev/examples`](https://reactfl
 | --- | --- | --- |
 | Built-in Shape Nodes (`Rectangle`, `RoundedRect`, `Ellipse`, `Diamond`, `Text`) + `NodeResizer` `min`/`max`/`keepAspectRatio` | **Done** | `gpui-flow#29` |
 | Whiteboard Space (freeform canvas, shape palette, color swatches, resize & connect) | **Done** | `subspace-flow#37` (`src/spaces/whiteboard.rs`) |
-| Mermaid Flowchart Export & Import + Loss Report + Round-Trip Tests | **Planned** | `whiteboard_mermaid.rs` |
+| Mermaid Flowchart Export & Import + Loss Report + Round-Trip Tests | **Done** | `subspace-flow#39` (`src/spaces/whiteboard_mermaid.rs` + 3 unit/round-trip tests + Whiteboard drawer) |
 | Excalidraw `.excalidraw` JSON Export & Import + Loss Report + Round-Trip Tests | **Planned** | `whiteboard_excalidraw.rs` |
 | Lossy Round-Trip Previews (`View as Mermaid` & `View as Excalidraw`) | **Planned** | Side-by-side / toggle live re-imported graph + loss report + source text |

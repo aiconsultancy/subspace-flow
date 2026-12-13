@@ -1,0 +1,15 @@
+{
+  "title": "Whiteboard — Mermaid Flowchart Export/Import & Explicit Loss Report",
+  "subtitle": "subspace-flow#39 · Twilight Two · Live flowchart LR source, explicit loss badges & round-trip import",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "/tmp/cap-wb-mermaid-before/before.png",
+      "label": "BEFORE (main) — Whiteboard shapes only, no Mermaid export/import"
+    },
+    {
+      "image": "/tmp/cap-wb-mermaid-after/after.png",
+      "label": "AFTER — Live Mermaid Export & Loss Report panel (6 lossy items + generated flowchart LR + Round-Trip Import)"
+    }
+  ]
+}
