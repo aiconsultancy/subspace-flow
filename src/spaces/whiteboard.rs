@@ -26,9 +26,16 @@ use crate::flow_space::{
     sync_flow_theme,
 };
 
+use crate::spaces::whiteboard_excalidraw::{export_to_excalidraw, import_from_excalidraw};
 use crate::spaces::whiteboard_mermaid::{export_to_mermaid, import_from_mermaid};
 
 pub const ID: &str = "whiteboard";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExportFormat {
+    Mermaid,
+    Excalidraw,
+}
 
 const SHAPE_PALETTE: &[(NodeShape, &str, &str, &str)] = &[
     (NodeShape::Rectangle, "rect", "Rectangle", "Sharp 90° box"),
@@ -99,7 +106,8 @@ pub struct WhiteboardSpace {
     connector_style: ConnectorStyle,
     snap_to_grid: bool,
     helper_lines_enabled: bool,
-    show_mermaid_panel: bool,
+    show_export_panel: bool,
+    export_format: ExportFormat,
     next_id: usize,
     toast_message: SharedString,
 }
@@ -551,14 +559,89 @@ impl WhiteboardSpace {
             .into_any_element()
     }
 
-    fn render_mermaid_panel(&self, tokens: &Tokens, cx: &mut Context<Self>) -> AnyElement {
+    fn render_export_panel(&self, tokens: &Tokens, cx: &mut Context<Self>) -> AnyElement {
         let snapshot = self.state.read(cx);
-        let exported = export_to_mermaid(&snapshot.nodes, &snapshot.edges);
-        let loss_count = exported.losses.len();
-        let source_for_save = exported.source.clone();
-        let source_for_import = exported.source.clone();
+        let (title, ext, file_path, source_text, losses) = match self.export_format {
+            ExportFormat::Mermaid => {
+                let exp = export_to_mermaid(&snapshot.nodes, &snapshot.edges);
+                (
+                    "MERMAID EXPORT",
+                    ".mmd",
+                    "/tmp/subspace-flow-whiteboard.mmd",
+                    exp.source,
+                    exp.losses,
+                )
+            }
+            ExportFormat::Excalidraw => {
+                let exp = export_to_excalidraw(&snapshot.nodes, &snapshot.edges);
+                (
+                    "EXCALIDRAW EXPORT",
+                    ".excalidraw",
+                    "/tmp/subspace-flow-whiteboard.excalidraw",
+                    exp.json,
+                    exp.losses,
+                )
+            }
+        };
+        let loss_count = losses.len();
+        let format = self.export_format;
+        let source_for_save = source_text.clone();
+        let source_for_import = source_text.clone();
+        let preview_text: String = source_text.lines().take(24).collect::<Vec<_>>().join("\n");
 
-        let loss_rows = exported.losses.iter().map(|loss| {
+        let tab_mmd = div()
+            .id("wb-tab-mmd")
+            .cursor_pointer()
+            .px(px(8.0))
+            .py(px(3.0))
+            .rounded(px(5.0))
+            .bg(if format == ExportFormat::Mermaid {
+                tokens.button_on
+            } else {
+                tokens.pane
+            })
+            .border_1()
+            .border_color(if format == ExportFormat::Mermaid {
+                rgb(ACCENT_BLUE).into()
+            } else {
+                tokens.line
+            })
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(tokens.fg_strong)
+            .child("Mermaid")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.export_format = ExportFormat::Mermaid;
+                cx.notify();
+            }));
+
+        let tab_exc = div()
+            .id("wb-tab-exc")
+            .cursor_pointer()
+            .px(px(8.0))
+            .py(px(3.0))
+            .rounded(px(5.0))
+            .bg(if format == ExportFormat::Excalidraw {
+                tokens.button_on
+            } else {
+                tokens.pane
+            })
+            .border_1()
+            .border_color(if format == ExportFormat::Excalidraw {
+                rgb(ACCENT_BLUE).into()
+            } else {
+                tokens.line
+            })
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(tokens.fg_strong)
+            .child("Excalidraw")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.export_format = ExportFormat::Excalidraw;
+                cx.notify();
+            }));
+
+        let loss_rows = losses.iter().map(|loss| {
             h_flex()
                 .gap_1p5()
                 .items_start()
@@ -584,7 +667,7 @@ impl WhiteboardSpace {
         });
 
         let save_btn = div()
-            .id("wb-save-mmd")
+            .id("wb-save-export")
             .cursor_pointer()
             .px(px(8.0))
             .py(px(4.0))
@@ -596,18 +679,17 @@ impl WhiteboardSpace {
             .text_xs()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(tokens.fg_strong)
-            .child("Save .mmd")
+            .child(format!("Save {ext}"))
             .on_click(cx.listener(move |this, _, _, cx| {
-                let path = "/tmp/subspace-flow-whiteboard.mmd";
-                this.toast_message = match std::fs::write(path, source_for_save.as_bytes()) {
-                    Ok(()) => format!("Saved Mermaid ({} bytes) → {path}", source_for_save.len()).into(),
+                this.toast_message = match std::fs::write(file_path, source_for_save.as_bytes()) {
+                    Ok(()) => format!("Saved ({} bytes) → {file_path}", source_for_save.len()).into(),
                     Err(err) => format!("Save failed: {err}").into(),
                 };
                 cx.notify();
             }));
 
         let import_btn = div()
-            .id("wb-import-mmd")
+            .id("wb-import-export")
             .cursor_pointer()
             .px(px(8.0))
             .py(px(4.0))
@@ -621,26 +703,34 @@ impl WhiteboardSpace {
             .text_color(tokens.fg_strong)
             .child("Round-Trip Import")
             .on_click(cx.listener(move |this, _, _, cx| {
-                let imported = import_from_mermaid(&source_for_import);
-                let n = imported.nodes.len();
-                let e = imported.edges.len();
-                let skipped = imported.losses.len();
+                let (nodes, edges, skipped, name) = match format {
+                    ExportFormat::Mermaid => {
+                        let imp = import_from_mermaid(&source_for_import);
+                        (imp.nodes, imp.edges, imp.losses.len(), "Mermaid")
+                    }
+                    ExportFormat::Excalidraw => {
+                        let imp = import_from_excalidraw(&source_for_import);
+                        (imp.nodes, imp.edges, imp.losses.len(), "Excalidraw")
+                    }
+                };
+                let n = nodes.len();
+                let e = edges.len();
                 this.state.update(cx, |state, cx| {
                     state.push_undo();
-                    state.set_nodes(imported.nodes);
-                    state.set_edges(imported.edges);
+                    state.set_nodes(nodes);
+                    state.set_edges(edges);
                     state.fit_view(48.0, DEFAULT_FIT_WIDTH - 480.0, DEFAULT_FIT_HEIGHT);
                     cx.notify();
                 });
                 this.toast_message = format!(
-                    "Re-imported Mermaid ({n} shapes, {e} edges, {skipped} skipped) — Cmd+Z to restore"
+                    "Re-imported {name} ({n} shapes, {e} edges, {skipped} notes) — Cmd+Z to restore"
                 )
                 .into();
                 cx.notify();
             }));
 
         v_flex()
-            .w(px(286.0))
+            .w(px(292.0))
             .h_full()
             .bg(tokens.sidebar)
             .border_l_1()
@@ -656,7 +746,7 @@ impl WhiteboardSpace {
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(tokens.fg_strong)
-                            .child("MERMAID EXPORT"),
+                            .child(title),
                     )
                     .child(
                         div()
@@ -670,13 +760,14 @@ impl WhiteboardSpace {
                             .child(format!("{loss_count} lossy items")),
                     ),
             )
+            .child(h_flex().gap_1().child(tab_mmd).child(tab_exc))
             .child(h_flex().gap_1p5().child(save_btn).child(import_btn))
             .child(
                 div()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(tokens.muted)
-                    .child("WHAT IS LOST IN MERMAID"),
+                    .child("WHAT IS LOST IN THIS FORMAT"),
             )
             .child(
                 v_flex()
@@ -693,11 +784,12 @@ impl WhiteboardSpace {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(tokens.muted)
-                    .child("GENERATED SOURCE (.mmd)"),
+                    .child(format!("GENERATED SOURCE ({ext})")),
             )
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .p(px(8.0))
                     .rounded(px(6.0))
                     .bg(tokens.pane)
@@ -705,7 +797,7 @@ impl WhiteboardSpace {
                     .border_color(tokens.line)
                     .text_xs()
                     .text_color(tokens.fg_strong)
-                    .child(exported.source),
+                    .child(preview_text),
             )
             .into_any_element()
     }
@@ -959,8 +1051,8 @@ impl Render for WhiteboardSpace {
                 &tokens,
             ));
 
-        if self.show_mermaid_panel {
-            layout = layout.child(self.render_mermaid_panel(&tokens, cx));
+        if self.show_export_panel {
+            layout = layout.child(self.render_export_panel(&tokens, cx));
         }
 
         layout
@@ -1053,7 +1145,8 @@ impl Dashboard for WhiteboardSpace {
             connector_style: ConnectorStyle::SmoothStep,
             snap_to_grid: false,
             helper_lines_enabled: true,
-            show_mermaid_panel: true,
+            show_export_panel: true,
+            export_format: ExportFormat::Excalidraw,
             next_id: 1,
             toast_message: "Ready — click any shape or drag handles to connect".into(),
         }
@@ -1124,17 +1217,17 @@ impl Dashboard for WhiteboardSpace {
             cx.notify();
         }));
 
-        let mermaid_btn = action::toolbar_button(
-            "wb-mermaid-panel",
+        let export_panel_btn = action::toolbar_button(
+            "wb-export-panel",
             IconName::FileText,
-            "Toggle live Mermaid export & loss report panel",
+            "Toggle live Mermaid / Excalidraw export & loss report drawer",
             (Intent::Neutral, false),
             cx,
         )
-        .label("Mermaid")
-        .latched(self.show_mermaid_panel)
+        .label("Export / Loss")
+        .latched(self.show_export_panel)
         .on_click(cx.listener(|this, _, _, cx| {
-            this.show_mermaid_panel = !this.show_mermaid_panel;
+            this.show_export_panel = !this.show_export_panel;
             cx.notify();
         }));
 
@@ -1174,7 +1267,7 @@ impl Dashboard for WhiteboardSpace {
                 .child(style_btn)
                 .child(snap_btn)
                 .child(guides_btn)
-                .child(mermaid_btn)
+                .child(export_panel_btn)
                 .child(export_svg_btn)
                 .child(reset_btn)
                 .into_any_element(),
