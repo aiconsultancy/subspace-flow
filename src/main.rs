@@ -67,6 +67,7 @@ fn descriptor() -> ProductDescriptor {
             board(spaces::workflows::ID),
             board(spaces::computing::ID),
             board(spaces::validation::ID),
+            board(spaces::whiteboard::ID),
         ],
         update: None,
     }
@@ -86,6 +87,7 @@ fn registrations() -> Vec<BoardRegistration> {
         BoardRegistration::new::<spaces::workflows::WorkflowsSpace>(),
         BoardRegistration::new::<spaces::computing::ComputingSpace>(),
         BoardRegistration::new::<spaces::validation::ValidationSpace>(),
+        BoardRegistration::new::<spaces::whiteboard::WhiteboardSpace>(),
     ]
 }
 
