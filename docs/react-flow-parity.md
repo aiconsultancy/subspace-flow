@@ -91,4 +91,4 @@ Living audit mapping every example on [`reactflow.dev/examples`](https://reactfl
 | Whiteboard Space (freeform canvas, shape palette, color swatches, resize & connect) | **Done** | `subspace-flow#37` (`src/spaces/whiteboard.rs`) |
 | Mermaid Flowchart Export & Import + Loss Report + Round-Trip Tests | **Done** | `subspace-flow#39` (`src/spaces/whiteboard_mermaid.rs` + 3 unit/round-trip tests + Whiteboard drawer) |
 | Excalidraw `.excalidraw` JSON Export & Import + Loss Report + Round-Trip Tests | **Done** | `subspace-flow#41` (`src/spaces/whiteboard_excalidraw.rs` + 3 unit/round-trip tests + Whiteboard drawer) |
-| Lossy Round-Trip Previews (`View as Mermaid` & `View as Excalidraw`) | **Planned** | Side-by-side / toggle live re-imported graph + loss report + source text |
+| Lossy Round-Trip Previews (`View as Mermaid` & `View as Excalidraw`) | **Done** | `subspace-flow#42` (non-destructive live re-imported `FlowGraph` preview + loss report + source text) |

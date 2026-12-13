@@ -1,0 +1,15 @@
+{
+  "title": "Whiteboard — Lossy Round-Trip Previews (View as Mermaid & View as Excalidraw)",
+  "subtitle": "subspace-flow#42 · Twilight Two · Non-destructive round-trip preview showing exact visual loss before export",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "/tmp/cap-wb-preview-before/before.png",
+      "label": "BEFORE (Canvas) — 8 nodes incl. 2 free-standing text notes, custom colors & freeform positions"
+    },
+    {
+      "image": "/tmp/cap-wb-preview-after/after.png",
+      "label": "AFTER (View as Mermaid) — Re-imported 6-node auto-layout, text dropped, 5 lossy items + .mmd source"
+    }
+  ]
+}
