@@ -1,0 +1,15 @@
+{
+  "title": "Contextual Zoom (LOD), Dynamic Handles & Standalone PNG Export",
+  "subtitle": "gpui-flow#38 + subspace-flow#50 · Twilight Two · Zoom-threshold LOD pills (<75% zoom), Flip Handles & FlowState::export_png",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "/tmp/cap-w15-before/before.png",
+      "label": "BEFORE (main) — Full verbose cards even when zoomed out to 45%"
+    },
+    {
+      "image": "/tmp/cap-w15-after/after.png",
+      "label": "AFTER — Contextual Zoom LOD switches to clean compact pills below 75% zoom (full detail >= 75%)"
+    }
+  ]
+}

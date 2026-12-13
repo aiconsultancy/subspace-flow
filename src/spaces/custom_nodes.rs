@@ -482,6 +482,31 @@ impl Dashboard for CustomNodesSpace {
             this.cycle_swatch(cx);
         }));
 
+        let flip_handles_btn = action::toolbar_button(
+            "custom-nodes-flip-handles",
+            IconName::GitBranch,
+            "Dynamically reposition Turbo Pipeline handles (Left/Right <-> Top/Bottom)",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Flip Handles")
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.state.update(cx, |state, cx| {
+                if let Some(node) = state.get_node_mut(&"turbo-router".into()) {
+                    for handle in &mut node.handles {
+                        handle.position = match handle.position {
+                            HandlePosition::Left => HandlePosition::Top,
+                            HandlePosition::Top => HandlePosition::Right,
+                            HandlePosition::Right => HandlePosition::Bottom,
+                            HandlePosition::Bottom => HandlePosition::Left,
+                        };
+                    }
+                }
+                cx.notify();
+            });
+            cx.notify();
+        }));
+
         let reset_btn = action::toolbar_button(
             "custom-nodes-reset",
             IconName::RotateCcw,
@@ -498,6 +523,7 @@ impl Dashboard for CustomNodesSpace {
             h_flex()
                 .gap_1()
                 .child(swatch_btn)
+                .child(flip_handles_btn)
                 .child(reset_btn)
                 .into_any_element(),
         )

@@ -241,20 +241,36 @@ impl Dashboard for StressSpace {
             flow_state
         });
 
+        let st_a = state.clone();
+        let st_b = state.clone();
+        let st_c = state.clone();
+        let st_d = state.clone();
         let flow = cx.new(|cx| {
             FlowGraph::new(state.clone(), cx)
                 .bg_pattern(BackgroundPattern::Dots)
-                .node_renderer("cell_a", |node, _w, cx| {
-                    render_accent_node(node, ACCENT_BLUE, "BATCH A", None, cx)
+                .node_renderer("cell_a", move |node, _w, cx| {
+                    render_lod_node(node, ACCENT_BLUE, "BATCH A", st_a.read(cx).viewport.zoom, cx)
                 })
-                .node_renderer("cell_b", |node, _w, cx| {
-                    render_accent_node(node, ACCENT_EMERALD, "BATCH B", None, cx)
+                .node_renderer("cell_b", move |node, _w, cx| {
+                    render_lod_node(
+                        node,
+                        ACCENT_EMERALD,
+                        "BATCH B",
+                        st_b.read(cx).viewport.zoom,
+                        cx,
+                    )
                 })
-                .node_renderer("cell_c", |node, _w, cx| {
-                    render_accent_node(node, ACCENT_VIOLET, "BATCH C", None, cx)
+                .node_renderer("cell_c", move |node, _w, cx| {
+                    render_lod_node(
+                        node,
+                        ACCENT_VIOLET,
+                        "BATCH C",
+                        st_c.read(cx).viewport.zoom,
+                        cx,
+                    )
                 })
-                .default_renderer(|node, _w, cx| {
-                    render_accent_node(node, ACCENT_CYAN, "NODE", None, cx)
+                .default_renderer(move |node, _w, cx| {
+                    render_lod_node(node, ACCENT_CYAN, "NODE", st_d.read(cx).viewport.zoom, cx)
                 })
         });
 
@@ -360,5 +376,41 @@ impl Dashboard for StressSpace {
 
     fn reload(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.set_scale(self.scale, cx);
+    }
+}
+
+/// Contextual Zoom (LOD): renders compact minimalist pills below 75% zoom and
+/// full detail cards with flow coordinates at >= 75% zoom.
+fn render_lod_node(
+    node: &FlowNode,
+    accent: u32,
+    badge: &str,
+    zoom: f32,
+    cx: &App,
+) -> AnyElement {
+    if zoom < 0.75 {
+        let tokens = subspace_framework::dashboard::Tokens::current(cx);
+        gpui_kit::div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1p5()
+            .child(
+                gpui_kit::div()
+                    .w(gpui_kit::px(6.0))
+                    .h(gpui_kit::px(6.0))
+                    .rounded_full()
+                    .bg(gpui_kit::rgb(accent)),
+            )
+            .child(
+                gpui_kit::div()
+                    .text_xs()
+                    .text_color(tokens.fg_strong)
+                    .child(node.label.clone()),
+            )
+            .into_any_element()
+    } else {
+        let coords = format!("({:.0}, {:.0}) · LOD full", node.position.x, node.position.y);
+        render_accent_node(node, accent, badge, Some(&coords), cx)
     }
 }
