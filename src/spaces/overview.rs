@@ -415,6 +415,23 @@ impl Dashboard for OverviewSpace {
             cx.notify();
         }));
 
+        let focus_next_btn = action::toolbar_button(
+            "overview-focus-next",
+            IconName::Crosshair,
+            "Cycle visible keyboard focus across nodes and edges (Tab / Shift+Tab)",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Focus Next")
+        .latched(self.state.read(cx).focused_element.is_some())
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.state.update(cx, |state, cx| {
+                state.focus_next_element(false);
+                cx.notify();
+            });
+            cx.notify();
+        }));
+
         let menu_btn = action::toolbar_button(
             "overview-ctx-menu",
             IconName::Menu,
@@ -453,6 +470,7 @@ impl Dashboard for OverviewSpace {
                 .child(box_select_btn)
                 .child(scroll_btn)
                 .child(extent_btn)
+                .child(focus_next_btn)
                 .child(menu_btn)
                 .child(inspector_btn)
                 .child(fit_btn)
