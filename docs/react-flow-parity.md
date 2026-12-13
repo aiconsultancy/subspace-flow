@@ -15,7 +15,7 @@ Living audit mapping every example on [`reactflow.dev/examples`](https://reactfl
 | Custom Nodes | **Done** | `Custom Nodes` space (`src/spaces/custom_nodes.rs`) with live sliders, color picker, text input, status badges |
 | Update Node | **Done** | `Custom Nodes` & `Computing Flows` live node data/label updates (`set_node_label`) |
 | Stress Test | **Done** | `Stress Test` space (`src/spaces/stress.rs`) — 120-node grid with Focus Node jump & interactive minimap |
-| Drag Handle | **Missing** | Entire node body drags when `draggable: true`; no restricted drag-handle sub-region yet |
+| Drag Handle | **Done** | `FlowNode::drag_handle_height(px)` & `can_start_drag_at(local_y)` (`gpui-flow#35`) + tactile `⋮⋮ DRAG HANDLE` bar in `Custom Nodes` |
 | Moving Handles / Dynamic Handles | **Partial** | `FlowNode::handles` supports dynamic handle vectors & IDs; no live handle-reposition demo |
 | Hidden Nodes | **Done** | `FlowNode::hidden` & `FlowEdge::hidden` + `Hide Blocked` toggle in `Edge Types` (`subspace-flow#43`) & Expand/Collapse in `Mind Map` |
 | Add Node on Edge Drop | **Done** | `gpui-flow#28` (`FlowGraph::on_connect_end_on_pane`) + `Flow Builder` (`src/spaces/builder.rs`) |

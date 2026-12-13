@@ -57,7 +57,8 @@ impl CustomNodesSpace {
             FlowNode::new("oscillator", 320.0, 40.0)
                 .label("Oscillator 440Hz")
                 .node_type("synth")
-                .size(210.0, 96.0)
+                .size(210.0, 108.0)
+                .drag_handle_height(30.0)
                 .handles(vec![
                     HandleDef::target(HandlePosition::Left),
                     HandleDef::source(HandlePosition::Right),
@@ -272,10 +273,29 @@ impl Dashboard for CustomNodesSpace {
                         .w(px(185.0))
                         .child(
                             div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(ACCENT_CYAN))
-                                .child("AUDIO / OSC"),
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .bg(tokens.surface)
+                                .border_1()
+                                .border_color(tokens.line)
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(ACCENT_CYAN))
+                                        .child("⋮⋮ DRAG HANDLE"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(tokens.muted)
+                                        .child("OSC"),
+                                ),
                         )
                         .child(
                             div()

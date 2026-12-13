@@ -871,4 +871,16 @@ mod tests {
         assert_eq!(s.viewport.x, 200.0);
         assert_eq!(s.viewport.zoom, 1.5);
     }
+
+    #[test]
+    fn drag_handle_restricts_drag_start_to_header_strip() {
+        let normal = FlowNode::new("n", 0.0, 0.0);
+        assert!(normal.can_start_drag_at(10.0));
+        assert!(normal.can_start_drag_at(80.0));
+
+        let restricted = FlowNode::new("r", 0.0, 0.0).drag_handle_height(28.0);
+        assert!(restricted.can_start_drag_at(12.0));
+        assert!(restricted.can_start_drag_at(28.0));
+        assert!(!restricted.can_start_drag_at(40.0));
+    }
 }
