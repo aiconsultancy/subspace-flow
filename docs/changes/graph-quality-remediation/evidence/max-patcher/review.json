@@ -1,0 +1,11 @@
+{
+  "title": "max-patcher · graph remediation",
+  "panels": [
+    {
+      "image": "before.png"
+    },
+    {
+      "image": "after.png"
+    }
+  ]
+}

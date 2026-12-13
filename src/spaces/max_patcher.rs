@@ -5,6 +5,7 @@
 //! → `*~` → `ezdac~` + `meter~` simulation.
 
 use std::cell::Cell;
+use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -41,8 +42,6 @@ const MAX_MSG_BG: u32 = 0x343842;
 const MAX_BORDER: u32 = 0x525866;
 const MAX_LED_GREEN: u32 = 0x22c55e;
 const MAX_LED_RED: u32 = 0xef4444;
-
-const MAX_SCALE_NOTES: &[f32] = &[220.0, 261.6, 293.7, 329.6, 392.0, 440.0, 523.3, 659.3];
 
 #[derive(Clone, Copy)]
 enum MaxTemplate {
@@ -111,13 +110,162 @@ impl MaxTemplate {
     }
 }
 
-/// Pure step computation for the live Max patcher (`counter 0 7` → musical frequency & meter level).
-pub fn max_step_values(step: usize) -> (usize, f32, u8) {
-    let idx = step % MAX_SCALE_NOTES.len();
-    let freq = MAX_SCALE_NOTES[idx];
-    // Normalized meter level 1..=8
-    let level = (3 + ((idx * 3 + 2) % 6)) as u8;
-    (idx, freq, level)
+#[derive(Clone, Copy)]
+enum PatchMessage {
+    Bang,
+    Number(f32),
+}
+
+fn send_patch_message(
+    state: &mut FlowState,
+    source: &str,
+    message: PatchMessage,
+    counter: &mut usize,
+) {
+    if !state.nodes.iter().any(|node| node.id.as_ref() == source) {
+        return;
+    }
+    let mut queue = VecDeque::from([(
+        source.to_string(),
+        message,
+        HashSet::from([source.to_string()]),
+    )]);
+    while let Some((source, message, path)) = queue.pop_front() {
+        let targets: Vec<_> = state
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.source.as_ref() == source
+                    && edge.source_handle.as_deref().unwrap_or("out-0") == "out-0"
+            })
+            .filter(|edge| edge.target_handle.as_deref().unwrap_or("in-0") == "in-0")
+            .map(|edge| edge.target.clone())
+            .collect();
+        for target in targets {
+            if path.contains(target.as_ref()) {
+                continue;
+            }
+            let Some(node) = state.get_node_mut(&target) else {
+                continue;
+            };
+            let label = node.label.to_string();
+            let output = match node.node_type.as_deref() {
+                Some("max-bang") => Some(PatchMessage::Bang),
+                Some("max-number" | "max-flonum") => match message {
+                    PatchMessage::Number(value) => {
+                        node.label = format!("{value:.1}").into();
+                        Some(message)
+                    }
+                    PatchMessage::Bang => label.parse().ok().map(PatchMessage::Number),
+                },
+                Some("max-object") => {
+                    let parts: Vec<_> = label.split_whitespace().collect();
+                    match parts.as_slice() {
+                        ["counter", low, high] => {
+                            let low = low.parse::<usize>().unwrap_or(0);
+                            let high = high.parse::<usize>().unwrap_or(7).max(low);
+                            *counter = if *counter >= high { low } else { *counter + 1 };
+                            Some(PatchMessage::Number(*counter as f32))
+                        }
+                        ["scale", a, b, c, d] => match message {
+                            PatchMessage::Number(value) => {
+                                match (
+                                    a.parse::<f32>(),
+                                    b.parse::<f32>(),
+                                    c.parse::<f32>(),
+                                    d.parse::<f32>(),
+                                ) {
+                                    (Ok(a), Ok(b), Ok(c), Ok(d)) if b != a => Some(
+                                        PatchMessage::Number(c + (value - a) * (d - c) / (b - a)),
+                                    ),
+                                    // Invalid scale syntax has no simulated output.
+                                    _ => None,
+                                }
+                            }
+                            PatchMessage::Bang => None,
+                        },
+                        ["+", amount] => match (message, amount.parse::<f32>()) {
+                            (PatchMessage::Number(value), Ok(amount)) => {
+                                Some(PatchMessage::Number(value + amount))
+                            }
+                            // Bangs and invalid arithmetic arguments are unsupported.
+                            _ => None,
+                        },
+                        // Other Max objects are visual-only in this simulation.
+                        _ => None,
+                    }
+                }
+                Some("max-msp") if label.starts_with("cycle~") => {
+                    if let PatchMessage::Number(value) = message {
+                        node.label = format!("cycle~ {value:.1}").into();
+                    }
+                    None
+                }
+                // Audio sinks, messages and unimplemented objects do not forward control input.
+                Some(_) | None => None,
+            };
+            if let Some(output) = output {
+                let mut path = path.clone();
+                path.insert(target.to_string());
+                queue.push_back((target.to_string(), output, path));
+            }
+        }
+    }
+}
+
+fn patch_signal(state: &FlowState, id: &str) -> f32 {
+    fn visit(state: &FlowState, id: &str, visiting: &mut HashSet<String>) -> f32 {
+        if !visiting.insert(id.to_string()) {
+            return 0.0;
+        }
+        let Some(node) = state.nodes.iter().find(|node| node.id.as_ref() == id) else {
+            return 0.0;
+        };
+        let signal =
+            if node.node_type.as_deref() == Some("max-msp") && node.label.starts_with("cycle~") {
+                1.0
+            } else if node.label.starts_with("*~")
+                || node.node_type.as_deref() == Some("max-meter")
+                || node.node_type.as_deref() == Some("max-dac")
+            {
+                let mut signal = 0.0;
+                for edge in state.edges.iter().filter(|edge| edge.target == node.id) {
+                    let inlet = edge.target_handle.as_deref().unwrap_or("in-0");
+                    if inlet == "in-0" || inlet == "in-l" || inlet == "in-r" {
+                        signal += visit(state, &edge.source, visiting);
+                    }
+                }
+                if node.label.starts_with("*~") {
+                    let gain = state
+                        .edges
+                        .iter()
+                        .filter(|edge| {
+                            edge.target == node.id && edge.target_handle.as_deref() == Some("in-1")
+                        })
+                        .find_map(|edge| state.get_node(&edge.source)?.label.parse::<f32>().ok())
+                        .or_else(|| node.label.split_whitespace().nth(1)?.parse::<f32>().ok())
+                        .unwrap_or(0.0);
+                    signal *= gain;
+                }
+                signal
+            } else {
+                0.0
+            };
+        visiting.remove(id);
+        signal
+    }
+    visit(state, id, &mut HashSet::new())
+}
+
+fn send_counted_message(
+    state: &mut FlowState,
+    source: &str,
+    message: PatchMessage,
+    counter: &Cell<usize>,
+) {
+    let mut value = counter.get();
+    send_patch_message(state, source, message, &mut value);
+    counter.set(value);
 }
 
 pub struct MaxPatcherSpace {
@@ -130,7 +278,6 @@ pub struct MaxPatcherSpace {
     bang_lit: Rc<Cell<bool>>,
     step_count: Rc<Cell<usize>>,
     freq_hz: Rc<Cell<f32>>,
-    meter_level: Rc<Cell<u8>>,
     next_id: usize,
     toast_message: SharedString,
 }
@@ -260,7 +407,7 @@ impl MaxPatcherSpace {
                         .color(MAX_HOT_INLET),
                 ]),
             FlowNode::new("max-flonum", 426.0, 128.0)
-                .label("440.0 Hz")
+                .label("440.0")
                 .node_type("max-flonum")
                 .size(118.0, 34.0)
                 .handles(vec![
@@ -469,17 +616,19 @@ impl MaxPatcherSpace {
     }
 
     fn pulse_step(&mut self, cx: &mut Context<Self>) {
-        let next = self.step_count.get() + 1;
-        let (idx, freq, level) = max_step_values(next);
-        self.step_count.set(next);
-        self.freq_hz.set(freq);
-        self.meter_level.set(level);
-        self.bang_lit.set(true);
+        self.pulse_from("max-bang", cx);
+    }
 
+    fn pulse_from(&mut self, source: &str, cx: &mut Context<Self>) {
+        self.bang_lit.set(true);
         self.state.update(cx, |s, cx| {
-            s.set_node_label(&"max-int".into(), format!("{idx}"));
-            s.set_node_label(&"max-flonum".into(), format!("{freq:.1} Hz"));
-            s.set_node_label(&"max-cycle".into(), format!("cycle~ {freq:.1}"));
+            send_counted_message(s, source, PatchMessage::Bang, &self.step_count);
+            if let Some(freq) = s
+                .get_node(&"max-cycle".into())
+                .and_then(|node| node.label.split_whitespace().nth(1)?.parse::<f32>().ok())
+            {
+                self.freq_hz.set(freq);
+            }
             cx.notify();
         });
         self.flow.update(cx, |_, cx| cx.notify());
@@ -487,16 +636,29 @@ impl MaxPatcherSpace {
     }
 
     fn inject_freq(&mut self, freq: f32, cx: &mut Context<Self>) {
-        self.freq_hz.set(freq);
-        self.meter_level.set(6);
-        self.bang_lit.set(true);
+        let source = format!("max-msg-{freq:.0}");
+        let Some(freq) = self
+            .state
+            .read(cx)
+            .get_node(&source.clone().into())
+            .and_then(|node| node.label.parse::<f32>().ok())
+        else {
+            self.toast_message = "Preset message is missing or is not numeric".into();
+            cx.notify();
+            return;
+        };
         self.state.update(cx, |s, cx| {
-            s.set_node_label(&"max-flonum".into(), format!("{freq:.1} Hz"));
-            s.set_node_label(&"max-cycle".into(), format!("cycle~ {freq:.1}"));
+            send_counted_message(s, &source, PatchMessage::Number(freq), &self.step_count);
+            if let Some(freq) = s
+                .get_node(&"max-cycle".into())
+                .and_then(|node| node.label.split_whitespace().nth(1)?.parse::<f32>().ok())
+            {
+                self.freq_hz.set(freq);
+            }
             cx.notify();
         });
         self.flow.update(cx, |_, cx| cx.notify());
-        self.toast_message = format!("Sent message {freq:.1} → cycle~").into();
+        self.toast_message = format!("Sent {freq:.1} through preset's current patch cords").into();
         cx.notify();
     }
 
@@ -619,7 +781,6 @@ impl MaxPatcherSpace {
         let (nodes, edges) = Self::initial_graph();
         self.step_count.set(0);
         self.freq_hz.set(440.0);
-        self.meter_level.set(5);
         self.running.set(true);
         self.next_id = 1;
         self.state.update(cx, |s, cx| {
@@ -669,30 +830,37 @@ impl MaxPatcherSpace {
                                         .text_color(tokens.fg_strong)
                                         .child(tpl.title()),
                                 )
-                                .child(div().text_xs().text_color(tokens.muted).child(tpl.subtitle())),
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(tokens.muted)
+                                        .child(tpl.subtitle()),
+                                ),
                         ),
                 )
         });
 
-        let freq_presets = h_flex().gap_1().children([220.0f32, 440.0, 660.0].into_iter().map(|hz| {
-            div()
-                .id(SharedString::from(format!("max-preset-{hz:.0}")))
-                .cursor_pointer()
-                .px(px(8.0))
-                .py(px(4.0))
-                .rounded(px(9.0))
-                .bg(rgb(MAX_MSG_BG))
-                .border_1()
-                .border_color(rgb(MAX_BORDER))
-                .hover(|s| s.border_color(rgb(MAX_HOT_INLET)))
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(0xf8fafc))
-                .child(format!("{hz:.0}"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.inject_freq(hz, cx);
-                }))
-        }));
+        let freq_presets = h_flex()
+            .gap_1()
+            .children([220.0f32, 440.0, 660.0].into_iter().map(|hz| {
+                div()
+                    .id(SharedString::from(format!("max-preset-{hz:.0}")))
+                    .cursor_pointer()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(9.0))
+                    .bg(rgb(MAX_MSG_BG))
+                    .border_1()
+                    .border_color(rgb(MAX_BORDER))
+                    .hover(|s| s.border_color(rgb(MAX_HOT_INLET)))
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(0xf8fafc))
+                    .child(format!("{hz:.0}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.inject_freq(hz, cx);
+                    }))
+            }));
 
         v_flex()
             .w(px(214.0))
@@ -759,14 +927,6 @@ fn legend_row(color: u32, text: &'static str, tokens: &Tokens) -> AnyElement {
 }
 
 fn render_max_object_box(node: &FlowNode, is_msp: bool) -> AnyElement {
-    let w = node
-        .width
-        .or_else(|| node.measured_width.map(|p| p.as_f32()))
-        .unwrap_or(140.0);
-    let h = node
-        .height
-        .or_else(|| node.measured_height.map(|p| p.as_f32()))
-        .unwrap_or(38.0);
     let border = if node.selected {
         rgb(0x3b82f6)
     } else if is_msp {
@@ -776,8 +936,8 @@ fn render_max_object_box(node: &FlowNode, is_msp: bool) -> AnyElement {
     };
 
     v_flex()
-        .w(px(w))
-        .h(px(h))
+        .size_full()
+        .overflow_hidden()
         .bg(rgb(MAX_BOX_BG))
         .border_1()
         .border_color(border)
@@ -819,17 +979,9 @@ fn render_max_object_box(node: &FlowNode, is_msp: bool) -> AnyElement {
 }
 
 fn render_max_message(node: &FlowNode) -> AnyElement {
-    let w = node
-        .width
-        .or_else(|| node.measured_width.map(|p| p.as_f32()))
-        .unwrap_or(68.0);
-    let h = node
-        .height
-        .or_else(|| node.measured_height.map(|p| p.as_f32()))
-        .unwrap_or(32.0);
     div()
-        .w(px(w))
-        .h(px(h))
+        .size_full()
+        .overflow_hidden()
         .rounded(px(10.0))
         .bg(rgb(MAX_MSG_BG))
         .border_1()
@@ -858,14 +1010,10 @@ fn render_max_bang(node: &FlowNode, lit: bool) -> AnyElement {
     } else {
         rgb(MAX_RAIL_BG)
     };
-    let ring_border = if lit {
-        rgb(0xfdba74)
-    } else {
-        rgb(0x94a3b8)
-    };
+    let ring_border = if lit { rgb(0xfdba74) } else { rgb(0x94a3b8) };
     div()
-        .w(px(46.0))
-        .h(px(46.0))
+        .size_full()
+        .overflow_hidden()
         .rounded(px(4.0))
         .bg(rgb(MAX_BOX_BG))
         .border_1()
@@ -890,8 +1038,8 @@ fn render_max_bang(node: &FlowNode, lit: bool) -> AnyElement {
 
 fn render_max_toggle(node: &FlowNode, on: bool) -> AnyElement {
     div()
-        .w(px(46.0))
-        .h(px(46.0))
+        .size_full()
+        .overflow_hidden()
         .rounded(px(4.0))
         .bg(rgb(MAX_BOX_BG))
         .border_1()
@@ -920,17 +1068,9 @@ fn render_max_toggle(node: &FlowNode, on: bool) -> AnyElement {
 }
 
 fn render_max_number(node: &FlowNode, is_float: bool) -> AnyElement {
-    let w = node
-        .width
-        .or_else(|| node.measured_width.map(|p| p.as_f32()))
-        .unwrap_or(84.0);
-    let h = node
-        .height
-        .or_else(|| node.measured_height.map(|p| p.as_f32()))
-        .unwrap_or(32.0);
     h_flex()
-        .w(px(w))
-        .h(px(h))
+        .size_full()
+        .overflow_hidden()
         .px(px(8.0))
         .gap_1p5()
         .items_center()
@@ -966,8 +1106,8 @@ fn render_max_number(node: &FlowNode, is_float: bool) -> AnyElement {
 
 fn render_max_dac(node: &FlowNode, active: bool) -> AnyElement {
     v_flex()
-        .w(px(72.0))
-        .h(px(62.0))
+        .size_full()
+        .overflow_hidden()
         .rounded(px(6.0))
         .bg(rgb(MAX_BOX_BG))
         .border_2()
@@ -992,12 +1132,7 @@ fn render_max_dac(node: &FlowNode, active: bool) -> AnyElement {
                 })
                 .child(if active { "DAC ON" } else { "DAC OFF" }),
         )
-        .child(
-            div()
-                .text_xs()
-                .text_color(rgb(0x94a3b8))
-                .child("ezdac~"),
-        )
+        .child(div().text_xs().text_color(rgb(0x94a3b8)).child("ezdac~"))
         .into_any_element()
 }
 
@@ -1014,16 +1149,12 @@ fn render_max_meter(node: &FlowNode, level: u8, active: bool) -> AnyElement {
         } else {
             MAX_LED_RED
         };
-        div()
-            .flex_1()
-            .h(px(14.0))
-            .rounded(px(2.0))
-            .bg(rgb(color))
+        div().flex_1().h(px(14.0)).rounded(px(2.0)).bg(rgb(color))
     });
 
     v_flex()
-        .w(px(152.0))
-        .h(px(52.0))
+        .size_full()
+        .overflow_hidden()
         .p(px(8.0))
         .gap_1()
         .rounded(px(4.0))
@@ -1076,7 +1207,7 @@ impl Render for MaxPatcherSpace {
         let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
         let banner = info_banner(
             "Cycling '74 Max / MSP Patcher",
-            "Top-to-bottom patcher with hot (orange) & cold (blue) inlets, yellow MSP audio (~) cords, clickable message boxes, and a live metro clock.",
+            "Wire-driven simulation, no audio. Hot bangs/numbers and audio/gain cords are live. Fixed 450ms clock; other cold control rewiring and unsupported objects are not simulated. Feedback stops at repeated nodes on each message path.",
             &tokens,
         );
 
@@ -1100,8 +1231,7 @@ impl Render for MaxPatcherSpace {
 impl Dashboard for MaxPatcherSpace {
     const ID: &'static str = ID;
     const TITLE: &'static str = "Max Patcher";
-    const DESCRIPTION: &'static str =
-        "Cycling '74 Max / MSP-style visual patcher with hot/cold inlets, bang/toggle widgets, and audio (~) cords";
+    const DESCRIPTION: &'static str = "Cycling '74 Max / MSP-style visual patcher with hot/cold inlets, bang/toggle widgets, and audio (~) cords";
 
     fn settings() -> BoardSettings {
         BoardSettings {
@@ -1123,19 +1253,21 @@ impl Dashboard for MaxPatcherSpace {
         let bang_lit = Rc::new(Cell::new(true));
         let step_count = Rc::new(Cell::new(5usize));
         let freq_hz = Rc::new(Cell::new(440.0f32));
-        let meter_level = Rc::new(Cell::new(6u8));
 
         let run_toggle = running.clone();
         let bang_flag = bang_lit.clone();
         let run_dac = running.clone();
         let run_meter = running.clone();
-        let level_meter = meter_level.clone();
+        let state_dac = state.clone();
+        let state_meter = state.clone();
 
         let flow = cx.new(|cx| {
             FlowGraph::new(state.clone(), cx)
                 .bg_pattern(BackgroundPattern::Dots)
                 .no_node_chrome()
-                .node_renderer("max-object", |node, _w, _cx| render_max_object_box(node, false))
+                .node_renderer("max-object", |node, _w, _cx| {
+                    render_max_object_box(node, false)
+                })
                 .node_renderer("max-msp", |node, _w, _cx| render_max_object_box(node, true))
                 .node_renderer("max-message", |node, _w, _cx| render_max_message(node))
                 .node_renderer("max-bang", move |node, _w, _cx| {
@@ -1146,11 +1278,19 @@ impl Dashboard for MaxPatcherSpace {
                 })
                 .node_renderer("max-number", |node, _w, _cx| render_max_number(node, false))
                 .node_renderer("max-flonum", |node, _w, _cx| render_max_number(node, true))
-                .node_renderer("max-dac", move |node, _w, _cx| {
-                    render_max_dac(node, run_dac.get())
+                .node_renderer("max-dac", move |node, _w, cx| {
+                    render_max_dac(
+                        node,
+                        run_dac.get() && patch_signal(state_dac.read(cx), &node.id) > 0.0,
+                    )
                 })
-                .node_renderer("max-meter", move |node, _w, _cx| {
-                    render_max_meter(node, level_meter.get(), run_meter.get())
+                .node_renderer("max-meter", move |node, _w, cx| {
+                    let signal = patch_signal(state_meter.read(cx), &node.id);
+                    render_max_meter(
+                        node,
+                        (signal.abs() * 8.0).ceil().clamp(0.0, 8.0) as u8,
+                        run_meter.get() && signal != 0.0,
+                    )
                 })
                 .default_renderer(|node, _w, _cx| render_max_object_box(node, false))
                 .node_toolbar(|node, state, _w, cx| render_node_toolbar(node, state, cx))
@@ -1172,7 +1312,20 @@ impl Dashboard for MaxPatcherSpace {
                     .await;
                 let keep_going = weak.update(cx, |this, cx| {
                     if this.running.get() {
-                        this.pulse_step(cx);
+                        let state = this.state.read(cx);
+                        let connected = |source: &str, target: &str| {
+                            state.edges.iter().any(|edge| {
+                                edge.source.as_ref() == source
+                                    && edge.target.as_ref() == target
+                                    && edge.source_handle.as_deref().unwrap_or("out-0") == "out-0"
+                                    && edge.target_handle.as_deref().unwrap_or("in-0") == "in-0"
+                                    && state.get_node(&edge.source).is_some()
+                                    && state.get_node(&edge.target).is_some()
+                            })
+                        };
+                        if connected("max-toggle", "max-metro") {
+                            this.pulse_from("max-metro", cx);
+                        }
                     }
                 });
                 if keep_going.is_err() {
@@ -1192,7 +1345,6 @@ impl Dashboard for MaxPatcherSpace {
             bang_lit,
             step_count,
             freq_hz,
-            meter_level,
             next_id: 1,
             toast_message: "DSP ON · metro 450 running".into(),
         }
@@ -1294,18 +1446,132 @@ mod tests {
     use super::*;
 
     #[test]
-    fn max_step_values_cycles_musical_scale_and_meter() {
-        let (idx0, freq0, lvl0) = max_step_values(0);
-        let (idx5, freq5, lvl5) = max_step_values(5);
-        let (idx8, freq8, _) = max_step_values(8);
-        assert_eq!(idx0, 0);
-        assert_eq!(freq0, 220.0);
-        assert_eq!(idx5, 5);
-        assert_eq!(freq5, 440.0);
-        assert_eq!(idx8, 0);
-        assert_eq!(freq8, 220.0);
-        assert!((1..=8).contains(&lvl0));
-        assert!((1..=8).contains(&lvl5));
+    fn independent_number_arrival_survives_an_earlier_ignored_bang() {
+        let nodes = vec![
+            FlowNode::new("source", 0.0, 0.0),
+            FlowNode::new("bang", 0.0, 0.0).node_type("max-bang"),
+            FlowNode::new("number", 0.0, 0.0)
+                .node_type("max-number")
+                .label("17"),
+            FlowNode::new("scale", 0.0, 0.0)
+                .node_type("max-object")
+                .label("scale 0 20 0 200"),
+            FlowNode::new("cycle", 0.0, 0.0)
+                .node_type("max-msp")
+                .label("cycle~ 440"),
+        ];
+        let edges = vec![
+            FlowEdge::new("first", "source", "bang"),
+            FlowEdge::new("second", "source", "number"),
+            FlowEdge::new("ignored", "bang", "scale"),
+            FlowEdge::new("valid", "number", "scale"),
+            FlowEdge::new("output", "scale", "cycle"),
+        ];
+        let mut state = FlowState::new(nodes, edges);
+        send_patch_message(&mut state, "source", PatchMessage::Bang, &mut 0);
+        assert_eq!(
+            state.get_node(&"cycle".into()).unwrap().label.as_ref(),
+            "cycle~ 170.0"
+        );
+    }
+
+    #[test]
+    fn preset_rewired_to_counter_persists_count_for_the_next_bang() {
+        let (nodes, mut edges) = MaxPatcherSpace::initial_graph();
+        edges.push(FlowEdge::new(
+            "preset-counter",
+            "max-msg-220",
+            "max-counter",
+        ));
+        let mut state = FlowState::new(nodes, edges);
+        let counter = Cell::new(0);
+        send_counted_message(
+            &mut state,
+            "max-msg-220",
+            PatchMessage::Number(220.0),
+            &counter,
+        );
+        assert_eq!(counter.get(), 1);
+        send_counted_message(&mut state, "max-bang", PatchMessage::Bang, &counter);
+        assert_eq!(counter.get(), 2);
+        assert_eq!(
+            state.get_node(&"max-int".into()).unwrap().label.as_ref(),
+            "2.0"
+        );
+    }
+
+    #[test]
+    fn patch_messages_follow_rewired_hot_inlets_and_stop_at_breaks() {
+        let (nodes, edges) = MaxPatcherSpace::initial_graph();
+        let mut state = FlowState::new(nodes, edges);
+        let mut counter = 0;
+        send_patch_message(&mut state, "max-bang", PatchMessage::Bang, &mut counter);
+        assert_eq!(counter, 1);
+        assert_eq!(
+            state.get_node(&"max-cycle".into()).unwrap().label.as_ref(),
+            "cycle~ 282.7"
+        );
+        state
+            .edges
+            .retain(|edge| edge.source.as_ref() != "max-bang");
+        send_patch_message(&mut state, "max-bang", PatchMessage::Bang, &mut counter);
+        assert_eq!(counter, 1);
+        state
+            .edges
+            .push(FlowEdge::new("bypass", "max-bang", "max-counter").target_handle("in-1"));
+        send_patch_message(&mut state, "max-bang", PatchMessage::Bang, &mut counter);
+        assert_eq!(counter, 1, "cold inlets must not trigger counter");
+        state.edges.last_mut().unwrap().target_handle = Some("in-0".into());
+        send_patch_message(&mut state, "max-bang", PatchMessage::Bang, &mut counter);
+        assert_eq!(counter, 2);
+        state
+            .edges
+            .retain(|edge| edge.source.as_ref() != "max-msg-660");
+        let before = state.get_node(&"max-cycle".into()).unwrap().label.clone();
+        send_patch_message(
+            &mut state,
+            "max-msg-660",
+            PatchMessage::Number(660.0),
+            &mut counter,
+        );
+        assert_eq!(state.get_node(&"max-cycle".into()).unwrap().label, before);
+        state
+            .edges
+            .push(FlowEdge::new("preset-bypass", "max-msg-660", "max-cycle"));
+        send_patch_message(
+            &mut state,
+            "max-msg-660",
+            PatchMessage::Number(660.0),
+            &mut counter,
+        );
+        assert_eq!(
+            state.get_node(&"max-cycle".into()).unwrap().label.as_ref(),
+            "cycle~ 660.0"
+        );
+        state
+            .edges
+            .push(FlowEdge::new("control-feedback", "max-counter", "max-bang"));
+        send_patch_message(&mut state, "max-metro", PatchMessage::Bang, &mut counter);
+        assert_eq!(counter, 3, "feedback must process each node only once");
+    }
+
+    #[test]
+    fn audio_meter_follows_actual_signal_path_including_bypass_and_cycles() {
+        let (nodes, edges) = MaxPatcherSpace::initial_graph();
+        let mut state = FlowState::new(nodes, edges);
+        assert!((patch_signal(&state, "max-meter") - 0.35).abs() < 0.001);
+        state
+            .edges
+            .retain(|edge| edge.source.as_ref() != "max-cycle");
+        assert_eq!(patch_signal(&state, "max-meter"), 0.0);
+        state
+            .edges
+            .push(FlowEdge::new("bypass", "max-cycle", "max-meter"));
+        assert_eq!(patch_signal(&state, "max-meter"), 1.0);
+        state
+            .edges
+            .push(FlowEdge::new("feedback", "max-mul", "max-mul"));
+        assert_eq!(patch_signal(&state, "max-meter"), 1.0);
     }
 
     #[test]
@@ -1313,13 +1579,25 @@ mod tests {
         let (nodes, edges) = MaxPatcherSpace::initial_graph();
         let state = FlowState::new(nodes, edges);
         let p0 = state
-            .find_handle_center(&"max-scale".into(), &Some("in-0".into()), HandlePosition::Top)
+            .find_handle_center(
+                &"max-scale".into(),
+                &Some("in-0".into()),
+                HandlePosition::Top,
+            )
             .unwrap();
         let p1 = state
-            .find_handle_center(&"max-scale".into(), &Some("in-1".into()), HandlePosition::Top)
+            .find_handle_center(
+                &"max-scale".into(),
+                &Some("in-1".into()),
+                HandlePosition::Top,
+            )
             .unwrap();
         let p2 = state
-            .find_handle_center(&"max-scale".into(), &Some("in-2".into()), HandlePosition::Top)
+            .find_handle_center(
+                &"max-scale".into(),
+                &Some("in-2".into()),
+                HandlePosition::Top,
+            )
             .unwrap();
         // 3 top inlets must sit at distinct increasing x positions along the top edge
         assert!(p0.0 < p1.0 && p1.0 < p2.0);

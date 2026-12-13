@@ -1,27 +1,29 @@
 # Subspace Flow
 
-Native macOS / GPUI desktop application built on **Subspace Framework** and **[gpui-flow](https://github.com/aiconsultancy/gpui-flow)** recreating React Flow (`reactflow.dev/examples`) across **12 interactive Spaces**, plus a live **GitHub Actions Workflow Visualizer**.
+Native macOS graph editor demos built on **Subspace Framework** and **[gpui-flow](https://github.com/aiconsultancy/gpui-flow)**. The [coverage checklist](docs/react-flow-parity.md) maps supported behaviors to React Flow examples and notes the gaps.
 
 ![Animated Edge Path Particles](https://raw.githubusercontent.com/aiconsultancy/subspace-flow/3739a6d7f6199fc154080c844c3c38c4a15b71a2/docs/changes/edge-particles/evidence/edge-particles.gif)
 
 ![GitHub Workflows Live Simulation](https://raw.githubusercontent.com/aiconsultancy/subspace-flow/2f64607024639bff23d37bc39a7e72fd3d2f0481/docs/changes/github-workflows-visualizer/evidence/workflows-run.gif)
 
-## 12 Spaces & React Flow Parity Matrix
+## Spaces
 
 | # | Space | React Flow Equivalent | Key Capabilities |
 |---|---|---|---|
 | 1 | **Overview** (`overview`) | Overview, Background, Controls, MiniMap, NodeToolbar, Context Menu | Mixed nodes, animated/dashed edges, pattern switcher, properties inspector, floating `NodeToolbar`, right-click `Context Menu` |
 | 2 | **Custom Nodes** (`custom-nodes`) | Custom Node, Color Selector, Turbo Flow | Bespoke GPUI node renderers, live accent propagation across nodes & edges |
 | 3 | **Edge Types** (`edge-types`) | Edge Types, Markers, Floating Edges, Reconnectable Edges, Edge with Button | Bezier / SmoothStep / Straight, start/end markers (`ArrowClosed`, `ArrowOpen`, `Diamond`), draggable reconnect rings, floating perimeter edges, inline `×` delete button |
-| 4 | **Auto Layout** (`layout`) | Dagre / Horizontal & Vertical Layout | Live TB ↔ LR re-layout with handle re-orientation, animated SmoothStep flows, inspector |
+| 4 | **Auto Layout** (`layout`) | Hierarchical Layout | Re-layout the edited graph in four directions, including graphs with cycles |
 | 5 | **Force Layout** (`force`) | d3-force, Node Collisions | Live force-directed spring/repulsion physics + AABB collision avoidance + floating edges |
 | 6 | **Subflows** (`subflows`) | Sub Flows, Node Resizer | Parent-child group dragging (`FlowNode::parent`), background group z-ordering, interactive corner/grip node resizer |
-| 7 | **Flow Builder** (`builder`) | Drag & Drop, Save & Restore, Helper Lines, Proximity Connect | Palette node spawning, JSON save/restore, snap-to-grid, cyan smart alignment **Guides**, **Proximity** auto-connect, `Cmd+C/V/D` copy/paste, Arrow-key nudging, Undo/Redo |
+| 7 | **Flow Builder** (`builder`) | Drag & Drop, Save & Restore, Helper Lines, Proximity Connect | Drag or click a palette item; save and open native graph JSON with the viewport; export SVG or PNG |
 | 8 | **Mind Map** (`mindmap`) | Mind Map, Expand & Collapse | Bidirectional topic tree, live GPUI Kit `Input` inline label editing, collapsible subtrees with `+N` descendant count badges |
 | 9 | **Stress Test** (`stress`) | Stress Test, Viewport Culling, Pannable MiniMap | 100 / 400 / 1,000-node grid, viewport culling, live **Focus Node** search jump, interactive pannable & zoomable `Minimap` |
-| 10 | **GitHub Workflows** (`workflows`) | Custom CI/CD DAG Visualizer | Built-in presets, real `.github/workflows/*.yml` disk parser & topological layouter, **Live 5s GitHub Actions polling** (`gh` CLI + `curl`), Run Picker (`Run 1/N`), wave-by-wave simulator, per-job Steps & YAML Inspector |
+| 10 | **GitHub Workflows** (`workflows`) | Custom CI/CD DAG Visualizer | Browse static YAML or poll a selected Actions run every five seconds; dependency edges are shown when verified against the run’s workflow revision |
 | 11 | **Computing Flows** (`computing`) | Computing Flows | Reactive RGB channel inputs → RGB Mixer compute node → live Primary & Complementary swatches with dynamic edge labels and glowing edge path particles |
 | 12 | **Connection Rules** (`validation`) | Validation | Strongly-typed ports (`JSON`, `NUMBER`, `STRING`, `BOOLEAN`), DAG cycle guard, live validation log |
+| 13 | **Whiteboard** (`whiteboard`) | Diagramming | Drag, resize, and connect shapes; open and export Excalidraw files or Mermaid flowcharts; preview conversion losses before applying an import |
+| 14 | **Max Patcher** (`max-patcher`) | Patch-cord Editor | Live control-message and audio-signal visualization that follows supported patch cords |
 
 ## Quickstart
 

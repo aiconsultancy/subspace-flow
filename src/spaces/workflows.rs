@@ -29,7 +29,7 @@ use crate::flow_space::{
     DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell, dashboard_key_context,
     flow_status, info_banner, node_display_label, sync_flow_theme,
 };
-use crate::spaces::workflow_live::{LiveRunSnapshot, fetch_live_workflow_run};
+use crate::spaces::workflow_live::{LiveRunSnapshot, RunSelection, fetch_live_workflow_run};
 use crate::spaces::workflow_yaml::{
     JobDoc, JobStatus, NodeKind, StepDoc, WorkflowDoc, discover_local_workflows,
 };
@@ -41,6 +41,7 @@ fn builtin_workflows() -> Vec<WorkflowDoc> {
     let step = |name: &str, duration: &str| StepDoc {
         name: name.to_string(),
         duration: duration.to_string(),
+        status: None,
     };
     vec![
         WorkflowDoc {
@@ -49,6 +50,7 @@ fn builtin_workflows() -> Vec<WorkflowDoc> {
             trigger_summary: "on: push (main) · pull_request".to_string(),
             default_selected: "build-linux".to_string(),
             from_disk: false,
+            supports_live_overlay: false,
             jobs: vec![
                 JobDoc {
                     id: "trigger".into(),
@@ -190,6 +192,7 @@ fn builtin_workflows() -> Vec<WorkflowDoc> {
             trigger_summary: "on: workflow_dispatch (v2.4.0)".to_string(),
             default_selected: "e2e-playwright".to_string(),
             from_disk: false,
+            supports_live_overlay: false,
             jobs: vec![
                 JobDoc {
                     id: "dispatch".into(),
@@ -325,7 +328,7 @@ impl SharedWorkflowRuntime {
     }
 
     fn status(&self, id: &str) -> JobStatus {
-        self.statuses.get(id).copied().unwrap_or(JobStatus::Queued)
+        self.statuses.get(id).copied().unwrap_or(JobStatus::Unknown)
     }
 
     fn find_job(&self, id: &str) -> Option<&JobDoc> {
@@ -355,6 +358,9 @@ pub struct WorkflowsSpace {
     sim_task: Option<gpui_kit::Task<()>>,
     live_polling: bool,
     live_run_index: usize,
+    live_run_id: Option<u64>,
+    live_repo: Option<String>,
+    live_run_ids: Vec<u64>,
     live_total_runs: usize,
     live_run_url: Option<String>,
     live_status: Option<String>,
@@ -365,7 +371,10 @@ pub struct WorkflowsSpace {
 }
 
 impl WorkflowsSpace {
-    fn build_graph(doc: &WorkflowDoc, runtime: &SharedWorkflowRuntime) -> (Vec<FlowNode>, Vec<FlowEdge>) {
+    fn build_graph(
+        doc: &WorkflowDoc,
+        runtime: &SharedWorkflowRuntime,
+    ) -> (Vec<FlowNode>, Vec<FlowEdge>) {
         let mut nodes = Vec::with_capacity(doc.jobs.len());
         let mut edges = Vec::new();
 
@@ -456,6 +465,9 @@ impl WorkflowsSpace {
         self.live_polling = false;
         self.live_task = None;
         self.live_run_url = None;
+        self.live_run_id = None;
+        self.live_repo = None;
+        self.live_run_ids.clear();
         self.live_status = None;
         self.gate_wait_steps = 0;
         let (nodes, edges) = {
@@ -478,22 +490,15 @@ impl WorkflowsSpace {
     }
 
     fn apply_live_snapshot(&mut self, snap: LiveRunSnapshot, cx: &mut Context<Self>) {
+        let same_run = self.live_run_id == Some(snap.run_id)
+            && self.live_repo.as_deref() == Some(snap.repo.as_str());
+        self.live_status = Some(live_snapshot_banner(&snap));
+        self.live_run_id = Some(snap.run_id);
+        self.live_repo = Some(snap.repo.clone());
+        self.live_run_ids = snap.run_ids;
         self.live_run_index = snap.run_index;
         self.live_total_runs = snap.total_runs;
         self.live_run_url = snap.html_url;
-        let conclusion_text = snap
-            .conclusion
-            .as_deref()
-            .map(|c| format!(" · {c}"))
-            .unwrap_or_default();
-        self.live_status = Some(format!(
-            "LIVE {} · {} ({}{conclusion_text}) · run {}/{} · polling 5s",
-            snap.repo,
-            snap.workflow_name,
-            snap.run_status,
-            snap.run_index + 1,
-            snap.total_runs
-        ));
 
         let (nodes, edges) = {
             let mut rt = self.runtime.borrow_mut();
@@ -514,60 +519,50 @@ impl WorkflowsSpace {
         };
 
         self.state.update(cx, |state, cx| {
-            let existing_selected = state.selected_node_id();
-            state.set_nodes(nodes);
-            state.set_edges(edges);
-            if let Some(sel) = existing_selected
-                && state.get_node(&sel).is_some()
-            {
-                for n in &mut state.nodes {
-                    n.selected = n.id == sel;
-                }
-            }
-            state.set_viewport(Viewport {
-                x: 24.0,
-                y: 96.0,
-                zoom: 0.76,
-            });
+            replace_live_graph(state, nodes, edges, same_run);
             cx.notify();
         });
         self.flow.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
 
-    fn start_live_polling(&mut self, cx: &mut Context<Self>) {
-        self.simulating = false;
-        self.sim_task = None;
-        self.live_polling = true;
+    fn requested_repo(&self, cx: &App) -> String {
         let repo = self.repo_input.read(cx).value().trim().to_string();
-        let repo = if repo.is_empty() {
+        if repo.is_empty() {
             DEFAULT_LIVE_REPO.to_string()
         } else {
             repo
+        }
+    }
+
+    fn start_live_polling(&mut self, cx: &mut Context<Self>) {
+        let repo = self.requested_repo(cx);
+        let selection = match (self.live_repo.as_deref(), self.live_run_id) {
+            (Some(previous), Some(id)) if previous == repo => RunSelection::Id(id),
+            _ => RunSelection::Recent(0),
         };
+        self.start_live_selection(selection, cx);
+    }
+
+    fn start_live_selection(&mut self, selection: RunSelection, cx: &mut Context<Self>) {
+        self.simulating = false;
+        self.sim_task = None;
+        self.live_polling = true;
+        let repo = self.requested_repo(cx);
         self.live_status = Some(format!("Syncing live GitHub Actions run for {repo}…"));
         cx.notify();
 
-        let local_workflows: Vec<WorkflowDoc> = self
-            .runtime
-            .borrow()
-            .workflows
-            .iter()
-            .filter(|w| w.from_disk)
-            .cloned()
-            .collect();
-
-        let run_idx = self.live_run_index;
         self.live_task = Some(cx.spawn(async move |weak, cx| {
+            let mut selection = selection;
             loop {
                 let repo_clone = repo.clone();
-                let locals_clone = local_workflows.clone();
                 let result = cx
                     .background_executor()
-                    .spawn(async move {
-                        fetch_live_workflow_run(&repo_clone, run_idx, &locals_clone)
-                    })
+                    .spawn(async move { fetch_live_workflow_run(&repo_clone, selection) })
                     .await;
+                if let Ok(snapshot) = &result {
+                    selection = RunSelection::Id(snapshot.run_id);
+                }
 
                 let keep_going = weak.update(cx, |this, cx| {
                     if !this.live_polling {
@@ -588,9 +583,7 @@ impl WorkflowsSpace {
                     Ok(false) | Err(_) => break,
                 }
 
-                cx.background_executor()
-                    .timer(Duration::from_secs(5))
-                    .await;
+                cx.background_executor().timer(Duration::from_secs(5)).await;
             }
         }));
     }
@@ -695,17 +688,19 @@ impl WorkflowsSpace {
             for job in &jobs {
                 let current = snapshot.get(&job.id).copied().unwrap_or(JobStatus::Queued);
                 match current {
-                    JobStatus::Passed | JobStatus::Failed => {}
+                    JobStatus::Passed
+                    | JobStatus::Failed
+                    | JobStatus::Unknown
+                    | JobStatus::Neutral
+                    | JobStatus::Skipped => {}
                     JobStatus::Running { progress } => {
                         any_active = true;
                         let next_pct = progress.saturating_add(28);
                         if next_pct >= 100 {
                             rt.statuses.insert(job.id.clone(), JobStatus::Passed);
                         } else {
-                            rt.statuses.insert(
-                                job.id.clone(),
-                                JobStatus::Running { progress: next_pct },
-                            );
+                            rt.statuses
+                                .insert(job.id.clone(), JobStatus::Running { progress: next_pct });
                         }
                         changed = true;
                     }
@@ -763,7 +758,7 @@ impl WorkflowsSpace {
         let is_waiting = status == JobStatus::WaitingApproval;
 
         let needs_text = if job.needs.is_empty() {
-            "none (workflow trigger)".to_string()
+            "none declared / unavailable".to_string()
         } else {
             format!("[{}]", job.needs.join(", "))
         };
@@ -771,7 +766,7 @@ impl WorkflowsSpace {
         let mut steps_col = v_flex().gap_1p5();
         let step_count = job.steps.len().max(1);
         for (idx, step) in job.steps.iter().enumerate() {
-            let step_status = match status {
+            let step_status = step.status.unwrap_or_else(|| match status {
                 JobStatus::Passed => JobStatus::Passed,
                 JobStatus::Queued => JobStatus::Queued,
                 JobStatus::WaitingApproval => JobStatus::WaitingApproval,
@@ -792,7 +787,8 @@ impl WorkflowsSpace {
                         JobStatus::Queued
                     }
                 }
-            };
+                JobStatus::Unknown | JobStatus::Neutral | JobStatus::Skipped => status,
+            });
 
             steps_col = steps_col.child(
                 h_flex()
@@ -845,13 +841,19 @@ impl WorkflowsSpace {
         let mut waiting_n = 0usize;
         let mut failed_n = 0usize;
         let mut queued_n = 0usize;
-        for j in &doc.jobs {
+        let mut unknown_n = 0usize;
+        let mut neutral_n = 0usize;
+        let mut skipped_n = 0usize;
+        for j in doc.jobs.iter().filter(|job| job.kind != NodeKind::Trigger) {
             match rt.status(&j.id) {
                 JobStatus::Passed => passed_n += 1,
                 JobStatus::Running { .. } => running_n += 1,
                 JobStatus::WaitingApproval => waiting_n += 1,
                 JobStatus::Failed => failed_n += 1,
                 JobStatus::Queued => queued_n += 1,
+                JobStatus::Unknown => unknown_n += 1,
+                JobStatus::Neutral => neutral_n += 1,
+                JobStatus::Skipped => skipped_n += 1,
             }
         }
 
@@ -883,6 +885,7 @@ impl WorkflowsSpace {
 
         let mut summary_row = h_flex()
             .items_center()
+            .flex_wrap()
             .gap_1p5()
             .child(summary_pill("✓", passed_n, ACCENT_EMERALD))
             .child(summary_pill("●", running_n, ACCENT_BLUE))
@@ -890,6 +893,16 @@ impl WorkflowsSpace {
             .child(summary_pill("○", queued_n, 0x64748b));
         if failed_n > 0 {
             summary_row = summary_row.child(summary_pill("✗", failed_n, ACCENT_ROSE));
+        }
+        for (status, count) in [
+            (JobStatus::Unknown, unknown_n),
+            (JobStatus::Neutral, neutral_n),
+            (JobStatus::Skipped, skipped_n),
+        ] {
+            if count > 0 {
+                summary_row =
+                    summary_row.child(summary_pill(status.glyph(), count, status.accent()));
+            }
         }
 
         let mut panel = v_flex()
@@ -1004,7 +1017,10 @@ impl WorkflowsSpace {
                 JobStatus::Queued
                 | JobStatus::Running { .. }
                 | JobStatus::WaitingApproval
-                | JobStatus::Passed => ("Simulate Job Failure", ACCENT_ROSE, JobStatus::Failed),
+                | JobStatus::Passed
+                | JobStatus::Unknown
+                | JobStatus::Neutral
+                | JobStatus::Skipped => ("Simulate Job Failure", ACCENT_ROSE, JobStatus::Failed),
             };
             panel = panel.child(
                 div()
@@ -1030,7 +1046,10 @@ impl WorkflowsSpace {
                             JobStatus::Queued
                             | JobStatus::WaitingApproval
                             | JobStatus::Passed
-                            | JobStatus::Failed => {}
+                            | JobStatus::Failed
+                            | JobStatus::Unknown
+                            | JobStatus::Neutral
+                            | JobStatus::Skipped => {}
                         }
                         this.sync_edges_from_runtime(cx);
                         cx.notify();
@@ -1067,17 +1086,66 @@ impl WorkflowsSpace {
     }
 }
 
+fn live_snapshot_banner(snap: &LiveRunSnapshot) -> String {
+    let conclusion = snap
+        .conclusion
+        .as_deref()
+        .map(|c| format!(" · {c}"))
+        .unwrap_or_default();
+    format!(
+        "LIVE {} · {} ({}{conclusion}) · run {}/{} · polling 5s · {}",
+        snap.repo,
+        snap.workflow_name,
+        snap.run_status,
+        snap.run_index + 1,
+        snap.total_runs,
+        snap.doc.trigger_summary
+    )
+}
+
+fn replace_live_graph(
+    state: &mut FlowState,
+    mut nodes: Vec<FlowNode>,
+    edges: Vec<FlowEdge>,
+    same_run: bool,
+) {
+    if same_run {
+        for node in &mut nodes {
+            match state.get_node(&node.id) {
+                Some(previous) => {
+                    node.selected = previous.selected;
+                    node.position = previous.position;
+                }
+                None => node.selected = false,
+            }
+        }
+    } else {
+        state.set_viewport(Viewport {
+            x: 24.0,
+            y: 96.0,
+            zoom: 0.76,
+        });
+    }
+    state.set_nodes(nodes);
+    state.set_edges(edges);
+}
+
 fn edge_visual_for_statuses(src: JobStatus, dst: JobStatus) -> (u32, bool) {
     match dst {
         JobStatus::Running { .. } => (ACCENT_BLUE, true),
         JobStatus::WaitingApproval => (ACCENT_AMBER, true),
         JobStatus::Failed => (ACCENT_ROSE, false),
         JobStatus::Passed => (ACCENT_EMERALD, false),
+        JobStatus::Unknown | JobStatus::Neutral | JobStatus::Skipped => (dst.accent(), false),
         JobStatus::Queued => match src {
             JobStatus::Passed => (ACCENT_BLUE, false),
             JobStatus::Running { .. } => (ACCENT_BLUE, true),
             JobStatus::Failed => (ACCENT_ROSE, false),
-            JobStatus::Queued | JobStatus::WaitingApproval => (0x64748b, false),
+            JobStatus::Queued
+            | JobStatus::WaitingApproval
+            | JobStatus::Unknown
+            | JobStatus::Neutral
+            | JobStatus::Skipped => (0x64748b, false),
         },
     }
 }
@@ -1085,6 +1153,7 @@ fn edge_visual_for_statuses(src: JobStatus, dst: JobStatus) -> (u32, bool) {
 fn render_workflow_node(
     node: &FlowNode,
     runtime: &SharedWorkflowRuntime,
+    zoom: f32,
     cx: &App,
 ) -> AnyElement {
     let tokens = Tokens::current(cx);
@@ -1114,12 +1183,16 @@ fn render_workflow_node(
         NodeKind::Job => status.label(),
         NodeKind::ApprovalGate => "APPROVAL GATE",
     };
+    let text_size = px((12.0 * zoom).max(8.0));
+    let padding = px((8.0 * zoom).max(3.0));
 
     let mut card = v_flex()
         .size_full()
-        .px_2p5()
-        .py_2()
-        .gap_1()
+        .overflow_hidden()
+        .line_height(px((15.0 * zoom).max(10.0)))
+        .px(padding)
+        .py(px(4.0 * zoom))
+        .gap(px(2.0 * zoom))
         .rounded_lg()
         .bg(tokens.pane)
         .border_1()
@@ -1129,7 +1202,20 @@ fn render_workflow_node(
         } else {
             border_color
         })
-        .shadow_sm()
+        .shadow_sm();
+    if zoom < 0.5 {
+        return card
+            .justify_center()
+            .child(
+                div()
+                    .truncate()
+                    .text_size(text_size)
+                    .text_color(rgb(accent))
+                    .child(node_display_label(node)),
+            )
+            .into_any_element();
+    }
+    card = card
         .child(
             h_flex()
                 .items_center()
@@ -1141,29 +1227,26 @@ fn render_workflow_node(
                         .gap_1()
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(text_size)
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(rgb(accent))
                                 .child(status.glyph()),
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .truncate()
+                                .text_size(text_size)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(accent))
                                 .child(header_tag),
                         ),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(tokens.muted)
-                        .child(duration),
-                ),
+                .child(div().truncate().text_size(text_size).text_color(tokens.muted).child(duration)),
         )
         .child(
             div()
-                .text_xs()
+                .truncate()
+                .text_size(text_size)
                 .font_weight(FontWeight::BOLD)
                 .text_color(tokens.fg_strong)
                 .child(node_display_label(node)),
@@ -1174,17 +1257,18 @@ fn render_workflow_node(
                 .justify_between()
                 .child(
                     div()
-                        .px_1p5()
-                        .py_0p5()
+                        .truncate()
+                        .px(px(3.0 * zoom))
                         .rounded_sm()
                         .bg(tokens.bg)
-                        .text_xs()
+                        .text_size(text_size)
                         .text_color(tokens.muted)
                         .child(runner),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .truncate()
+                        .text_size(text_size)
                         .text_color(tokens.muted)
                         .child(format!("{step_count} steps")),
                 ),
@@ -1202,7 +1286,7 @@ fn render_workflow_node(
                 .child(
                     div()
                         .h_full()
-                        .w(px(pct * 1.9))
+                        .w(px((node.dimensions().0 * zoom - 2.0 * padding.as_f32()).max(0.0) * pct / 100.0))
                         .rounded_full()
                         .bg(rgb(ACCENT_BLUE)),
                 ),
@@ -1259,8 +1343,7 @@ impl Render for WorkflowsSpace {
 impl Dashboard for WorkflowsSpace {
     const ID: &'static str = ID;
     const TITLE: &'static str = "GitHub Workflows";
-    const DESCRIPTION: &'static str =
-        "Visualize GitHub Actions .github/workflows/*.yml DAGs (presets & real disk YAML) with live simulation";
+    const DESCRIPTION: &'static str = "Visualize GitHub Actions .github/workflows/*.yml DAGs (presets & real disk YAML) with live simulation";
 
     fn settings() -> BoardSettings {
         BoardSettings {
@@ -1281,14 +1364,15 @@ impl Dashboard for WorkflowsSpace {
             input.set_value(DEFAULT_LIVE_REPO, window, cx);
             input
         });
-        let repo_sub = cx.subscribe(&repo_input, |this, _input, event: &InputEvent, cx| {
-            match event {
+        let repo_sub = cx.subscribe(
+            &repo_input,
+            |this, _input, event: &InputEvent, cx| match event {
                 InputEvent::PressEnter { .. } => {
                     this.start_live_polling(cx);
                 }
                 InputEvent::Change | InputEvent::Focus | InputEvent::Blur => {}
-            }
-        });
+            },
+        );
 
         let state = cx.new(|_| {
             let mut flow_state = FlowState::new(nodes, edges);
@@ -1301,22 +1385,15 @@ impl Dashboard for WorkflowsSpace {
             flow_state
         });
 
-        let rt_trigger = runtime.clone();
-        let rt_job = runtime.clone();
-        let rt_gate = runtime.clone();
+        let render_runtime = runtime.clone();
+        let render_state = state.clone();
 
         let flow = cx.new(|cx| {
             FlowGraph::new(state.clone(), cx)
                 .no_node_chrome()
                 .bg_pattern(BackgroundPattern::Dots)
-                .node_renderer("gh_trigger", move |node, _w, cx| {
-                    render_workflow_node(node, &rt_trigger.borrow(), cx)
-                })
-                .node_renderer("gh_job", move |node, _w, cx| {
-                    render_workflow_node(node, &rt_job.borrow(), cx)
-                })
-                .node_renderer("gh_gate", move |node, _w, cx| {
-                    render_workflow_node(node, &rt_gate.borrow(), cx)
+                .default_renderer(move |node, _w, cx| {
+                    render_workflow_node(node, &render_runtime.borrow(), render_state.read(cx).viewport.zoom, cx)
                 })
         });
         let controls = cx.new(|_| {
@@ -1339,6 +1416,9 @@ impl Dashboard for WorkflowsSpace {
             sim_task: None,
             live_polling: false,
             live_run_index: 0,
+            live_run_id: None,
+            live_repo: None,
+            live_run_ids: Vec::new(),
             live_total_runs: 0,
             live_run_url: None,
             live_status: None,
@@ -1499,8 +1579,14 @@ impl Dashboard for WorkflowsSpace {
                 self.live_total_runs
             ))
             .on_click(cx.listener(|this, _, _, cx| {
-                this.live_run_index = (this.live_run_index + 1) % this.live_total_runs.max(1);
-                this.start_live_polling(cx);
+                if this.live_repo.as_deref() != Some(this.requested_repo(cx).as_str()) {
+                    this.start_live_polling(cx);
+                    return;
+                }
+                let next = (this.live_run_index + 1) % this.live_run_ids.len().max(1);
+                if let Some(id) = this.live_run_ids.get(next).copied() {
+                    this.start_live_selection(RunSelection::Id(id), cx);
+                }
             }));
             row = row.child(run_picker_btn);
         }
@@ -1533,12 +1619,11 @@ impl Dashboard for WorkflowsSpace {
 
     fn status(&self, cx: &App) -> Option<SharedString> {
         let rt = self.runtime.borrow();
-        let passed = rt
-            .statuses
-            .values()
-            .filter(|s| **s == JobStatus::Passed)
-            .count();
-        let total = rt.statuses.len();
+        let (passed, total) = rt.active().jobs.iter()
+            .filter(|job| job.kind != NodeKind::Trigger)
+            .fold((0, 0), |(passed, total), job| {
+                (passed + usize::from(rt.status(&job.id) == JobStatus::Passed), total + 1)
+            });
         let base = flow_status(&self.state, cx);
         let live_tag = if self.live_polling { " · LIVE 5s" } else { "" };
         Some(format!("{base} · {passed}/{total} jobs passed{live_tag}").into())
@@ -1551,5 +1636,88 @@ impl Dashboard for WorkflowsSpace {
     fn reload(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let idx = self.runtime.borrow().active_index;
         self.load_workflow(idx, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_banner_exposes_unavailable_dependencies() {
+        let mut doc = builtin_workflows().remove(0);
+        doc.trigger_summary = "LIVE push on main · dependencies unavailable".into();
+        let snapshot = LiveRunSnapshot {
+            run_id: 42,
+            run_ids: vec![42],
+            repo: "owner/repo".into(),
+            workflow_name: "CI #42".into(),
+            run_status: "completed".into(),
+            conclusion: Some("success".into()),
+            html_url: None,
+            run_index: 0,
+            total_runs: 1,
+            doc,
+            statuses: HashMap::new(),
+        };
+        let banner = live_snapshot_banner(&snapshot);
+        assert!(banner.contains("dependencies unavailable"));
+        assert!(banner.contains("owner/repo"));
+        assert!(banner.contains("CI #42"));
+        assert!(banner.contains("completed · success"));
+    }
+
+    #[test]
+    fn polling_same_run_retains_viewport_selection_and_positions() {
+        let mut node = FlowNode::new("build", 400.0, 300.0);
+        node.selected = true;
+        let mut state = FlowState::new(vec![node], vec![]);
+        state.min_zoom = 0.25;
+        state.set_viewport(Viewport {
+            x: -83.0,
+            y: 142.0,
+            zoom: 1.37,
+        });
+        replace_live_graph(
+            &mut state,
+            vec![
+                FlowNode::new("build", 20.0, 30.0),
+                FlowNode::new("test", 90.0, 30.0),
+            ],
+            vec![],
+            true,
+        );
+        assert_eq!(state.viewport.x, -83.0);
+        assert_eq!(state.viewport.y, 142.0);
+        assert_eq!(state.viewport.zoom, 1.37);
+        let node = state.get_node(&"build".into()).unwrap();
+        assert!(node.selected);
+        assert_eq!(node.position.x, 400.0);
+        assert_eq!(node.position.y, 300.0);
+        assert!(!state.get_node(&"test".into()).unwrap().selected);
+
+        replace_live_graph(
+            &mut state,
+            vec![FlowNode::new("build", 20.0, 30.0)],
+            vec![],
+            false,
+        );
+        assert_eq!(state.viewport.x, 24.0);
+        assert_eq!(state.viewport.y, 96.0);
+        assert_eq!(state.viewport.zoom, 0.76);
+        assert!(!state.nodes[0].selected);
+        assert_eq!(state.nodes[0].position.x, 20.0);
+
+        state.min_zoom = 1.0;
+        state.translate_extent = Some(((-10.0, -20.0), (10.0, 20.0)));
+        replace_live_graph(
+            &mut state,
+            vec![FlowNode::new("build", 20.0, 30.0)],
+            vec![],
+            false,
+        );
+        assert_eq!(state.viewport.x, 10.0);
+        assert_eq!(state.viewport.y, 20.0);
+        assert_eq!(state.viewport.zoom, 1.0);
     }
 }
