@@ -593,6 +593,19 @@ impl Dashboard for BuilderSpace {
             this.restore_snapshot(cx);
         }));
 
+        let undo_depth = self.state.read(cx).undo_depth();
+        let redo_depth = self.state.read(cx).redo_depth();
+        let undo_label = if undo_depth > 0 {
+            format!("Undo ({undo_depth})")
+        } else {
+            "Undo".to_string()
+        };
+        let redo_label = if redo_depth > 0 {
+            format!("Redo ({redo_depth})")
+        } else {
+            "Redo".to_string()
+        };
+
         let undo_btn = action::toolbar_button(
             "builder-undo",
             IconName::RotateCcw,
@@ -600,7 +613,7 @@ impl Dashboard for BuilderSpace {
             (Intent::Neutral, false),
             cx,
         )
-        .label("Undo")
+        .label(undo_label)
         .on_click(cx.listener(|this, _, _, cx| {
             this.state.update(cx, |state, cx| {
                 state.undo();
@@ -616,7 +629,7 @@ impl Dashboard for BuilderSpace {
             (Intent::Neutral, false),
             cx,
         )
-        .label("Redo")
+        .label(redo_label)
         .on_click(cx.listener(|this, _, _, cx| {
             this.state.update(cx, |state, cx| {
                 state.redo();

@@ -511,3 +511,84 @@ fn menu_row(
         .child(div().text_xs().text_color(tokens.muted).child(shortcut))
         .into_any_element()
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui_flow::{FlowEdge, FlowNode, FlowState};
+
+    fn sample_state() -> FlowState {
+        let mut a = FlowNode::new("a", 0.0, 0.0).label("Alpha").size(140.0, 50.0);
+        a.selected = true;
+        let b = FlowNode::new("b", 220.0, 40.0).label("Beta").size(140.0, 50.0);
+        let c = FlowNode::new("c", 500.0, 80.0).label("Gamma").size(140.0, 50.0);
+        let e1 = FlowEdge::new("e1", "a", "b");
+        let e2 = FlowEdge::new("e2", "b", "c");
+        FlowState::new(vec![a, b, c], vec![e1, e2])
+    }
+
+    #[test]
+    fn nudge_and_undo_redo_depth() {
+        let mut s = sample_state();
+        assert!(!s.can_undo());
+        assert!(s.nudge_selected_nodes(16.0, 8.0));
+        assert_eq!(s.undo_depth(), 1);
+        assert_eq!(s.get_node(&"a".into()).unwrap().position.x, 16.0);
+        assert!(s.undo());
+        assert_eq!(s.undo_depth(), 0);
+        assert_eq!(s.redo_depth(), 1);
+        assert!(s.redo());
+        assert_eq!(s.get_node(&"a".into()).unwrap().position.x, 16.0);
+    }
+
+    #[test]
+    fn copy_and_paste_remaps_internal_edges() {
+        let mut s = sample_state();
+        s.select_all();
+        assert_eq!(s.copy_selected(), 3);
+        assert_eq!(s.paste_clipboard(), 3);
+        assert_eq!(s.nodes.len(), 6);
+        assert_eq!(s.edges.len(), 4);
+    }
+
+    #[test]
+    fn subtree_collapse_hides_descendants_and_edges() {
+        let mut s = sample_state();
+        assert_eq!(s.descendant_count(&"a".into()), 2);
+        assert!(s.toggle_subtree_collapse(&"a".into()));
+        assert!(s.get_node(&"b".into()).unwrap().hidden);
+        assert!(s.get_node(&"c".into()).unwrap().hidden);
+        assert!(s.edges.iter().all(|e| e.hidden));
+        s.expand_all_subtrees();
+        assert!(s.nodes.iter().all(|n| !n.hidden));
+    }
+
+    #[test]
+    fn align_distribute_and_svg_export() {
+        let mut s = sample_state();
+        s.select_all();
+        assert_eq!(s.align_selected_top(), 3);
+        assert!(s.nodes.iter().all(|n| n.position.y == 0.0));
+        assert_eq!(s.distribute_selected_horizontally(), 3);
+        assert_eq!(s.get_node(&"b".into()).unwrap().position.x, 250.0);
+
+        let svg = s.export_svg(true);
+        assert!(svg.starts_with("<svg "));
+        assert!(svg.contains("Alpha"));
+        assert!(svg.contains("<path "));
+        assert!(svg.trim_end().ends_with("</svg>"));
+    }
+
+    #[test]
+    fn proximity_candidate_and_helper_snap() {
+        let mut s = sample_state();
+        s.edges.clear();
+        let cand = s.find_proximity_candidate(&"a".into(), 120.0);
+        assert_eq!(cand, Some(("a".into(), "b".into())));
+
+        let (sx, sy, guides) = s.compute_helper_snap(&["b".into()], &"b".into(), 3.0, 2.0, 8.0);
+        assert_eq!(sx, 0.0);
+        assert_eq!(sy, 0.0);
+        assert_eq!(guides.vertical, Some(0.0));
+        assert_eq!(guides.horizontal, Some(0.0));
+    }
+}
