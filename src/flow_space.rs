@@ -949,4 +949,15 @@ mod tests {
         s.easy_connect = true;
         assert!(s.easy_connect);
     }
+
+    #[test]
+    fn export_png_produces_valid_png_binary() {
+        let s = sample_state();
+        let png = s.export_png(true);
+        assert!(png.len() > 64);
+        assert_eq!(&png[..8], &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+        assert_eq!(&png[12..16], b"IHDR");
+        assert!(png.windows(4).any(|w| w == b"IDAT"));
+        assert!(png.windows(4).any(|w| w == b"IEND"));
+    }
 }

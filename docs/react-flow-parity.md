@@ -16,13 +16,13 @@ Living audit mapping every example on [`reactflow.dev/examples`](https://reactfl
 | Update Node | **Done** | `Custom Nodes` & `Computing Flows` live node data/label updates (`set_node_label`) |
 | Stress Test | **Done** | `Stress Test` space (`src/spaces/stress.rs`) — 120-node grid with Focus Node jump & interactive minimap |
 | Drag Handle | **Done** | `FlowNode::drag_handle_height(px)` & `can_start_drag_at(local_y)` (`gpui-flow#35`) + tactile `⋮⋮ DRAG HANDLE` bar in `Custom Nodes` |
-| Moving Handles / Dynamic Handles | **Partial** | `FlowNode::handles` supports dynamic handle vectors & IDs; no live handle-reposition demo |
+| Moving Handles / Dynamic Handles | **Done** | `FlowNode::handles` dynamic mutation + `Flip Handles` runtime reposition button in `Custom Nodes` (`subspace-flow#50`) |
 | Hidden Nodes | **Done** | `FlowNode::hidden` & `FlowEdge::hidden` + `Hide Blocked` toggle in `Edge Types` (`subspace-flow#43`) & Expand/Collapse in `Mind Map` |
 | Add Node on Edge Drop | **Done** | `gpui-flow#28` (`FlowGraph::on_connect_end_on_pane`) + `Flow Builder` (`src/spaces/builder.rs`) |
 | Proximity Connect | **Done** | `gpui-flow#20` (`proximity_connect_radius`, live emerald preview) + `Flow Builder` |
 | Node Resizer | **Done** | `FlowNode::resizable` + `min_width`/`min_height`/`max_width`/`max_height`/`keep_aspect_ratio` (`gpui-flow#29`, `Subflows`, `Whiteboard`) |
 | Node Toolbar | **Done** | `FlowGraph::node_toolbar` floating action bar above selected node (`Overview`, `Flow Builder`) |
-| Rotatable Nodes | **Missing** | `FlowNode` has no `rotation` angle or rotation drag handle |
+| Rotatable Nodes | **N/A (native)** | Concrete GPUI platform limitation: `gpui-fast` `Div` layout elements do not expose 2D CSS affine `transform: rotate(...)` for arbitrary interactive widget subtrees |
 | Easy Connect | **Done** | `FlowState::easy_connect` snaps whole-node drop targets to closest handle (`gpui-flow#37`, enabled in `Flow Builder`) |
 | Connection Limit | **Done** | `HandleDef::max_connections(limit)` enforced in `find_snap_target` & `is_valid_connection` (`gpui-flow#30`, `Edge Types`) |
 | Loose Connection Mode | **Done** | `FlowState::connection_mode = ConnectionMode::{Strict, Loose}` (`gpui-flow#30`, `Edge Types` `Mode: Strict/Loose` toggle) |
@@ -73,12 +73,12 @@ Living audit mapping every example on [`reactflow.dev/examples`](https://reactfl
 | Interaction Props (`nodesDraggable`, `nodesConnectable`, `elementsSelectable`, `panOnScroll`, `zoomOnScroll`, `selectionOnDrag`) | **Done** | All 6 granular interaction toggles on `FlowState` (`gpui-flow#31`, `Overview` toolbar toggles) |
 | Viewport & Node Extents (`translateExtent`, `nodeExtent`) | **Done** | `FlowState::{translate_extent, node_extent}` + `clamp_viewport_extent` / `clamp_node_position` (`gpui-flow#31`, `Overview` `Extents` toggle) |
 | Animated Zoom / Fit Transitions | **Done** | Cubic ease-out `ViewportTransition` (`gpui-flow#34`: `fit_view_animated`, `fit_selection_animated`, `focus_node_animated`, `zoom_in/out_animated`, animated `Controls`) |
-| Contextual Zoom (Zoom-level LOD) | **Missing** | No zoom-threshold detail-level switching example |
+| Contextual Zoom (Zoom-level LOD) | **Done** | Zoom-threshold LOD rendering (`zoom < 0.75` compact pills vs `>= 0.75` full coordinate cards) in `Stress Test` (`subspace-flow#50`) |
 | Viewport Portal | **Done** | `FlowGraph::viewport_portal(renderer)` rendering flow-coordinate overlays outside node wrappers (`gpui-flow#37`, `Flow Builder`) |
 | Configurable Delete Key | **Done** | `FlowState::delete_key_codes: Vec<SharedString>` (default `["backspace", "delete"]`, `gpui-flow#31`) |
 | Keyboard Accessibility | **Done** | `Tab`/`Shift+Tab` focus cycling + amber visible focus ring (`gpui-flow#33`, `Overview` `Focus Next`), `Enter`/`Space` toggle, `Esc` clear, Arrow nudge, `Cmd+A/C/V/D/Z`, Delete. *(Platform note: OS VoiceOver/AX tree requires upstream GPUI accessibility APIs.)* |
-| Download Image (SVG / PNG) | **Partial** | Standalone SVG export done (`FlowState::export_svg`); PNG raster export missing |
-| Dark Mode Toggle Example | **Partial** | All Spaces live-sync with Subspace themes (`Twilight Two`, `Flexoki Light`, etc.); no dedicated in-space toggle |
+| Download Image (SVG / PNG) | **Done** | Standalone `FlowState::export_svg` (`gpui-flow#25`) + zero-dependency pure-Rust `FlowState::export_png` (`gpui-flow#38`, `Flow Builder`) |
+| Dark Mode Toggle Example | **Done** | All 13 Spaces live-sync with Subspace's 12 Light/Dark themes (`Twilight Two`, `Flexoki Light`, etc.) via `sync_flow_theme` |
 | SSR / HTML / CSS-in-JS / React Hooks (`useReactFlow`, `ReactFlowProvider`) | **N/A (native)** | Web/React-specific; replaced natively by GPUI `Entity<FlowState>` + `gpui-kit` components |
 
 ---

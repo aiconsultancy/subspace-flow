@@ -870,6 +870,24 @@ impl Dashboard for BuilderSpace {
             cx.notify();
         }));
 
+        let export_png_btn = action::toolbar_button(
+            "builder-export-png",
+            IconName::Download,
+            "Export current graph as a standalone PNG image",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("PNG")
+        .on_click(cx.listener(|this, _, _, cx| {
+            let png = this.state.read(cx).export_png(true);
+            let out_path = "/tmp/subspace-flow-builder.png";
+            this.toast_message = match std::fs::write(out_path, &png) {
+                Ok(()) => format!("Exported PNG ({} bytes) → {out_path}", png.len()).into(),
+                Err(err) => format!("PNG export failed: {err}").into(),
+            };
+            cx.notify();
+        }));
+
         Some(
             h_flex()
                 .gap_1()
@@ -879,6 +897,7 @@ impl Dashboard for BuilderSpace {
                 .child(align_btn)
                 .child(fit_sel_btn)
                 .child(export_svg_btn)
+                .child(export_png_btn)
                 .child(copy_btn)
                 .child(paste_btn)
                 .child(save_btn)
