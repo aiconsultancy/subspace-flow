@@ -1,0 +1,15 @@
+{
+  "title": "Live Excalidraw.com Renderer Verification — Export Compatibility Fixes",
+  "subtitle": "subspace-flow#51 · Actual excalidraw.com Chrome render of our exported .excalidraw before & after compatibility fixes",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "/tmp/excalidraw-real-render.png",
+      "label": "BEFORE — Center-anchored arrows crossing shapes, dense hachure fill obscuring labels, clipped free-standing text"
+    },
+    {
+      "image": "/tmp/excalidraw-real-after.png",
+      "label": "AFTER — Perimeter-anchored bound arrows (6px gap), readable transparent fills, uncropped text & real node sizes"
+    }
+  ]
+}

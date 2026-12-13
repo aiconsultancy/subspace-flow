@@ -52,6 +52,10 @@ struct ExcalidrawRoundness {
 struct ExcalidrawBinding {
     #[serde(rename = "elementId")]
     element_id: String,
+    #[serde(default)]
+    focus: f32,
+    #[serde(default)]
+    gap: f32,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -118,6 +122,8 @@ struct ExcalidrawElement {
     vertical_align: Option<String>,
     #[serde(rename = "lineHeight", default)]
     line_height: Option<f32>,
+    #[serde(rename = "autoResize", default)]
+    auto_resize: Option<bool>,
     #[serde(rename = "containerId", default)]
     container_id: Option<String>,
     #[serde(rename = "startBinding", default)]
@@ -163,6 +169,7 @@ impl ExcalidrawElement {
             text_align: None,
             vertical_align: None,
             line_height: None,
+            auto_resize: None,
             container_id: None,
             start_binding: None,
             end_binding: None,
@@ -185,12 +192,51 @@ fn parse_hex(raw: Option<&str>) -> Option<u32> {
     u32::from_str_radix(s, 16).ok()
 }
 
+fn node_dims(node: &FlowNode) -> (f32, f32) {
+    let w = node
+        .width
+        .or_else(|| node.measured_width.map(|p| p.as_f32()))
+        .unwrap_or(160.0);
+    let h = node
+        .height
+        .or_else(|| node.measured_height.map(|p| p.as_f32()))
+        .unwrap_or(68.0);
+    (w, h)
+}
+
+/// Compute perimeter exit/entry points between two axis-aligned rects with a gap.
+fn rect_perimeter_points(
+    src: (f32, f32, f32, f32),
+    dst: (f32, f32, f32, f32),
+    gap: f32,
+) -> ((f32, f32), (f32, f32)) {
+    let scx = src.0 + src.2 * 0.5;
+    let scy = src.1 + src.3 * 0.5;
+    let dcx = dst.0 + dst.2 * 0.5;
+    let dcy = dst.1 + dst.3 * 0.5;
+    let dx = dcx - scx;
+    let dy = dcy - scy;
+
+    if dx.abs() >= dy.abs() {
+        if dx >= 0.0 {
+            ((src.0 + src.2 + gap, scy), (dst.0 - gap, dcy))
+        } else {
+            ((src.0 - gap, scy), (dst.0 + dst.2 + gap, dcy))
+        }
+    } else if dy >= 0.0 {
+        ((scx, src.1 + src.3 + gap), (dcx, dst.1 - gap))
+    } else {
+        ((scx, src.1 - gap), (dcx, dst.1 + dst.3 + gap))
+    }
+}
+
 /// Export Whiteboard nodes and edges to `.excalidraw` v2 JSON, collecting an
 /// explicit list of every property lost or approximated.
 pub fn export_to_excalidraw(nodes: &[FlowNode], edges: &[FlowEdge]) -> ExcalidrawExport {
     let mut elements = Vec::new();
     let mut losses = Vec::new();
-    let mut node_centers: HashMap<&str, (f32, f32)> = HashMap::new();
+    let mut node_rects: HashMap<&str, (f32, f32, f32, f32)> = HashMap::new();
+    let mut shape_elem_indices: HashMap<&str, usize> = HashMap::new();
     let mut aspect_locked_count = 0usize;
 
     for node in nodes {
@@ -202,13 +248,9 @@ pub fn export_to_excalidraw(nodes: &[FlowNode], edges: &[FlowEdge]) -> Excalidra
             continue;
         }
         let shape = node.shape.unwrap_or(NodeShape::RoundedRect);
-        let w = node.width.unwrap_or(160.0);
-        let h = node.height.unwrap_or(68.0);
+        let (w, h) = node_dims(node);
         let color_hex = format_hex(node.stroke_color.unwrap_or(ACCENT_BLUE));
-        node_centers.insert(
-            node.id.as_ref(),
-            (node.position.x + w * 0.5, node.position.y + h * 0.5),
-        );
+        node_rects.insert(node.id.as_ref(), (node.position.x, node.position.y, w, h));
 
         if node.keep_aspect_ratio {
             aspect_locked_count += 1;
@@ -216,8 +258,16 @@ pub fn export_to_excalidraw(nodes: &[FlowNode], edges: &[FlowEdge]) -> Excalidra
 
         let seed = (elements.len() as u32 + 1).wrapping_mul(104729);
         if shape == NodeShape::Text {
-            let mut el =
-                ExcalidrawElement::base(node.id.to_string(), "text", node.position.x, node.position.y, w, h, seed);
+            let est_w = (node.label.chars().count() as f32 * 10.5).max(w);
+            let mut el = ExcalidrawElement::base(
+                node.id.to_string(),
+                "text",
+                node.position.x,
+                node.position.y,
+                est_w,
+                h.max(24.0),
+                seed,
+            );
             el.stroke_color = Some(color_hex);
             el.background_color = Some("transparent".to_string());
             el.text = Some(node.label.to_string());
@@ -227,6 +277,7 @@ pub fn export_to_excalidraw(nodes: &[FlowNode], edges: &[FlowEdge]) -> Excalidra
             el.text_align = Some("left".to_string());
             el.vertical_align = Some("top".to_string());
             el.line_height = Some(1.25);
+            el.auto_resize = Some(true);
             elements.push(el);
             continue;
         }
@@ -240,10 +291,17 @@ pub fn export_to_excalidraw(nodes: &[FlowNode], edges: &[FlowEdge]) -> Excalidra
         };
 
         let label_id = format!("{}-label", node.id);
-        let mut shape_el =
-            ExcalidrawElement::base(node.id.to_string(), kind, node.position.x, node.position.y, w, h, seed);
+        let mut shape_el = ExcalidrawElement::base(
+            node.id.to_string(),
+            kind,
+            node.position.x,
+            node.position.y,
+            w,
+            h,
+            seed,
+        );
         shape_el.stroke_color = Some(color_hex.clone());
-        shape_el.background_color = Some(color_hex.clone());
+        shape_el.background_color = Some("transparent".to_string());
         shape_el.roundness = roundness;
         if !node.label.is_empty() {
             shape_el.bound_elements.push(ExcalidrawBoundRef {
@@ -251,6 +309,8 @@ pub fn export_to_excalidraw(nodes: &[FlowNode], edges: &[FlowEdge]) -> Excalidra
                 kind: "text".to_string(),
             });
         }
+        let shape_idx = elements.len();
+        shape_elem_indices.insert(node.id.as_ref(), shape_idx);
         elements.push(shape_el);
 
         if !node.label.is_empty() {
@@ -258,7 +318,7 @@ pub fn export_to_excalidraw(nodes: &[FlowNode], edges: &[FlowEdge]) -> Excalidra
                 label_id,
                 "text",
                 node.position.x + 8.0,
-                node.position.y + h * 0.35,
+                node.position.y + (h - 20.0) * 0.5,
                 (w - 16.0).max(20.0),
                 20.0,
                 seed.wrapping_add(17),
@@ -272,6 +332,7 @@ pub fn export_to_excalidraw(nodes: &[FlowNode], edges: &[FlowEdge]) -> Excalidra
             lbl_el.text_align = Some("center".to_string());
             lbl_el.vertical_align = Some("middle".to_string());
             lbl_el.line_height = Some(1.25);
+            lbl_el.auto_resize = Some(true);
             lbl_el.container_id = Some(node.id.to_string());
             elements.push(lbl_el);
         }
@@ -284,12 +345,13 @@ pub fn export_to_excalidraw(nodes: &[FlowNode], edges: &[FlowEdge]) -> Excalidra
         if edge.hidden {
             continue;
         }
-        let (Some(&(sx, sy)), Some(&(tx, ty))) = (
-            node_centers.get(edge.source.as_ref()),
-            node_centers.get(edge.target.as_ref()),
+        let (Some(&src_rect), Some(&dst_rect)) = (
+            node_rects.get(edge.source.as_ref()),
+            node_rects.get(edge.target.as_ref()),
         ) else {
             continue;
         };
+        let ((sx, sy), (tx, ty)) = rect_perimeter_points(src_rect, dst_rect, 6.0);
         let seed = (elements.len() as u32 + 1).wrapping_mul(104729);
         let color_hex = format_hex(edge.color.unwrap_or(ACCENT_BLUE));
         let mut arrow_el = ExcalidrawElement::base(
@@ -302,16 +364,35 @@ pub fn export_to_excalidraw(nodes: &[FlowNode], edges: &[FlowEdge]) -> Excalidra
             seed,
         );
         arrow_el.stroke_color = Some(color_hex.clone());
+        arrow_el.background_color = Some("transparent".to_string());
         arrow_el.stroke_style = Some(if edge.dashed { "dashed" } else { "solid" }.to_string());
         arrow_el.roundness = Some(ExcalidrawRoundness { kind: 2 });
         arrow_el.start_binding = Some(ExcalidrawBinding {
             element_id: edge.source.to_string(),
+            focus: 0.0,
+            gap: 6.0,
         });
         arrow_el.end_binding = Some(ExcalidrawBinding {
             element_id: edge.target.to_string(),
+            focus: 0.0,
+            gap: 6.0,
         });
         arrow_el.end_arrowhead = Some("arrow".to_string());
         arrow_el.points = Some(vec![[0.0, 0.0], [tx - sx, ty - sy]]);
+
+        // Register bidirectional arrow binding on source and target shapes
+        if let Some(&src_idx) = shape_elem_indices.get(edge.source.as_ref()) {
+            elements[src_idx].bound_elements.push(ExcalidrawBoundRef {
+                id: edge.id.to_string(),
+                kind: "arrow".to_string(),
+            });
+        }
+        if let Some(&dst_idx) = shape_elem_indices.get(edge.target.as_ref()) {
+            elements[dst_idx].bound_elements.push(ExcalidrawBoundRef {
+                id: edge.id.to_string(),
+                kind: "arrow".to_string(),
+            });
+        }
 
         if let Some(lbl) = edge.label.as_deref().filter(|l| !l.trim().is_empty()) {
             let lbl_id = format!("{}-label", edge.id);
@@ -631,5 +712,23 @@ mod tests {
         assert!(v["elements"].as_array().unwrap().iter().any(|el| {
             el["type"] == "arrow" && el["endArrowhead"] == "arrow"
         }));
+
+        // Verify real measured dimensions (not 160x68 fallback) & bidirectional arrow bindings
+        let els = v["elements"].as_array().unwrap();
+        let title = els.iter().find(|e| e["id"] == "wb-title").unwrap();
+        assert!(title["width"].as_f64().unwrap() >= 340.0);
+        let auth = els.iter().find(|e| e["id"] == "wb-auth").unwrap();
+        assert_eq!(auth["height"].as_f64().unwrap(), 88.0);
+        let client = els.iter().find(|e| e["id"] == "wb-client").unwrap();
+        assert!(
+            client["boundElements"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|b| b["id"] == "wb-e1" && b["type"] == "arrow")
+        );
+        // Arrow wb-e1 starts at right perimeter of wb-client (40 + 140 + 6 = 186), not center (110)
+        let e1 = els.iter().find(|e| e["id"] == "wb-e1").unwrap();
+        assert!((e1["x"].as_f64().unwrap() - 186.0).abs() < 1.0);
     }
 }
