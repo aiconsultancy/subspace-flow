@@ -1,0 +1,15 @@
+{
+  "title": "Custom Nodes — Restricted Header Drag Handle (:: DRAG HANDLE)",
+  "subtitle": "gpui-flow#35 + subspace-flow#46 · Twilight Two · FlowNode::drag_handle_height(30.0) isolates body controls from dragging",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "/tmp/cap-drag-handle-before/before.png",
+      "label": "BEFORE (main) — Entire Oscillator node body initiates dragging"
+    },
+    {
+      "image": "/tmp/cap-drag-handle-after/after.png",
+      "label": "AFTER — Tactile ⋮⋮ DRAG HANDLE grip bar restricts drag start to top 30px"
+    }
+  ]
+}
