@@ -840,6 +840,58 @@ impl WorkflowsSpace {
             "JOB INSPECTOR"
         };
 
+        let mut passed_n = 0usize;
+        let mut running_n = 0usize;
+        let mut waiting_n = 0usize;
+        let mut failed_n = 0usize;
+        let mut queued_n = 0usize;
+        for j in &doc.jobs {
+            match rt.status(&j.id) {
+                JobStatus::Passed => passed_n += 1,
+                JobStatus::Running { .. } => running_n += 1,
+                JobStatus::WaitingApproval => waiting_n += 1,
+                JobStatus::Failed => failed_n += 1,
+                JobStatus::Queued => queued_n += 1,
+            }
+        }
+
+        let summary_pill = |glyph: &'static str, count: usize, color: u32| {
+            h_flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py_0p5()
+                .rounded_full()
+                .bg(tokens.bg)
+                .border_1()
+                .border_color(tokens.line)
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(color))
+                        .child(glyph),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(tokens.fg_strong)
+                        .child(format!("{count}")),
+                )
+        };
+
+        let mut summary_row = h_flex()
+            .items_center()
+            .gap_1p5()
+            .child(summary_pill("✓", passed_n, ACCENT_EMERALD))
+            .child(summary_pill("●", running_n, ACCENT_BLUE))
+            .child(summary_pill("⏸", waiting_n, ACCENT_AMBER))
+            .child(summary_pill("○", queued_n, 0x64748b));
+        if failed_n > 0 {
+            summary_row = summary_row.child(summary_pill("✗", failed_n, ACCENT_ROSE));
+        }
+
         let mut panel = v_flex()
             .w(px(296.0))
             .h_full()
@@ -848,6 +900,7 @@ impl WorkflowsSpace {
             .bg(tokens.pane)
             .border_l_1()
             .border_color(tokens.line)
+            .child(summary_row)
             .child(
                 v_flex()
                     .gap_1()
