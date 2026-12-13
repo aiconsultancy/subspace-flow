@@ -1,0 +1,14 @@
+{
+  "title": "Standalone SVG Graph Export in Flow Builder",
+  "background": "#18181b",
+  "panels": [
+    {
+      "image": "/tmp/capn-svg-before/before.png",
+      "label": "Before (no SVG export action)"
+    },
+    {
+      "image": "/tmp/capn-svg-after/after.png",
+      "label": "After (Export SVG generates standalone SVG file with live byte-count toast)"
+    }
+  ]
+}
