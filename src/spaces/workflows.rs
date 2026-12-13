@@ -1109,6 +1109,31 @@ fn replace_live_graph(
     edges: Vec<FlowEdge>,
     same_run: bool,
 ) {
+    if same_run
+        && nodes.len() == state.nodes.len()
+        && edges.len() == state.edges.len()
+        && nodes
+            .iter()
+            .zip(&state.nodes)
+            .all(|(next, previous)| next.id == previous.id)
+        && edges.iter().zip(&state.edges).all(|(next, previous)| {
+            next.id == previous.id
+                && next.source == previous.source
+                && next.target == previous.target
+                && next.source_handle == previous.source_handle
+                && next.target_handle == previous.target_handle
+        })
+    {
+        for (previous, next) in state.nodes.iter_mut().zip(nodes) {
+            previous.label = next.label;
+        }
+        for (previous, next) in state.edges.iter_mut().zip(edges) {
+            previous.color = next.color;
+            previous.animated = next.animated;
+            previous.particle = next.particle;
+        }
+        return;
+    }
     if same_run {
         for node in &mut nodes {
             match state.get_node(&node.id) {
@@ -1241,7 +1266,13 @@ fn render_workflow_node(
                                 .child(header_tag),
                         ),
                 )
-                .child(div().truncate().text_size(text_size).text_color(tokens.muted).child(duration)),
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(text_size)
+                        .text_color(tokens.muted)
+                        .child(duration),
+                ),
         )
         .child(
             div()
@@ -1286,7 +1317,10 @@ fn render_workflow_node(
                 .child(
                     div()
                         .h_full()
-                        .w(px((node.dimensions().0 * zoom - 2.0 * padding.as_f32()).max(0.0) * pct / 100.0))
+                        .w(px((node.dimensions().0 * zoom - 2.0 * padding.as_f32())
+                            .max(0.0)
+                            * pct
+                            / 100.0))
                         .rounded_full()
                         .bg(rgb(ACCENT_BLUE)),
                 ),
@@ -1393,7 +1427,12 @@ impl Dashboard for WorkflowsSpace {
                 .no_node_chrome()
                 .bg_pattern(BackgroundPattern::Dots)
                 .default_renderer(move |node, _w, cx| {
-                    render_workflow_node(node, &render_runtime.borrow(), render_state.read(cx).viewport.zoom, cx)
+                    render_workflow_node(
+                        node,
+                        &render_runtime.borrow(),
+                        render_state.read(cx).viewport.zoom,
+                        cx,
+                    )
                 })
         });
         let controls = cx.new(|_| {
@@ -1619,10 +1658,16 @@ impl Dashboard for WorkflowsSpace {
 
     fn status(&self, cx: &App) -> Option<SharedString> {
         let rt = self.runtime.borrow();
-        let (passed, total) = rt.active().jobs.iter()
+        let (passed, total) = rt
+            .active()
+            .jobs
+            .iter()
             .filter(|job| job.kind != NodeKind::Trigger)
             .fold((0, 0), |(passed, total), job| {
-                (passed + usize::from(rt.status(&job.id) == JobStatus::Passed), total + 1)
+                (
+                    passed + usize::from(rt.status(&job.id) == JobStatus::Passed),
+                    total + 1,
+                )
             });
         let base = flow_status(&self.state, cx);
         let live_tag = if self.live_polling { " · LIVE 5s" } else { "" };
@@ -1665,6 +1710,25 @@ mod tests {
         assert!(banner.contains("owner/repo"));
         assert!(banner.contains("CI #42"));
         assert!(banner.contains("completed · success"));
+    }
+
+    #[test]
+    fn status_only_poll_keeps_an_in_progress_pan_and_refreshes_edge_style() {
+        let nodes = vec![
+            FlowNode::new("build", 0.0, 0.0),
+            FlowNode::new("test", 200.0, 0.0),
+        ];
+        let edge = FlowEdge::new("dependency", "build", "test").color(ACCENT_BLUE);
+        let mut state = FlowState::new(nodes.clone(), vec![edge.clone()]);
+        state.pan_drag = Some(gpui_flow::PanDragState {
+            start_mouse: (100.0, 80.0),
+            start_viewport: (25.0, 15.0),
+        });
+        state.edges[0].selected = true;
+        replace_live_graph(&mut state, nodes, vec![edge.color(ACCENT_EMERALD)], true);
+        assert_eq!(state.pan_drag.unwrap().start_mouse, (100.0, 80.0));
+        assert!(state.edges[0].selected);
+        assert_eq!(state.edges[0].color, Some(ACCENT_EMERALD));
     }
 
     #[test]
