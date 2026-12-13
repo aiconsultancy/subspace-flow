@@ -20,13 +20,13 @@ Living audit mapping every example on [`reactflow.dev/examples`](https://reactfl
 | Hidden Nodes | **Partial** | `FlowNode::hidden` & `FlowEdge::hidden` implemented (used by Expand/Collapse); no dedicated Hidden toggle example |
 | Add Node on Edge Drop | **Done** | `gpui-flow#28` (`FlowGraph::on_connect_end_on_pane`) + `Flow Builder` (`src/spaces/builder.rs`) |
 | Proximity Connect | **Done** | `gpui-flow#20` (`proximity_connect_radius`, live emerald preview) + `Flow Builder` |
-| Node Resizer | **Partial** | `FlowNode::resizable` + bottom-right resize handle implemented (`Subflows`); missing `min`/`max` & `keepAspectRatio` constraints |
+| Node Resizer | **Done** | `FlowNode::resizable` + `min_width`/`min_height`/`max_width`/`max_height`/`keep_aspect_ratio` (`gpui-flow#29`, `Subflows`, `Whiteboard`) |
 | Node Toolbar | **Done** | `FlowGraph::node_toolbar` floating action bar above selected node (`Overview`, `Flow Builder`) |
 | Rotatable Nodes | **Missing** | `FlowNode` has no `rotation` angle or rotation drag handle |
 | Easy Connect | **Missing** | Connections currently require snapping to a handle; whole-node easy-connect drop target not yet built |
 | Connection Limit | **Missing** | `HandleDef` has no `max_connections` cap yet |
 | Intersections / Collisions | **Partial** | `FlowState::resolve_collisions` exists in `layout.rs`; no live drag-time intersection highlight API |
-| Shapes / Diagramming Nodes | **Missing** | No built-in `Rectangle` / `RoundedRect` / `Ellipse` / `Diamond` / `Text` shape node primitives yet (Whiteboard track) |
+| Shapes / Diagramming Nodes | **Done** | `NodeShape::{Rectangle, RoundedRect, Ellipse, Diamond, Text}` + shape-aware SVG export (`gpui-flow#29`) + 13th Space `Whiteboard` |
 | Delete Middle Node | **Missing** | Deleting a node removes incident edges; no reconnect-predecessors-to-successors helper yet |
 
 ### Edges
@@ -86,8 +86,8 @@ Living audit mapping every example on [`reactflow.dev/examples`](https://reactfl
 
 | Milestone | Status | Notes |
 | --- | --- | --- |
-| Built-in Shape Nodes (`Rectangle`, `RoundedRect`, `Ellipse`, `Diamond`, `Text`) + `NodeResizer` `min`/`max`/`keepAspectRatio` | **Planned** | Next PR wave (`gpui-flow#29` + `subspace-flow#37`) |
-| Whiteboard Space (freeform canvas, shape palette, color swatches, resize & connect) | **Planned** | Next PR wave (`subspace-flow#37`) |
+| Built-in Shape Nodes (`Rectangle`, `RoundedRect`, `Ellipse`, `Diamond`, `Text`) + `NodeResizer` `min`/`max`/`keepAspectRatio` | **Done** | `gpui-flow#29` |
+| Whiteboard Space (freeform canvas, shape palette, color swatches, resize & connect) | **Done** | `subspace-flow#37` (`src/spaces/whiteboard.rs`) |
 | Mermaid Flowchart Export & Import + Loss Report + Round-Trip Tests | **Planned** | `whiteboard_mermaid.rs` |
 | Excalidraw `.excalidraw` JSON Export & Import + Loss Report + Round-Trip Tests | **Planned** | `whiteboard_excalidraw.rs` |
 | Lossy Round-Trip Previews (`View as Mermaid` & `View as Excalidraw`) | **Planned** | Side-by-side / toggle live re-imported graph + loss report + source text |

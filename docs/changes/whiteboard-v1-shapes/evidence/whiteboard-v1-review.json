@@ -1,0 +1,15 @@
+{
+  "title": "Whiteboard Space v1 — Excalidraw-Style Shapes, Palette & Resizing",
+  "subtitle": "gpui-flow#29 + subspace-flow#37 · Twilight Two · Rectangle, Rounded Box, Ellipse, Diamond, Text + NodeResizer constraints",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "/tmp/cap-whiteboard-before/before.png",
+      "label": "BEFORE (main) — 12 Spaces, no shape primitives or freeform Whiteboard"
+    },
+    {
+      "image": "/tmp/cap-whiteboard-after/after.png",
+      "label": "AFTER — 13th Space: Whiteboard with 5 geometric shapes, color swatches, Aspect Ratio lock & arrows"
+    }
+  ]
+}
