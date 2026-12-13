@@ -1,0 +1,15 @@
+{
+  "title": "Edge Types — Inspector Pulse Toggle, Label Presets & Delete-on-Drop",
+  "subtitle": "gpui-flow#27 + subspace-flow#34 · Twilight Two · Live edge pulse, quick label presets, and reconnect drop-to-delete",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "/tmp/cap-edge-insp-before/before.png",
+      "label": "BEFORE (main) — Anim/Dash/Float only, no label presets or edge pulse"
+    },
+    {
+      "image": "/tmp/cap-edge-insp-after/after.png",
+      "label": "AFTER — Pulse: On + glowing edge particle + Edge Label presets + Drop-to-Delete tip"
+    }
+  ]
+}
