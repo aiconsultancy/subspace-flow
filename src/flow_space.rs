@@ -840,4 +840,35 @@ mod tests {
         assert!(s.clear_focus());
         assert!(s.focused_element.is_none());
     }
+
+    #[test]
+    fn viewport_transition_interpolates_and_completes() {
+        let mut s = sample_state();
+        s.viewport = gpui_flow::Viewport {
+            x: 0.0,
+            y: 0.0,
+            zoom: 1.0,
+        };
+        s.animate_viewport_to(
+            gpui_flow::Viewport {
+                x: 200.0,
+                y: 100.0,
+                zoom: 1.5,
+            },
+            200,
+        );
+        let started = s.viewport_transition.unwrap().started_at;
+        // Midpoint at 100ms (t = 0.5, ease = 1 - 0.5^3 = 0.875)
+        let still_going = s.step_viewport_transition(started + std::time::Duration::from_millis(100));
+        assert!(still_going);
+        assert!((s.viewport.x - 175.0).abs() < 1.0);
+        assert!((s.viewport.zoom - 1.4375).abs() < 0.01);
+
+        // Completion at 250ms
+        let still_going = s.step_viewport_transition(started + std::time::Duration::from_millis(250));
+        assert!(!still_going);
+        assert!(s.viewport_transition.is_none());
+        assert_eq!(s.viewport.x, 200.0);
+        assert_eq!(s.viewport.zoom, 1.5);
+    }
 }
