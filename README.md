@@ -27,6 +27,9 @@ Native macOS graph editor demos built on **Subspace Framework** and **[gpui-flow
 
 ## Editing shortcuts
 
+- In Builder, **N** adds a node near the center of the view. **E** extends the selected node, and **Shift+E** follows the False output of a condition. **I** inserts a node on a selected wire. Type to filter, use the arrow keys to choose, then press **Enter** or **Escape**.
+- Drag a compatible template onto a wire to split it. Undo once to restore the original wire and selection. Hold **Option** to bypass insertion and snapping.
+
 - **Hold T** on a selected node to trace dependencies. Use **← / →** to follow a link. Hold Shift for the last branch.
 - Hold **Option** while moving nodes to suspend snapping and proximity connections. **Escape** cancels a drag, resize, bend or connection.
 - **Shift+H** reveals the last offscreen undo or redo. **Shift+M** toggles reduced motion.

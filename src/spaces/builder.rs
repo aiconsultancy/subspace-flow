@@ -3,10 +3,10 @@
 //! Snap-to-Grid and Undo/Redo controls.
 
 use gpui_flow::{
-    BackgroundPattern, Controls, FlowEdge, FlowGraph, FlowNode, FlowState, HandleDef,
-    HandlePosition, Minimap,
+    BackgroundPattern, ConnectionDrop, Controls, FlowEdge, FlowGraph, FlowNode, FlowPoint,
+    FlowState, HandleDef, HandlePosition, HandleType, Minimap,
 };
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
@@ -14,10 +14,11 @@ use gpui_kit::{
 };
 mod document;
 mod drop;
+mod insertion;
 
 use document::Document;
 use std::path::Path;
-use std::{cell::Cell, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 use subspace_framework::dashboard::action::{self, Intent};
 use subspace_framework::dashboard::settings::BoardSettings;
 use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp, Tokens};
@@ -26,14 +27,14 @@ use subspace_framework::lucide::IconName;
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
     DEFAULT_FIT_HEIGHT, DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell,
-    dashboard_key_context, flow_status, info_banner, render_accent_node, render_context_menu,
+    dashboard_key_context, flow_status, render_accent_node, render_context_menu,
     render_node_toolbar, sync_flow_theme,
 };
 
 pub const ID: &str = "builder";
 const PALETTE_NODE_SIZE: (f32, f32) = (175.0, 58.0);
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum PaletteTemplate {
     Trigger,
     Transform,
@@ -44,7 +45,7 @@ enum PaletteTemplate {
 
 impl Render for PaletteTemplate {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = Tokens::current(cx);
+        let tokens = crate::flow_space::flow_tokens(cx);
         div()
             .p_2()
             .rounded_md()
@@ -87,7 +88,7 @@ impl PaletteTemplate {
         match self {
             Self::Trigger => "Source-only entry point",
             Self::Transform => "Transforms JSON payload",
-            Self::Condition => "True / False split",
+            Self::Condition => "True →    False ↓",
             Self::Filter => "Drops unmatched events",
             Self::Output => "Target-only terminal",
         }
@@ -112,8 +113,8 @@ impl PaletteTemplate {
             ],
             Self::Condition => vec![
                 HandleDef::target(HandlePosition::Left),
-                HandleDef::source(HandlePosition::Right),
-                HandleDef::source(HandlePosition::Bottom),
+                HandleDef::source(HandlePosition::Right).id("true"),
+                HandleDef::source(HandlePosition::Bottom).id("false"),
             ],
             Self::Output => vec![HandleDef::target(HandlePosition::Left)],
         }
@@ -131,7 +132,9 @@ pub struct BuilderSpace {
     proximity_connect: bool,
     next_id: usize,
     file_busy: bool,
-    canvas_origin: Rc<Cell<(f32, f32)>>,
+    chooser: Option<insertion::Chooser>,
+    recent: PaletteTemplate,
+    preview: Option<drop::Plan>,
     toast_message: SharedString,
 }
 
@@ -170,72 +173,16 @@ impl BuilderSpace {
         (nodes, edges)
     }
 
-    fn add_node(&mut self, template: PaletteTemplate, cx: &mut Context<Self>) {
-        self.add_node_at(template, None, cx);
-    }
-
-    fn add_node_at(
-        &mut self,
-        template: PaletteTemplate,
-        position: Option<gpui_flow::FlowPoint>,
-        cx: &mut Context<Self>,
-    ) {
-        let seq = self.next_id;
-        self.next_id += 1;
-        let id = self.state.read(cx).unique_id(template.id_prefix());
-        let label = format!("{} #{seq}", template.title());
-        let col = (seq % 4) as f32;
-        let row = ((seq / 4) % 4) as f32;
-        let position = position.unwrap_or(gpui_flow::FlowPoint::new(
-            120.0 + col * 210.0,
-            80.0 + row * 110.0,
-        ));
-        let (x, y) = (position.x, position.y);
-
-        let mut auto_wired = false;
-        self.state.update(cx, |state, cx| {
-            state.push_undo();
-            state.nodes.push(
-                FlowNode::new(id.clone(), x, y)
-                    .label(label)
-                    .node_type(template.id_prefix())
-                    .size(PALETTE_NODE_SIZE.0, PALETTE_NODE_SIZE.1)
-                    .handles(template.handles()),
-            );
-            state.rebuild_lookup();
-            if let Some(radius) = state.proximity_connect_radius
-                && let Some((src, dst)) = state.find_proximity_candidate(&id, radius)
-                && let Some(connection) = state.connection_between(&src, &dst)
-            {
-                let edge_id = state.unique_id("e-prox");
-                let mut edge = FlowEdge::new(edge_id, src, dst)
-                        .color(ACCENT_EMERALD)
-                        .stroke_width(2.2)
-                        .animated(true);
-                edge.source_handle = connection.source_handle;
-                edge.target_handle = connection.target_handle;
-                state.edges.push(edge);
-                auto_wired = true;
-            }
-            cx.notify();
-        });
-        self.toast_message = if auto_wired {
-            format!(
-                "Added {} #{seq} — auto-connected via Proximity",
-                template.title()
-            )
-            .into()
-        } else {
-            format!("Added {} #{seq}", template.title()).into()
-        };
-        cx.notify();
-    }
-
     fn toggle_snap(&mut self, cx: &mut Context<Self>) {
         self.snap_to_grid = !self.snap_to_grid;
         let snap = self.snap_to_grid;
+        if snap {
+            self.helper_lines_enabled = false;
+        }
         self.state.update(cx, |state, cx| {
             state.snap_to_grid = snap;
+            state.snap_helper_lines = self.helper_lines_enabled;
+            state.helper_lines = Default::default();
             cx.notify();
         });
         self.toast_message = if snap {
@@ -358,6 +305,11 @@ impl BuilderSpace {
             let tpl = *tpl;
             div()
                 .id(("palette-item", i))
+                .focusable()
+                .tab_stop(true)
+                .role(gpui_kit::Role::Button)
+                .aria_label(tpl.title())
+                .focus_visible(|s| s.border_color(tokens.fg))
                 .cursor_pointer()
                 .px(px(10.0))
                 .py(px(8.0))
@@ -366,8 +318,9 @@ impl BuilderSpace {
                 .border_1()
                 .border_color(tokens.line)
                 .hover(|style| style.bg(tokens.button_hover))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.add_node(tpl, cx);
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let point = drop::center(this.state.read(cx));
+                    this.insert(tpl, point, drop::Target::Canvas, window, cx);
                 }))
                 .on_drag(tpl, |template, _, _, cx| {
                     cx.stop_propagation();
@@ -424,9 +377,15 @@ impl BuilderSpace {
                     .text_xs()
                     .text_color(tokens.muted)
                     .pb_1()
-                    .child("Drag a template onto the canvas, or click to add. Drag a handle onto empty canvas to spawn and wire a node."),
+                    .child("Click to add or drag onto a wire. Hold Option to place freely."),
             )
             .children(items)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(tokens.muted)
+                    .child("N  Add node   ·   E  Extend node\nI  Insert on selected wire"),
+            )
             .child(
                 div()
                     .mt_auto()
@@ -450,16 +409,17 @@ impl Focusable for BuilderSpace {
 }
 
 impl Render for BuilderSpace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
-        let banner = info_banner(
-            "Flow Builder — Palette, Edge-Drop & Documents",
-            "Drop a template onto the canvas. Save JSON preserves the complete editable graph and viewport; Open JSON restores it.",
-            &tokens,
-        );
-
+        let chooser = self.render_chooser(&tokens, window, cx);
+        let preview = self.render_preview(window, cx);
+        let mut keys = dashboard_key_context(cx.platform_info().os, Self::ID);
+        if self.chooser.is_some() {
+            keys.add(subspace_framework::dashboard::RAW_KEYS_CONTEXT);
+        }
         h_flex()
-            .key_context(dashboard_key_context(cx.platform_info().os, Self::ID))
+            .capture_key_down(cx.listener(Self::key_down))
+            .key_context(keys)
             .track_focus(&self.focus)
             .size_full()
             .min_h_0()
@@ -470,39 +430,39 @@ impl Render for BuilderSpace {
                     self.flow.clone(),
                     self.controls.clone(),
                     self.minimap.clone(),
-                    Some(banner),
+                    None,
                     &tokens,
                 )
                 .id("builder-palette-drop")
+                .relative()
+                .on_drag_move(cx.listener(
+                    |this, event: &gpui_kit::DragMoveEvent<PaletteTemplate>, window, cx| {
+                        let tpl = *event.drag(cx);
+                        this.preview =
+                            this.pointer_target(window, cx).and_then(|(point, target)| {
+                                if !matches!(target, drop::Target::Wire(_)) {
+                                    return None;
+                                }
+                                drop::plan(
+                                    this.state.read(cx),
+                                    tpl,
+                                    point,
+                                    &target,
+                                    this.next_id,
+                                    true,
+                                )
+                            });
+                        cx.notify();
+                    },
+                ))
                 .on_drop(cx.listener(|this, template: &PaletteTemplate, window, cx| {
-                    let (x, y) = this.canvas_origin.get();
-                    let mouse = window.mouse_position();
-                    let mut position = this
-                        .state
-                        .read(cx)
-                        .viewport
-                        .screen_to_flow(f32::from(mouse.x) - x, f32::from(mouse.y) - y);
-                    position.x -= PALETTE_NODE_SIZE.0 * 0.5;
-                    position.y -= PALETTE_NODE_SIZE.1 * 0.5;
-                    let state = this.state.read(cx);
-                    if state.snap_to_grid {
-                        position.x = (position.x / state.snap_grid.0).round() * state.snap_grid.0;
-                        position.y = (position.y / state.snap_grid.1).round() * state.snap_grid.1;
+                    this.preview = None;
+                    if let Some((point, target)) = this.pointer_target(window, cx) {
+                        this.insert(*template, point, target, window, cx);
                     }
-                    this.add_node_at(*template, Some(position), cx);
                 }))
-                .child({
-                    let origin = self.canvas_origin.clone();
-                    gpui_kit::canvas(
-                        move |bounds, _, _| {
-                            origin.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                }),
+                .children(preview)
+                .children(chooser),
             )
     }
 }
@@ -525,6 +485,7 @@ impl Dashboard for BuilderSpace {
         let state = cx.new(|_| {
             let mut flow_state = FlowState::new(nodes, edges);
             flow_state.min_zoom = 0.25;
+            flow_state.snap_helper_lines = true;
             flow_state.snap_grid = (20.0, 20.0);
             flow_state.proximity_connect_radius = Some(140.0);
             flow_state.easy_connect = true;
@@ -532,6 +493,19 @@ impl Dashboard for BuilderSpace {
             flow_state
         });
 
+        let pending = Rc::new(RefCell::new(None::<ConnectionDrop>));
+        cx.observe(&state, {
+            let pending = pending.clone();
+            move |this, state, cx| {
+                if let Some(drop) = pending.borrow_mut().take() {
+                    this.open_chooser(drop.flow_position, drop::Target::Port(drop), cx);
+                } else if !state.read(cx).interactive {
+                    this.chooser = None;
+                }
+                cx.notify();
+            }
+        })
+        .detach();
         let flow = cx.new(|cx| {
             FlowGraph::new(state.clone(), cx)
                 .bg_pattern(BackgroundPattern::Cross)
@@ -542,7 +516,7 @@ impl Dashboard for BuilderSpace {
                     render_accent_node(node, ACCENT_BLUE, "TRANSFORM", None, cx)
                 })
                 .node_renderer("condition", |node, _w, cx| {
-                    render_accent_node(node, ACCENT_VIOLET, "CONDITION", None, cx)
+                    render_accent_node(node, ACCENT_VIOLET, "TRUE →   FALSE ↓", None, cx)
                 })
                 .node_renderer("filter", |node, _w, cx| {
                     render_accent_node(node, ACCENT_CYAN, "FILTER", None, cx)
@@ -555,27 +529,7 @@ impl Dashboard for BuilderSpace {
                 })
                 .node_toolbar(|node, state, _w, cx| render_node_toolbar(node, state, cx))
                 .context_menu(|menu, state, _w, cx| render_context_menu(menu, state, cx))
-                .viewport_portal(|viewport, _w, cx| {
-                    let tokens = Tokens::current(cx);
-                    let (px_x, px_y) =
-                        viewport.flow_to_screen(gpui_flow::FlowPoint::new(60.0, 68.0));
-                    div()
-                        .absolute()
-                        .left(px(px_x))
-                        .top(px(px_y))
-                        .px(px(8.0))
-                        .py(px(3.0))
-                        .rounded(px(5.0))
-                        .bg(tokens.pane)
-                        .border_1()
-                        .border_color(rgb(ACCENT_CYAN))
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(ACCENT_CYAN))
-                        .child("ViewportPortal (60, 68) · Easy Connect ON")
-                        .into_any_element()
-                })
-                .on_connect_end_on_pane(drop::spawn)
+                .on_connect_end_on_pane(move |drop, _| *pending.borrow_mut() = Some(drop.clone()))
         });
 
         let controls = cx.new(|_| {
@@ -596,16 +550,28 @@ impl Dashboard for BuilderSpace {
             proximity_connect: true,
             next_id: 4,
             file_busy: false,
-            canvas_origin: Rc::new(Cell::new((0.0, 0.0))),
-            toast_message: "Ready — click any template to add".into(),
+            chooser: None,
+            recent: PaletteTemplate::Transform,
+            preview: None,
+            toast_message: "Drop a wire on blank canvas to choose a compatible node.".into(),
         }
     }
 
     fn render_toolbar(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let compact = f32::from(window.viewport_size().width) < 890.;
+        let state = self.state.read(cx);
+        let row_enabled = state.interactive
+            && state.nodes_draggable
+            && state
+                .nodes
+                .iter()
+                .filter(|n| n.selected && n.draggable && !n.hidden && n.z_index >= 0)
+                .nth(1)
+                .is_some();
         let snap_btn = action::toolbar_button(
             "builder-snap",
             IconName::LayoutGrid,
@@ -613,7 +579,7 @@ impl Dashboard for BuilderSpace {
             (Intent::Neutral, false),
             cx,
         )
-        .label("Snap Grid")
+        .label("Grid")
         .latched(self.snap_to_grid)
         .on_click(cx.listener(|this, _, _, cx| {
             this.toggle_snap(cx);
@@ -626,7 +592,7 @@ impl Dashboard for BuilderSpace {
             (Intent::Neutral, false),
             cx,
         )
-        .label("Save JSON")
+        .label(if compact { "" } else { "Save" })
         .on_click(cx.listener(|this, _, _, cx| {
             this.save_snapshot(cx);
         }));
@@ -638,23 +604,10 @@ impl Dashboard for BuilderSpace {
             (Intent::Neutral, false),
             cx,
         )
-        .label("Open JSON")
+        .label(if compact { "" } else { "Open" })
         .on_click(cx.listener(|this, _, _, cx| {
             this.restore_snapshot(cx);
         }));
-
-        let undo_depth = self.state.read(cx).undo_depth();
-        let redo_depth = self.state.read(cx).redo_depth();
-        let undo_label = if undo_depth > 0 {
-            format!("Undo ({undo_depth})")
-        } else {
-            "Undo".to_string()
-        };
-        let redo_label = if redo_depth > 0 {
-            format!("Redo ({redo_depth})")
-        } else {
-            "Redo".to_string()
-        };
 
         let undo_btn = action::toolbar_button(
             "builder-undo",
@@ -663,12 +616,15 @@ impl Dashboard for BuilderSpace {
             (Intent::Neutral, false),
             cx,
         )
-        .label(undo_label)
+        .label("Undo")
+        .disabled(!state.interactive || !state.can_undo())
         .on_click(cx.listener(|this, _, _, cx| {
-            this.state.update(cx, |state, cx| {
-                state.undo();
+            if this.state.update(cx, |state, cx| {
                 cx.notify();
-            });
+                state.interactive && state.undo()
+            }) {
+                this.toast_message = "Undid last edit".into();
+            }
             cx.notify();
         }));
 
@@ -679,54 +635,15 @@ impl Dashboard for BuilderSpace {
             (Intent::Neutral, false),
             cx,
         )
-        .label(redo_label)
+        .label("Redo")
+        .disabled(!state.interactive || !state.can_redo())
         .on_click(cx.listener(|this, _, _, cx| {
-            this.state.update(cx, |state, cx| {
-                state.redo();
+            if this.state.update(cx, |state, cx| {
                 cx.notify();
-            });
-            cx.notify();
-        }));
-
-        let copy_btn = action::toolbar_button(
-            "builder-copy",
-            IconName::Copy,
-            "Copy selected nodes & internal edges (Cmd+C)",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Copy")
-        .on_click(cx.listener(|this, _, _, cx| {
-            let count = this.state.update(cx, |state, _| state.copy_selected());
-            this.toast_message = if count > 0 {
-                format!("Copied {count} node(s) — press Cmd+V or Paste").into()
-            } else {
-                "Select one or more nodes first to copy".into()
-            };
-            cx.notify();
-        }));
-
-        let paste_btn = action::toolbar_button(
-            "builder-paste",
-            IconName::Clipboard,
-            "Paste copied nodes & internal edges (Cmd+V)",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Paste")
-        .on_click(cx.listener(|this, _, _, cx| {
-            let count = this.state.update(cx, |state, cx| {
-                let pasted = state.paste_clipboard();
-                if pasted > 0 {
-                    cx.notify();
-                }
-                pasted
-            });
-            this.toast_message = if count > 0 {
-                format!("Pasted {count} node(s) — use Arrow keys to nudge").into()
-            } else {
-                "Clipboard empty — select nodes and press Cmd+C".into()
-            };
+                state.interactive && state.redo()
+            }) {
+                this.toast_message = "Restored last edit".into();
+            }
             cx.notify();
         }));
 
@@ -742,28 +659,13 @@ impl Dashboard for BuilderSpace {
         .on_click(cx.listener(|this, _, _, cx| {
             this.helper_lines_enabled = !this.helper_lines_enabled;
             let enabled = this.helper_lines_enabled;
+            if enabled {
+                this.snap_to_grid = false;
+            }
             this.state.update(cx, |state, cx| {
                 state.snap_helper_lines = enabled;
-                if enabled {
-                    if let Some(selected_id) = state.selected_node_id()
-                        && let Some(node) = state.get_node(&selected_id)
-                    {
-                        let (sx, sy, guides) = state.compute_helper_snap(
-                            std::slice::from_ref(&selected_id),
-                            &selected_id,
-                            node.position.x,
-                            node.position.y,
-                            24.0,
-                        );
-                        if let Some(n) = state.get_node_mut(&selected_id) {
-                            n.position.x = sx;
-                            n.position.y = sy;
-                        }
-                        state.helper_lines = guides;
-                    }
-                } else {
-                    state.helper_lines = gpui_flow::HelperLines::default();
-                }
+                state.snap_to_grid = this.snap_to_grid;
+                state.helper_lines = Default::default();
                 cx.notify();
             });
             this.toast_message = if enabled {
@@ -781,7 +683,7 @@ impl Dashboard for BuilderSpace {
             (Intent::Neutral, false),
             cx,
         )
-        .label("Proximity")
+        .label("Link")
         .latched(self.proximity_connect)
         .on_click(cx.listener(|this, _, _, cx| {
             this.proximity_connect = !this.proximity_connect;
@@ -804,23 +706,23 @@ impl Dashboard for BuilderSpace {
         let align_btn = action::toolbar_button(
             "builder-align-row",
             IconName::Columns2,
-            "Align selected nodes (or all nodes) into an evenly spaced horizontal row",
+            "Align and distribute two or more selected nodes",
             (Intent::Neutral, false),
             cx,
         )
-        .label("Align Row")
+        .label("Row")
+        .disabled(!row_enabled)
         .on_click(cx.listener(|this, _, _, cx| {
             let count = this.state.update(cx, |state, cx| {
-                let selected_count = state.nodes.iter().filter(|n| n.selected).count();
-                if selected_count < 2 {
-                    state.select_all();
-                }
-                let aligned = state.align_selected_top();
-                state.distribute_selected_horizontally();
+                let aligned = state.align_selected_row();
                 cx.notify();
                 aligned
             });
-            this.toast_message = format!("Aligned & distributed {count} nodes evenly").into();
+            this.toast_message = if count == 0 {
+                "Select two or more movable nodes that need alignment.".into()
+            } else {
+                format!("Moved {count} nodes into a row").into()
+            };
             cx.notify();
         }));
 
@@ -831,11 +733,13 @@ impl Dashboard for BuilderSpace {
             (Intent::Neutral, false),
             cx,
         )
-        .label("Fit Sel")
+        .label(if compact { "" } else { "Fit" })
         .on_click(cx.listener(|this, _, _, cx| {
             let fitted = this.state.update(cx, |state, cx| {
-                let (width, height) = state.canvas_size().unwrap_or((DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT));
-                let ok = state.fit_selection_animated(80.0, width, height, 320);
+                let (width, height) = state
+                    .canvas_size()
+                    .unwrap_or((DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT));
+                let ok = state.fit_selection_animated(80.0, width, height, 180);
                 if ok {
                     cx.notify();
                 }
@@ -856,7 +760,7 @@ impl Dashboard for BuilderSpace {
             (Intent::Neutral, false),
             cx,
         )
-        .label("Export SVG")
+        .label("SVG")
         .on_click(cx.listener(|this, _, _, cx| {
             let svg = this.state.read(cx).export_svg(true);
             this.save_file("pipeline.svg", svg.into_bytes(), cx);
@@ -883,19 +787,17 @@ impl Dashboard for BuilderSpace {
         Some(
             h_flex()
                 .gap_1()
+                .child(undo_btn)
+                .child(redo_btn)
                 .child(snap_btn)
                 .child(guides_btn)
                 .child(proximity_btn)
                 .child(align_btn)
                 .child(fit_sel_btn)
-                .child(export_svg_btn)
-                .child(export_png_btn)
-                .child(copy_btn)
-                .child(paste_btn)
                 .child(save_btn)
                 .child(restore_btn)
-                .child(undo_btn)
-                .child(redo_btn)
+                .child(export_svg_btn)
+                .child(export_png_btn)
                 .into_any_element(),
         )
     }
