@@ -28,7 +28,7 @@ use subspace_framework::lucide::IconName;
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_EMERALD, ACCENT_ROSE, DEFAULT_FIT_HEIGHT, DEFAULT_FIT_WIDTH,
     FlowSpaceCore, STANDARD_KEYS, canvas_shell, dashboard_key_context, flow_status, info_banner,
-    node_display_label, tb,
+    node_display_label, sidebar_heading, tb,
 };
 use crate::spaces::workflow_live::{LiveRunSnapshot, RunSelection, fetch_live_workflow_run};
 use crate::spaces::workflow_yaml::{
@@ -1029,13 +1029,7 @@ impl WorkflowsSpace {
                         h_flex()
                             .items_center()
                             .justify_between()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(tokens.muted)
-                                    .child(source_tag),
-                            )
+                            .child(sidebar_heading(source_tag, false, tokens))
                             .child(
                                 div()
                                     .px_2()
@@ -1065,25 +1059,17 @@ impl WorkflowsSpace {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(tokens.muted)
-                            .child(format!("STEPS ({})", job.steps.len())),
-                    )
+                    .child(sidebar_heading(
+                        format!("STEPS ({})", job.steps.len()),
+                        false,
+                        tokens,
+                    ))
                     .child(steps_col),
             )
             .child(
                 v_flex()
                     .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(tokens.muted)
-                            .child("WORKFLOW YAML"),
-                    )
+                    .child(sidebar_heading("WORKFLOW YAML", false, tokens))
                     .child(
                         div()
                             .p_2()
