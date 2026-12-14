@@ -518,6 +518,33 @@ fn kv_row(key: &str, value: &str, tokens: &Tokens) -> AnyElement {
         .into_any_element()
 }
 
+pub(super) fn pill_button(
+    id: impl Into<gpui_kit::ElementId>,
+    active: bool,
+    tokens: &Tokens,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div()
+        .id(id)
+        .role(gpui_kit::Role::Button)
+        .focusable()
+        .tab_stop(true)
+        .cursor_pointer()
+        .rounded(px(5.0))
+        .border_1()
+        .border_color(if active {
+            rgb(ACCENT_BLUE).into()
+        } else {
+            tokens.line
+        })
+        .bg(if active {
+            tokens.button_on
+        } else {
+            tokens.pane
+        })
+        .text_xs()
+        .hover(|style| style.bg(tokens.button_hover))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn segment_button<V: 'static>(
     id: &'static str,
@@ -529,18 +556,11 @@ fn segment_button<V: 'static>(
     cx: &mut Context<V>,
     mutate: impl Fn(&mut gpui_flow::FlowEdge) + 'static,
 ) -> AnyElement {
-    let mut btn = div()
-        .id(id)
-        .role(gpui_kit::Role::Button)
-        .focusable()
-        .tab_stop(true)
-        .cursor_pointer()
+    pill_button(id, active, tokens)
         .px(px(7.0))
         .py(px(3.5))
-        .rounded(px(5.0))
-        .border_1()
-        .text_xs()
         .font_weight(FontWeight::MEDIUM)
+        .text_color(if active { tokens.fg } else { tokens.muted })
         .child(label.to_owned())
         .on_click(cx.listener(move |_, _, _, cx| {
             state.update(cx, |s, cx| {
@@ -549,22 +569,8 @@ fn segment_button<V: 'static>(
                 }
             });
             cx.notify();
-        }));
-
-    if active {
-        btn = btn
-            .bg(tokens.button_on)
-            .border_color(rgb(ACCENT_BLUE))
-            .text_color(tokens.fg);
-    } else {
-        btn = btn
-            .bg(tokens.pane)
-            .border_color(tokens.line)
-            .text_color(tokens.muted)
-            .hover(|style| style.bg(tokens.button_hover));
-    }
-
-    btn.into_any_element()
+        }))
+        .into_any_element()
 }
 
 #[cfg(test)]

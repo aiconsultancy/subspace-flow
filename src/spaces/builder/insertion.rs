@@ -11,6 +11,18 @@ pub(super) struct Chooser {
     index: usize,
 }
 
+fn fade_in(el: gpui_kit::Div, id: &'static str, ms: u64, peak: f32, reduced: bool) -> AnyElement {
+    if reduced {
+        return el.opacity(peak).into_any_element();
+    }
+    el.with_animation(
+        id,
+        Animation::new(Duration::from_millis(ms)).with_easing(|t| 1. - (1. - t).powi(3)),
+        move |el, t| el.opacity(t * peak),
+    )
+    .into_any_element()
+}
+
 impl Chooser {
     fn matches(&self) -> Vec<PaletteTemplate> {
         self.choices
@@ -299,19 +311,13 @@ impl BuilderSpace {
                                 .child(tpl.title())
                         })),
                 );
-        if cx.reduce_motion() || !window.is_window_active() {
-            return Some(popup.into_any_element());
-        }
-        Some(
-            popup
-                .with_animation(
-                    "builder-open",
-                    Animation::new(Duration::from_millis(90))
-                        .with_easing(|t| 1. - (1. - t).powi(3)),
-                    |el, t| el.opacity(t),
-                )
-                .into_any_element(),
-        )
+        Some(fade_in(
+            popup,
+            "builder-open",
+            90,
+            1.0,
+            cx.reduce_motion() || !window.is_window_active(),
+        ))
     }
 
     pub(super) fn render_preview(&self, window: &Window, cx: &App) -> Option<AnyElement> {
@@ -369,18 +375,40 @@ impl BuilderSpace {
                 .size_full(),
             )
             .child(card);
-        if cx.reduce_motion() || !window.is_window_active() {
-            return Some(layer.opacity(0.75).into_any_element());
-        }
-        Some(
-            layer
-                .with_animation(
-                    "builder-insert",
-                    Animation::new(Duration::from_millis(80))
-                        .with_easing(|t| 1. - (1. - t).powi(3)),
-                    |el, t| el.opacity(t * 0.75),
-                )
-                .into_any_element(),
-        )
+        Some(fade_in(
+            layer,
+            "builder-insert",
+            80,
+            0.75,
+            cx.reduce_motion() || !window.is_window_active(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chooser_filters_templates_case_insensitively() {
+        let mut chooser = Chooser {
+            point: FlowPoint::new(0.0, 0.0),
+            target: Target::Canvas,
+            choices: PaletteTemplate::ALL.to_vec(),
+            query: String::new(),
+            index: 0,
+        };
+        assert_eq!(chooser.matches().len(), PaletteTemplate::ALL.len());
+        let first_title = PaletteTemplate::ALL[0].title().to_lowercase();
+        chooser.query = first_title.clone();
+        let matched = chooser.matches();
+        assert!(!matched.is_empty());
+        assert!(
+            matched
+                .iter()
+                .all(|t| t.title().to_lowercase().contains(&first_title))
+        );
+        chooser.query = "nonexistent-template-xyz".into();
+        assert!(chooser.matches().is_empty());
     }
 }

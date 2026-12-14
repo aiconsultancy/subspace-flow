@@ -37,33 +37,14 @@ fn choices<V: 'static, T: Copy + PartialEq + 'static>(
     let buttons = options.iter().enumerate().map(|(i, &(label, value))| {
         let active = value == current;
         let state = state.clone();
-        div()
-            .id((title, i))
-            .role(gpui_kit::Role::Button)
+        pill_button((title, i), active, tokens)
             .aria_label(format!("{title}: {label}"))
-            .focusable()
-            .tab_stop(true)
-            .cursor_pointer()
             .flex_1()
             .flex()
             .items_center()
             .justify_center()
             .h(px(26.))
-            .text_xs()
             .text_color(tokens.fg)
-            .rounded(px(5.))
-            .border_1()
-            .border_color(if active {
-                rgb(ACCENT_BLUE).into()
-            } else {
-                tokens.line
-            })
-            .bg(if active {
-                tokens.button_on
-            } else {
-                tokens.pane
-            })
-            .hover(|s| s.bg(tokens.button_hover))
             .focus_visible(|s| s.border_color(tokens.fg))
             .on_click(cx.listener(move |_, _, _, cx| {
                 state.update(cx, |s, cx| {
