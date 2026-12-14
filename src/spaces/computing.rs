@@ -10,8 +10,8 @@ use std::time::Duration;
 use gpui_flow::{BackgroundPattern, EdgeType, FlowEdge, FlowNode, FlowState, MarkerType, Viewport};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Task, Window, div, px, rgb,
+    AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Task, Window, div, px, rgb,
 };
 use subspace_framework::dashboard::settings::BoardSettings;
 use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp};
@@ -536,6 +536,18 @@ impl ComputingSpace {
     }
 }
 
+fn compute_card(tokens: &subspace_framework::dashboard::Tokens, border: Hsla) -> Div {
+    v_flex()
+        .size_full()
+        .px_3()
+        .py_2()
+        .rounded_lg()
+        .bg(tokens.pane)
+        .border_1()
+        .border_color(border)
+        .shadow_sm()
+}
+
 fn render_channel_node(
     label: &str,
     value: u8,
@@ -545,163 +557,144 @@ fn render_channel_node(
 ) -> AnyElement {
     let tokens = flow_tokens(cx);
     let bar_w = ((value as f32) / 255.0) * 165.0;
-    v_flex()
-        .size_full()
-        .px_3()
-        .py_2()
-        .gap_1p5()
-        .rounded_lg()
-        .bg(tokens.pane)
-        .border_1()
-        .border_l_4()
-        .border_color(if selected {
-            rgb(ACCENT_BLUE)
-        } else {
-            rgb(accent)
-        })
-        .shadow_sm()
-        .child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(accent))
-                        .child("INPUT CHANNEL"),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(tokens.fg_strong)
-                        .child(format!("{value}")),
-                ),
-        )
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::BOLD)
-                .text_color(tokens.fg_strong)
-                .child(label.to_string()),
-        )
-        .child(
-            div()
-                .w_full()
-                .h(px(6.0))
-                .rounded_full()
-                .bg(tokens.bg)
-                .overflow_hidden()
-                .child(div().h_full().w(px(bar_w)).rounded_full().bg(rgb(accent))),
-        )
-        .into_any_element()
+    compute_card(
+        &tokens,
+        rgb(if selected { ACCENT_BLUE } else { accent }).into(),
+    )
+    .gap_1p5()
+    .border_l_4()
+    .child(
+        h_flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(accent))
+                    .child("INPUT CHANNEL"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(tokens.fg_strong)
+                    .child(format!("{value}")),
+            ),
+    )
+    .child(
+        div()
+            .text_xs()
+            .font_weight(FontWeight::BOLD)
+            .text_color(tokens.fg_strong)
+            .child(label.to_string()),
+    )
+    .child(
+        div()
+            .w_full()
+            .h(px(6.0))
+            .rounded_full()
+            .bg(tokens.bg)
+            .overflow_hidden()
+            .child(div().h_full().w(px(bar_w)).rounded_full().bg(rgb(accent))),
+    )
+    .into_any_element()
 }
 
 fn render_mixer_node(ch: RgbChannels, selected: bool, cx: &App) -> AnyElement {
     let tokens = flow_tokens(cx);
     let mix = ch.hex_u32();
-    v_flex()
-        .size_full()
-        .px_3()
-        .py_2()
-        .gap_1()
-        .rounded_lg()
-        .bg(tokens.pane)
-        .border_1()
-        .border_color(if selected {
+    compute_card(
+        &tokens,
+        if selected {
             rgb(ACCENT_BLUE).into()
         } else {
             tokens.line
-        })
-        .shadow_sm()
-        .child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(tokens.muted)
-                        .child("COMPUTE NODE"),
-                )
-                .child(div().size(px(14.0)).rounded_full().bg(rgb(mix))),
-        )
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::BOLD)
-                .text_color(tokens.fg_strong)
-                .child("RGB Color Mixer"),
-        )
-        .child(
-            div()
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .bg(tokens.bg)
-                .text_xs()
-                .text_color(tokens.fg)
-                .child(format!("rgb({}, {}, {})", ch.r, ch.g, ch.b)),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(tokens.muted)
-                .child(format!("Luminance: {}%", ch.luminance_pct())),
-        )
-        .into_any_element()
+        },
+    )
+    .gap_1()
+    .child(
+        h_flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(tokens.muted)
+                    .child("COMPUTE NODE"),
+            )
+            .child(div().size(px(14.0)).rounded_full().bg(rgb(mix))),
+    )
+    .child(
+        div()
+            .text_sm()
+            .font_weight(FontWeight::BOLD)
+            .text_color(tokens.fg_strong)
+            .child("RGB Color Mixer"),
+    )
+    .child(
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(tokens.bg)
+            .text_xs()
+            .text_color(tokens.fg)
+            .child(format!("rgb({}, {}, {})", ch.r, ch.g, ch.b)),
+    )
+    .child(
+        div()
+            .text_xs()
+            .text_color(tokens.muted)
+            .child(format!("Luminance: {}%", ch.luminance_pct())),
+    )
+    .into_any_element()
 }
 
 fn render_swatch_node(title: &str, ch: RgbChannels, selected: bool, cx: &App) -> AnyElement {
     let tokens = flow_tokens(cx);
     let swatch = ch.hex_u32();
     let fg = ch.text_on_swatch();
-    v_flex()
-        .size_full()
-        .px_3()
-        .py_2()
-        .gap_2()
-        .rounded_lg()
-        .bg(tokens.pane)
-        .border_1()
-        .border_color(if selected {
+    compute_card(
+        &tokens,
+        if selected {
             rgb(ACCENT_BLUE).into()
         } else {
             tokens.line
-        })
-        .shadow_sm()
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(tokens.muted)
-                .child(title.to_string()),
-        )
-        .child(
-            v_flex()
-                .flex_1()
-                .w_full()
-                .items_center()
-                .justify_center()
-                .rounded_md()
-                .bg(rgb(swatch))
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(fg))
-                        .child(ch.hex_string()),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(fg))
-                        .child(format!("Luma {}%", ch.luminance_pct())),
-                ),
-        )
-        .into_any_element()
+        },
+    )
+    .gap_2()
+    .child(
+        div()
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(tokens.muted)
+            .child(title.to_string()),
+    )
+    .child(
+        v_flex()
+            .flex_1()
+            .w_full()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .bg(rgb(swatch))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(fg))
+                    .child(ch.hex_string()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(fg))
+                    .child(format!("Luma {}%", ch.luminance_pct())),
+            ),
+    )
+    .into_any_element()
 }
 
 impl EventEmitter<DashboardEvent> for ComputingSpace {}

@@ -18,7 +18,8 @@ use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
     ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_VIOLET, DEFAULT_FIT_HEIGHT,
-    DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, FlowSpaceCore, STANDARD_KEYS, render_accent_node, tb,
+    DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, FlowSpaceCore, STANDARD_KEYS, lcg_next_f32,
+    render_accent_node, tb,
 };
 
 pub const ID: &str = "stress";
@@ -103,10 +104,7 @@ impl StressSpace {
     }
 
     fn shuffle_positions(&mut self, cx: &mut Context<Self>) {
-        self.shuffle_seed = self
-            .shuffle_seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1);
+        let _ = lcg_next_f32(&mut self.shuffle_seed, 1);
         let mut seed = self.shuffle_seed;
         let (cols, rows) = self.scale.dims();
         let (max_x, max_y) = (cols as f32 * 210.0, rows as f32 * 96.0);
@@ -114,14 +112,8 @@ impl StressSpace {
         self.core.state.update(cx, |state, cx| {
             state.push_undo();
             for node in &mut state.nodes {
-                seed = seed
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                let rx = ((seed >> 33) as f32) / (u32::MAX as f32);
-                seed = seed
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                let ry = ((seed >> 33) as f32) / (u32::MAX as f32);
+                let rx = lcg_next_f32(&mut seed, 1442695040888963407);
+                let ry = lcg_next_f32(&mut seed, 1442695040888963407);
                 node.position = FlowPoint::new(rx * max_x, ry * max_y);
             }
             cx.notify();
