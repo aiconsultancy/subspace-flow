@@ -3,8 +3,6 @@
 //! Diamond, Free-standing Text), color swatches, constrained resizing, and
 //! drag-to-connect arrows.
 
-use std::{cell::Cell, rc::Rc};
-
 use gpui_flow::{
     BackgroundPattern, Controls, EdgeType, FlowEdge, FlowGraph, FlowNode, FlowState, HandleDef,
     HandlePosition, HandleType, MarkerType, Minimap, NodeShape,
@@ -12,9 +10,9 @@ use gpui_flow::{
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder,
-    PathPromptOptions, Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window, canvas, div, px, rgb, rgba,
+    Focusable, FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    PathBuilder, PathPromptOptions, Point, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, canvas, div, px, rgb, rgba,
 };
 use subspace_framework::dashboard::action::{self, Intent};
 use subspace_framework::dashboard::settings::BoardSettings;
@@ -33,6 +31,11 @@ use crate::spaces::whiteboard_mermaid::{LossItem, export_to_mermaid, import_from
 pub const ID: &str = "whiteboard";
 const PALETTE_WIDTH: f32 = 214.0;
 const EXPORT_PANEL_WIDTH: f32 = 292.0;
+const WARNING_INK: u32 = 0x704600;
+const WARNING_FILL: u32 = 0xffefc2;
+
+mod comparison;
+use comparison::{Comparison, Object};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExportFormat {
@@ -87,6 +90,7 @@ struct Conversion {
     nodes: Vec<FlowNode>,
     edges: Vec<FlowEdge>,
     losses: Vec<LossItem>,
+    comparison: Option<Comparison>,
 }
 
 impl Conversion {
@@ -110,6 +114,7 @@ impl Conversion {
             nodes,
             edges,
             losses,
+            comparison: None,
         })
     }
 
@@ -128,6 +133,7 @@ impl Conversion {
             Ok(mut conversion) => {
                 losses.append(&mut conversion.losses);
                 conversion.losses = losses;
+                conversion.comparison = Some(Comparison::new(format, &state.nodes, &state.edges));
                 conversion
             }
             Err(error) => Self {
@@ -139,6 +145,7 @@ impl Conversion {
                     category: "Parse",
                     message: error,
                 }],
+                comparison: None,
             },
         }
     }
@@ -241,8 +248,10 @@ pub struct WhiteboardSpace {
     preview_minimap: Entity<Minimap>,
     preview_mode: PreviewMode,
     conversion: Option<Conversion>,
+    selected_loss: Option<usize>,
+    selected_object: Option<Object>,
+    holding_original: bool,
     source_request: SourceRequest,
-    canvas_origin: Rc<Cell<(f32, f32)>>,
     active_shape: NodeShape,
     active_color: u32,
     connector_style: ConnectorStyle,
@@ -308,7 +317,7 @@ impl WhiteboardSpace {
             24.0,
             ACCENT_BLUE,
         )
-        .size(340.0, 36.0);
+        .size(420.0, 36.0);
 
         let client = Self::make_shape_node(
             "wb-client",
@@ -373,13 +382,13 @@ impl WhiteboardSpace {
 
         let note = Self::make_shape_node(
             "wb-note",
-            "Tip: drag any shape corner to resize",
+            "Drag the lower-right grip to resize",
             NodeShape::Text,
-            520.0,
-            280.0,
+            460.0,
+            310.0,
             ACCENT_AMBER,
         )
-        .size(240.0, 34.0);
+        .size(380.0, 36.0);
 
         let nodes = vec![title, client, gateway, decision, service, reject, db, note];
 
@@ -525,6 +534,9 @@ impl WhiteboardSpace {
         self.source_request.advance();
         let format = match mode {
             PreviewMode::Canvas => {
+                self.holding_original = false;
+                self.selected_loss = None;
+                self.selected_object = None;
                 self.preview_mode = mode;
                 self.conversion = None;
                 self.toast_message = "Editing live Whiteboard canvas".into();
@@ -550,15 +562,26 @@ impl WhiteboardSpace {
             return;
         }
         self.export_format = conversion.format;
+        self.holding_original = false;
+        self.selected_loss = None;
+        self.selected_object = None;
         let active = if self.preview_mode == PreviewMode::Canvas {
             &self.state
         } else {
             &self.preview_state
         };
-        let size = active.read(cx).canvas_size().map(|(width, height)| {
-            let width = if self.show_export_panel { width } else { width - EXPORT_PANEL_WIDTH };
-            (width, height)
-        }).unwrap_or((DEFAULT_FIT_WIDTH - 340.0, DEFAULT_FIT_HEIGHT));
+        let size = active
+            .read(cx)
+            .canvas_size()
+            .map(|(width, height)| {
+                let width = if self.show_export_panel {
+                    width
+                } else {
+                    width - EXPORT_PANEL_WIDTH
+                };
+                (width, height)
+            })
+            .unwrap_or((DEFAULT_FIT_WIDTH - 340.0, DEFAULT_FIT_HEIGHT));
         self.preview_mode = match conversion.format {
             ExportFormat::Mermaid => PreviewMode::ViewAsMermaid,
             ExportFormat::Excalidraw => PreviewMode::ViewAsExcalidraw,
@@ -574,6 +597,35 @@ impl WhiteboardSpace {
         self.toast_message =
             "Preview only — live canvas unchanged. Apply Import to replace it (undoable).".into();
         self.conversion = Some(conversion);
+        cx.notify();
+    }
+
+    fn refresh_comparison(&mut self, cx: &mut Context<Self>) {
+        let Some(conversion) = &self.conversion else {
+            return;
+        };
+        let Some(comparison) = &conversion.comparison else {
+            return;
+        };
+        let objects = match &self.selected_object {
+            Some(object) => vec![object.clone()],
+            None => self
+                .selected_loss
+                .and_then(|index| conversion.losses.get(index))
+                .map(|loss| comparison.affected(loss))
+                .unwrap_or_default(),
+        };
+        self.preview_state.update(cx, |state, cx| {
+            // Keep the exact displayed transform, including during a camera transition.
+            comparison.show(
+                state,
+                &conversion.nodes,
+                &conversion.edges,
+                &objects,
+                self.holding_original,
+            );
+            cx.notify();
+        });
         cx.notify();
     }
 
@@ -641,13 +693,18 @@ impl WhiteboardSpace {
         self.source_request.advance();
         self.preview_mode = PreviewMode::Canvas;
         self.conversion = None;
+        self.holding_original = false;
+        self.selected_loss = None;
+        self.selected_object = None;
         let (nodes, edges) = Self::initial_graph();
         self.next_id = 1;
         self.state.update(cx, |state, cx| {
             state.push_undo();
             state.set_nodes(nodes);
             state.set_edges(edges);
-            let (width, height) = state.canvas_size().unwrap_or((DEFAULT_FIT_WIDTH - 340.0, DEFAULT_FIT_HEIGHT));
+            let (width, height) = state
+                .canvas_size()
+                .unwrap_or((DEFAULT_FIT_WIDTH - 340.0, DEFAULT_FIT_HEIGHT));
             state.fit_view(48.0, width, height);
             cx.notify();
         });
@@ -763,6 +820,12 @@ impl WhiteboardSpace {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(tokens.fg_strong)
                         .child(format!("{shape_name} · {:.0}×{:.0}", w, h)),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(tokens.fg_strong)
+                        .child(node.label.clone()),
                 )
                 .child(
                     div()
@@ -938,19 +1001,65 @@ impl WhiteboardSpace {
                 this.set_preview_mode(PreviewMode::ViewAsExcalidraw, cx);
             }));
 
-        let loss_rows = losses.iter().map(|loss| {
+        let loss_rows = losses.iter().enumerate().map(|(index, loss)| {
             h_flex()
+                .id(("wb-loss", index))
+                .role(gpui_kit::Role::Button)
+                .aria_label(format!("Compare {}: {}", loss.category, loss.message))
+                .focusable()
+                .tab_stop(true)
+                .cursor_pointer()
                 .gap_1p5()
+                .p_1()
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(tokens.line)
+                .focus_visible(|style| style.border_color(tokens.fg_strong))
+                .bg(if self.selected_loss == Some(index) {
+                    tokens.button_on
+                } else {
+                    tokens.pane
+                })
+                .hover(|s| s.bg(tokens.button_hover))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus, cx);
+                    if this.conversion.is_none() {
+                        let conversion =
+                            Conversion::export(this.export_format, this.state.read(cx));
+                        this.show_conversion(conversion, cx);
+                    }
+                    this.selected_loss = Some(index);
+                    this.selected_object = None;
+                    this.holding_original = false;
+                    this.refresh_comparison(cx);
+                }))
+                .on_key_down(cx.listener(
+                    move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                        if event.keystroke.key != "enter" {
+                            return;
+                        }
+                        window.focus(&this.focus, cx);
+                        if this.conversion.is_none() {
+                            let conversion =
+                                Conversion::export(this.export_format, this.state.read(cx));
+                            this.show_conversion(conversion, cx);
+                        }
+                        this.selected_loss = Some(index);
+                        this.selected_object = None;
+                        this.refresh_comparison(cx);
+                        cx.stop_propagation();
+                    },
+                ))
                 .items_start()
                 .child(
                     div()
                         .px(px(5.0))
                         .py(px(1.0))
                         .rounded(px(4.0))
-                        .bg(rgba((ACCENT_AMBER << 8) | 0x26))
+                        .bg(rgb(WARNING_FILL))
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(ACCENT_AMBER))
+                        .text_color(rgb(WARNING_INK))
                         .child(loss.category),
                 )
                 .child(
@@ -962,6 +1071,124 @@ impl WhiteboardSpace {
                         .child(loss.message.clone()),
                 )
         });
+
+        let mut comparison_controls = v_flex().gap_1();
+        if let Some(comparison) = &conversion.comparison {
+            let objects = self
+                .selected_loss
+                .and_then(|index| losses.get(index))
+                .map(|loss| comparison.affected(loss))
+                .unwrap_or_default();
+            comparison_controls = comparison_controls
+                .child(div().text_xs().text_color(tokens.fg_strong).child(
+                    if self.holding_original {
+                        "Original — same camera"
+                    } else {
+                        "Converted — same camera"
+                    },
+                ))
+                .child(
+                    div()
+                        .id("wb-hold-original")
+                        .role(gpui_kit::Role::Button)
+                        .aria_label(
+                            "Hold to show original; Space also compares, Escape restores converted",
+                        )
+                        .focusable()
+                        .tab_stop(true)
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(5.0))
+                        .border_1()
+                        .border_color(tokens.line)
+                        .focus_visible(|style| style.border_color(tokens.fg_strong))
+                        .bg(if self.holding_original {
+                            tokens.button_on
+                        } else {
+                            tokens.pane
+                        })
+                        .text_xs()
+                        .text_color(tokens.fg_strong)
+                        .child("Hold Original · Space")
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                window.focus(&this.focus, cx);
+                                this.holding_original = true;
+                                this.refresh_comparison(cx);
+                            }),
+                        )
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.holding_original = false;
+                                this.refresh_comparison(cx);
+                            }),
+                        )
+                        .on_mouse_up_out(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.holding_original = false;
+                                this.refresh_comparison(cx);
+                            }),
+                        ),
+                )
+                .child(div().text_xs().text_color(tokens.muted).child(
+                    "Choose a change, then an object. Missing objects appear only in Original.",
+                ));
+            for (index, object) in objects.into_iter().enumerate() {
+                let label = comparison.label(&object);
+                let selected = self.selected_object.as_ref() == Some(&object);
+                let key_object = object.clone();
+                comparison_controls = comparison_controls.child(
+                    div()
+                        .id(("wb-compare-object", index))
+                        .cursor_pointer()
+                        .role(gpui_kit::Role::Button)
+                        .aria_label(label.clone())
+                        .focusable()
+                        .tab_stop(true)
+                        .px_2()
+                        .py_1()
+                        .rounded(px(4.0))
+                        .border_1()
+                        .border_color(tokens.line)
+                        .focus_visible(|style| style.border_color(tokens.fg_strong))
+                        .bg(if selected {
+                            tokens.button_on
+                        } else {
+                            tokens.pane
+                        })
+                        .hover(|s| s.bg(tokens.button_hover))
+                        .text_xs()
+                        .text_color(tokens.fg_strong)
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            window.focus(&this.focus, cx);
+                            this.selected_object = Some(object.clone());
+                            this.refresh_comparison(cx);
+                        }))
+                        .on_key_down(cx.listener(
+                            move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                                if event.keystroke.key != "enter" {
+                                    return;
+                                }
+                                window.focus(&this.focus, cx);
+                                this.selected_object = Some(key_object.clone());
+                                this.refresh_comparison(cx);
+                                cx.stop_propagation();
+                            },
+                        )),
+                );
+            }
+        } else if self.conversion.is_some() {
+            comparison_controls =
+                comparison_controls.child(div().text_xs().text_color(tokens.muted).child(
+                    "External source: no native original is available for visual comparison.",
+                ));
+        }
 
         let save_btn = div()
             .id("wb-save-export")
@@ -1019,11 +1246,16 @@ impl WhiteboardSpace {
                     state.clear_interactions();
                     state.set_nodes(nodes);
                     state.set_edges(edges);
-                    let (width, height) = state.canvas_size().unwrap_or((DEFAULT_FIT_WIDTH - 340.0, DEFAULT_FIT_HEIGHT));
+                    let (width, height) = state
+                        .canvas_size()
+                        .unwrap_or((DEFAULT_FIT_WIDTH - 340.0, DEFAULT_FIT_HEIGHT));
                     state.fit_view(48.0, width, height);
                     cx.notify();
                 });
                 this.preview_mode = PreviewMode::Canvas;
+                this.holding_original = false;
+                this.selected_loss = None;
+                this.selected_object = None;
                 this.toast_message =
                     format!("Imported {n} shapes, {e} edges — Cmd+Z to restore").into();
                 cx.notify();
@@ -1038,9 +1270,9 @@ impl WhiteboardSpace {
             .p(px(12.0))
             .gap_2()
             .child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
+                v_flex()
+                    .gap_1()
+                    .items_start()
                     .child(
                         div()
                             .text_xs()
@@ -1053,11 +1285,11 @@ impl WhiteboardSpace {
                             .px(px(6.0))
                             .py(px(2.0))
                             .rounded(px(4.0))
-                            .bg(rgba((ACCENT_AMBER << 8) | 0x26))
+                            .bg(rgb(WARNING_FILL))
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(ACCENT_AMBER))
-                            .child(format!("{loss_count} lossy items")),
+                            .text_color(rgb(WARNING_INK))
+                            .child(format!("{loss_count} changes on import")),
                     ),
             )
             .child(h_flex().gap_1().child(tab_mmd).child(tab_exc))
@@ -1091,6 +1323,12 @@ impl WhiteboardSpace {
                     .border_1()
                     .border_color(tokens.line)
                     .children(loss_rows),
+            )
+            .child(
+                comparison_controls
+                    .max_h(px(180.0))
+                    .id("wb-comparison")
+                    .overflow_y_scroll(),
             )
             .child(
                 div()
@@ -1213,7 +1451,7 @@ fn paint_diamond(
 }
 
 pub fn render_shape_node(node: &FlowNode, cx: &App) -> AnyElement {
-    let tokens = Tokens::current(cx);
+    let tokens = crate::flow_space::flow_tokens(cx);
     let shape = node.shape.unwrap_or(NodeShape::RoundedRect);
     let color = node.stroke_color.unwrap_or(ACCENT_BLUE);
     let fill = node.fill_color;
@@ -1244,6 +1482,9 @@ pub fn render_shape_node(node: &FlowNode, cx: &App) -> AnyElement {
             })
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(tokens.fg_strong)
@@ -1395,7 +1636,6 @@ impl Render for WhiteboardSpace {
             ),
         };
 
-        let origin = self.canvas_origin.clone();
         let canvas = canvas_shell(
             active_flow,
             active_controls,
@@ -1404,23 +1644,16 @@ impl Render for WhiteboardSpace {
             &tokens,
         )
         .id("wb-canvas-drop")
-        .child(
-            div().absolute().inset_0().child(
-                canvas(
-                    move |bounds, _, _| {
-                        origin.set((bounds.origin.x.as_f32(), bounds.origin.y.as_f32()))
-                    },
-                    |_, (), _, _| {},
-                )
-                .size_full(),
-            ),
-        )
         .on_drop(cx.listener(|this, drag: &ShapeDrag, window, cx| {
             let mouse = window.mouse_position();
+            let origin = this.flow.read(cx).canvas_origin();
+            if mouse.y.as_f32() < origin.1 {
+                return;
+            }
             let position = palette_position(
                 this.state.read(cx),
                 (mouse.x.as_f32(), mouse.y.as_f32()),
-                this.canvas_origin.get(),
+                origin,
                 Self::default_size(drag.0),
             );
             this.spawn_shape_at(drag.0, Some(position), cx);
@@ -1428,6 +1661,30 @@ impl Render for WhiteboardSpace {
         let mut layout = h_flex()
             .key_context(dashboard_key_context(cx.platform_info().os, Self::ID))
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "space"
+                    && !event.is_held
+                    && this
+                        .conversion
+                        .as_ref()
+                        .is_some_and(|conversion| conversion.comparison.is_some())
+                {
+                    this.holding_original = true;
+                    this.refresh_comparison(cx);
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "escape" && this.holding_original {
+                    this.holding_original = false;
+                    this.refresh_comparison(cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_key_up(cx.listener(|this, event: &gpui_kit::KeyUpEvent, _, cx| {
+                if event.keystroke.key == "space" && this.holding_original {
+                    this.holding_original = false;
+                    this.refresh_comparison(cx);
+                    cx.stop_propagation();
+                }
+            }))
             .size_full()
             .min_h_0()
             .bg(tokens.bg)
@@ -1565,8 +1822,10 @@ impl Dashboard for WhiteboardSpace {
             preview_minimap,
             preview_mode: PreviewMode::Canvas,
             conversion: None,
+            selected_loss: None,
+            selected_object: None,
+            holding_original: false,
             source_request: SourceRequest::default(),
-            canvas_origin: Rc::new(Cell::new((0.0, 0.0))),
             active_shape: NodeShape::RoundedRect,
             active_color: ACCENT_BLUE,
             connector_style: ConnectorStyle::SmoothStep,
@@ -1707,6 +1966,10 @@ impl Dashboard for WhiteboardSpace {
         .label("Export / Loss")
         .latched(self.show_export_panel)
         .on_click(cx.listener(|this, _, _, cx| {
+            if this.holding_original {
+                this.holding_original = false;
+                this.refresh_comparison(cx);
+            }
             this.show_export_panel = !this.show_export_panel;
             cx.notify();
         }));

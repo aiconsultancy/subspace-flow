@@ -1,6 +1,200 @@
 use gpui_flow::{FlowEdge, FlowNode, FlowState};
 
+use super::super::whiteboard_mermaid::LossItem;
+use super::comparison::{Comparison, Object, highlight};
 use super::{Conversion, ExportFormat, SourceRequest, WhiteboardSpace, palette_position};
+
+#[test]
+fn loss_comparison_identifies_dropped_text_and_the_animated_edge_only() {
+    let (nodes, edges) = WhiteboardSpace::initial_graph();
+    let state = FlowState::new(nodes, edges);
+    let conversion = Conversion::export(ExportFormat::Mermaid, &state);
+    let comparison = conversion.comparison.as_ref().unwrap();
+    let text = comparison.affected(
+        conversion
+            .losses
+            .iter()
+            .find(|loss| loss.category == "Text")
+            .unwrap(),
+    );
+    assert_eq!(
+        text,
+        vec![
+            Object::Node("wb-title".into()),
+            Object::Node("wb-note".into())
+        ]
+    );
+    assert!(
+        text.iter()
+            .all(|object| comparison.counterpart(object).is_none())
+    );
+    let animated = comparison.affected(
+        conversion
+            .losses
+            .iter()
+            .find(|loss| loss.category == "Animation")
+            .unwrap(),
+    );
+    assert_eq!(animated, vec![Object::Edge("wb-e3".into())]);
+    assert_eq!(
+        comparison.counterpart(&animated[0]),
+        Some(&Object::Edge("mmd-e-2".into()))
+    );
+    let mut nodes = conversion.nodes.clone();
+    let mut edges = conversion.edges.clone();
+    highlight(
+        &mut nodes,
+        &mut edges,
+        &[comparison.counterpart(&animated[0]).unwrap().clone()],
+    );
+    assert!(nodes.iter().all(|node| !node.selected && !node.resizable));
+    assert_eq!(
+        edges
+            .iter()
+            .filter(|edge| edge.selected)
+            .map(|edge| edge.id.as_ref())
+            .collect::<Vec<_>>(),
+        vec!["mmd-e-2"]
+    );
+    // Comparison selections do not leak into the live graph or converted snapshot.
+    assert!(state.get_node(&"wb-auth".into()).unwrap().selected);
+    assert!(conversion.edges.iter().all(|edge| !edge.selected));
+}
+
+#[test]
+fn comparison_tracks_sanitized_id_collisions_and_skips_omitted_edges() {
+    let nodes = vec![
+        FlowNode::new("a-b", 0.0, 0.0).label("one"),
+        FlowNode::new("a_b", 100.0, 0.0).label("two"),
+        FlowNode::new("note", 0.0, 80.0).shape(gpui_flow::NodeShape::Text),
+    ];
+    let edges = vec![
+        FlowEdge::new("omitted", "note", "a-b"),
+        FlowEdge::new("kept", "a-b", "a_b"),
+    ];
+    let conversion = Conversion::export(ExportFormat::Mermaid, &FlowState::new(nodes, edges));
+    let comparison = conversion.comparison.unwrap();
+    assert_eq!(
+        comparison.counterpart(&Object::Node("a_b".into())),
+        Some(&Object::Node("a_b_2".into()))
+    );
+    assert!(conversion.nodes.iter().any(|node| node.id == "a_b_2"));
+    assert_eq!(
+        comparison.counterpart(&Object::Edge("kept".into())),
+        Some(&Object::Edge("mmd-e-0".into()))
+    );
+    assert_eq!(
+        comparison.counterpart(&Object::Edge("omitted".into())),
+        None
+    );
+}
+
+#[test]
+fn excalidraw_comparison_preserves_object_identity_and_reports_external_source_honestly() {
+    let (nodes, edges) = WhiteboardSpace::initial_graph();
+    let comparison = Comparison::new(ExportFormat::Excalidraw, &nodes, &edges);
+    let object = Object::Node("wb-auth".into());
+    assert_eq!(comparison.counterpart(&object), Some(&object));
+    let loss = LossItem {
+        category: "Animation",
+        message: String::new(),
+    };
+    assert_eq!(
+        comparison.affected(&loss),
+        vec![Object::Edge("wb-e3".into())]
+    );
+    let conversion = Conversion::export(ExportFormat::Excalidraw, &FlowState::new(nodes, edges));
+    assert!(
+        Conversion::import(ExportFormat::Excalidraw, conversion.source)
+            .unwrap()
+            .comparison
+            .is_none()
+    );
+}
+
+#[test]
+fn warning_badges_exceed_small_text_contrast_requirement() {
+    fn luminance(color: u32) -> f64 {
+        let channel = |shift: u32| {
+            let value = ((color >> shift) & 255u32) as f64 / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+    }
+    let contrast = (luminance(super::WARNING_FILL) + 0.05) / (luminance(super::WARNING_INK) + 0.05);
+    assert!(contrast >= 4.5, "warning contrast was {contrast}:1");
+}
+
+#[test]
+fn holding_original_and_releasing_keeps_camera_and_history_unchanged() {
+    let (nodes, edges) = WhiteboardSpace::initial_graph();
+    let live = FlowState::new(nodes, edges);
+    let conversion = Conversion::export(ExportFormat::Mermaid, &live);
+    let comparison = conversion.comparison.as_ref().unwrap();
+    let mut preview = FlowState::new(conversion.nodes.clone(), conversion.edges.clone());
+    preview.viewport = gpui_flow::Viewport {
+        x: 123.0,
+        y: -87.0,
+        zoom: 0.66,
+    };
+    let viewport = preview.viewport;
+    let object = Object::Node("wb-title".into());
+    comparison.show(
+        &mut preview,
+        &conversion.nodes,
+        &conversion.edges,
+        std::slice::from_ref(&object),
+        true,
+    );
+    assert_eq!(
+        preview.nodes.iter().find(|node| node.selected).unwrap().id,
+        "wb-title"
+    );
+    assert_eq!(
+        preview
+            .nodes
+            .iter()
+            .find(|node| node.id == "wb-title")
+            .unwrap()
+            .label,
+        "Auth & Request Flow — Freeform Whiteboard"
+    );
+    comparison.show(
+        &mut preview,
+        &conversion.nodes,
+        &conversion.edges,
+        &[object],
+        false,
+    );
+    assert!(
+        preview
+            .nodes
+            .iter()
+            .all(|node| node.id != "wb-title" && !node.selected)
+    );
+    assert_eq!(
+        (
+            preview.viewport.x,
+            preview.viewport.y,
+            preview.viewport.zoom
+        ),
+        (viewport.x, viewport.y, viewport.zoom)
+    );
+    assert!(!preview.can_undo());
+    assert!(!preview.can_redo());
+    assert_eq!(live.nodes.len(), 8);
+    assert!(
+        live.nodes
+            .iter()
+            .find(|node| node.id == "wb-auth")
+            .unwrap()
+            .selected
+    );
+}
 
 #[test]
 fn conversion_preview_leaves_live_document_unchanged_and_matches_source() {
