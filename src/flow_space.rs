@@ -256,16 +256,19 @@ pub fn tb<V: 'static>(
     id: &'static str,
     icon: IconName,
     label: impl Into<SharedString>,
-    tip: &'static str,
+    tip: impl Into<SharedString>,
     latched: bool,
     on_click: impl Fn(&mut V, &mut Context<V>) + 'static,
     cx: &mut Context<V>,
 ) -> AnyElement {
-    action::toolbar_button(id, icon, tip, (Intent::Neutral, false), cx)
-        .label(label)
+    let label = label.into();
+    let mut btn = action::toolbar_button(id, icon, tip, (Intent::Neutral, false), cx)
         .latched(latched)
-        .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
-        .into_any_element()
+        .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)));
+    if !label.is_empty() {
+        btn = btn.label(label);
+    }
+    btn.into_any_element()
 }
 
 /// Declarative handle specification: `(type, position, optional id, optional max_connections)`.
