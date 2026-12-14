@@ -197,18 +197,6 @@ fn parse_hex(raw: Option<&str>) -> Option<u32> {
     u32::from_str_radix(s, 16).ok()
 }
 
-fn node_dims(node: &FlowNode) -> (f32, f32) {
-    let w = node
-        .width
-        .or_else(|| node.measured_width.map(|p| p.as_f32()))
-        .unwrap_or(160.0);
-    let h = node
-        .height
-        .or_else(|| node.measured_height.map(|p| p.as_f32()))
-        .unwrap_or(68.0);
-    (w, h)
-}
-
 /// Compute perimeter exit/entry points between two axis-aligned rects with a gap.
 fn rect_perimeter_points(
     src: (f32, f32, f32, f32),
@@ -258,7 +246,7 @@ pub fn export_to_excalidraw(nodes: &[FlowNode], edges: &[FlowEdge]) -> Excalidra
             continue;
         }
         let shape = node.shape.unwrap_or(NodeShape::RoundedRect);
-        let (w, h) = node_dims(node);
+        let (w, h) = node.dimensions_or(160.0, 68.0);
         let color_hex = format_hex(node.stroke_color.unwrap_or(ACCENT_BLUE));
         node_rects.insert(node.id.as_ref(), (node.position.x, node.position.y, w, h));
 

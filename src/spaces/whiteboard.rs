@@ -800,14 +800,7 @@ impl WhiteboardSpace {
         let selected_card: AnyElement = if let Some(node) = selected_info {
             let nid = node.id.clone();
             let keep_ar = node.keep_aspect_ratio;
-            let w = node
-                .width
-                .or_else(|| node.measured_width.map(|p| p.as_f32()))
-                .unwrap_or(160.0);
-            let h = node
-                .height
-                .or_else(|| node.measured_height.map(|p| p.as_f32()))
-                .unwrap_or(68.0);
+            let (w, h) = node.dimensions_or(160.0, 68.0);
             let shape_name = match node.shape {
                 Some(NodeShape::Rectangle) => "Rectangle",
                 Some(NodeShape::RoundedRect) => "Rounded Box",
