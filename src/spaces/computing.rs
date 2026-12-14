@@ -7,26 +7,20 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use crate::flow_space::flow_tokens;
-use gpui_flow::{
-    BackgroundPattern, Controls, EdgeType, FlowEdge, FlowGraph, FlowNode, FlowState, HandleDef,
-    HandlePosition, MarkerType, Minimap, Viewport,
-};
+use gpui_flow::{BackgroundPattern, EdgeType, FlowEdge, FlowNode, FlowState, MarkerType, Viewport};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Task, Window, div, px, rgb,
+    AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Task, Window, div, px, rgb,
 };
-use subspace_framework::dashboard::action::{self, Intent};
 use subspace_framework::dashboard::settings::BoardSettings;
 use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp};
 use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
     ACCENT_BLUE, ACCENT_EMERALD, ACCENT_ROSE, DEFAULT_FIT_HEIGHT, DEFAULT_FIT_PADDING,
-    DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell, dashboard_key_context, flow_status,
-    info_banner, sync_flow_theme,
+    DEFAULT_FIT_WIDTH, FlowSpaceCore, SRC_R, STANDARD_KEYS, TGT_L, build_nodes, flow_status,
+    flow_tokens, tb,
 };
 
 pub const ID: &str = "computing";
@@ -340,11 +334,7 @@ fn render_computed_node(node: &FlowNode, color: Option<RgbChannels>, cx: &App) -
 }
 
 pub struct ComputingSpace {
-    focus: FocusHandle,
-    state: Entity<FlowState>,
-    flow: Entity<FlowGraph>,
-    controls: Entity<Controls>,
-    minimap: Entity<Minimap>,
+    core: FlowSpaceCore,
     channels: Rc<RefCell<RgbChannels>>,
     values: Rc<RefCell<HashMap<String, Option<RgbChannels>>>>,
     animating: bool,
@@ -353,103 +343,138 @@ pub struct ComputingSpace {
 
 impl ComputingSpace {
     fn build_graph(ch: RgbChannels) -> (Vec<FlowNode>, Vec<FlowEdge>) {
-        let nodes = vec![
-            FlowNode::new("in-r", 30.0, 40.0)
-                .label("Red Channel")
-                .node_type("chan_r")
-                .size(195.0, 82.0)
-                .handles(vec![HandleDef::source(HandlePosition::Right)]),
-            FlowNode::new("in-g", 30.0, 165.0)
-                .label("Green Channel")
-                .node_type("chan_g")
-                .size(195.0, 82.0)
-                .handles(vec![HandleDef::source(HandlePosition::Right)]),
-            FlowNode::new("in-b", 30.0, 290.0)
-                .label("Blue Channel")
-                .node_type("chan_b")
-                .size(195.0, 82.0)
-                .handles(vec![HandleDef::source(HandlePosition::Right)]),
-            FlowNode::new("mixer", 340.0, 140.0)
-                .label("RGB Mixer")
-                .node_type("mixer")
-                .size(215.0, 148.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Left),
-                    HandleDef::source(HandlePosition::Right),
-                ]),
-            FlowNode::new("out-primary", 670.0, 65.0)
-                .label("Primary Swatch")
-                .node_type("swatch_primary")
-                .size(230.0, 122.0)
-                .handles(vec![HandleDef::target(HandlePosition::Left)]),
-            FlowNode::new("out-complement", 670.0, 230.0)
-                .label("Complementary Swatch")
-                .node_type("swatch_complement")
-                .size(230.0, 122.0)
-                .handles(vec![HandleDef::target(HandlePosition::Left)]),
-        ];
-
-        let mix_color = ch.hex_u32();
-        let comp_color = ch.complement().hex_u32();
-
-        let edges = vec![
-            FlowEdge::new("e-r-mix", "in-r", "mixer")
-                .edge_type(EdgeType::SmoothStep {
-                    border_radius: 14.0,
-                    offset: 24.0,
-                })
-                .color(ACCENT_ROSE)
-                .stroke_width(2.2)
+        let nodes = build_nodes(&[
+            (
+                "in-r",
+                30.,
+                40.,
+                195.,
+                82.,
+                "Red Channel",
+                "chan_r",
+                &[SRC_R],
+            ),
+            (
+                "in-g",
+                30.,
+                165.,
+                195.,
+                82.,
+                "Green Channel",
+                "chan_g",
+                &[SRC_R],
+            ),
+            (
+                "in-b",
+                30.,
+                290.,
+                195.,
+                82.,
+                "Blue Channel",
+                "chan_b",
+                &[SRC_R],
+            ),
+            (
+                "mixer",
+                340.,
+                140.,
+                215.,
+                148.,
+                "RGB Mixer",
+                "mixer",
+                &[TGT_L, SRC_R],
+            ),
+            (
+                "out-primary",
+                670.,
+                65.,
+                230.,
+                122.,
+                "Primary Swatch",
+                "swatch_primary",
+                &[TGT_L],
+            ),
+            (
+                "out-complement",
+                670.,
+                230.,
+                230.,
+                122.,
+                "Complementary Swatch",
+                "swatch_complement",
+                &[TGT_L],
+            ),
+        ]);
+        let step = EdgeType::SmoothStep {
+            border_radius: 14.0,
+            offset: 24.0,
+        };
+        let bezier = EdgeType::Bezier { curvature: 0.3 };
+        let edges = [
+            (
+                "e-r-mix",
+                "in-r",
+                "mixer",
+                step,
+                ACCENT_ROSE,
+                2.2,
+                format!("R = {}", ch.r),
+            ),
+            (
+                "e-g-mix",
+                "in-g",
+                "mixer",
+                step,
+                ACCENT_EMERALD,
+                2.2,
+                format!("G = {}", ch.g),
+            ),
+            (
+                "e-b-mix",
+                "in-b",
+                "mixer",
+                step,
+                ACCENT_BLUE,
+                2.2,
+                format!("B = {}", ch.b),
+            ),
+            (
+                "e-mix-primary",
+                "mixer",
+                "out-primary",
+                bezier,
+                ch.hex_u32(),
+                3.0,
+                ch.hex_string(),
+            ),
+            (
+                "e-mix-comp",
+                "mixer",
+                "out-complement",
+                bezier,
+                ch.complement().hex_u32(),
+                2.6,
+                ch.complement().hex_string(),
+            ),
+        ]
+        .into_iter()
+        .map(|(id, src, dst, et, color, w, lbl)| {
+            FlowEdge::new(id, src, dst)
+                .edge_type(et)
+                .color(color)
+                .stroke_width(w)
                 .animated(true)
                 .particle(true)
-                .label(format!("R = {}", ch.r))
-                .marker_end(MarkerType::ArrowClosed),
-            FlowEdge::new("e-g-mix", "in-g", "mixer")
-                .edge_type(EdgeType::SmoothStep {
-                    border_radius: 14.0,
-                    offset: 24.0,
-                })
-                .color(ACCENT_EMERALD)
-                .stroke_width(2.2)
-                .animated(true)
-                .particle(true)
-                .label(format!("G = {}", ch.g))
-                .marker_end(MarkerType::ArrowClosed),
-            FlowEdge::new("e-b-mix", "in-b", "mixer")
-                .edge_type(EdgeType::SmoothStep {
-                    border_radius: 14.0,
-                    offset: 24.0,
-                })
-                .color(ACCENT_BLUE)
-                .stroke_width(2.2)
-                .animated(true)
-                .particle(true)
-                .label(format!("B = {}", ch.b))
-                .marker_end(MarkerType::ArrowClosed),
-            FlowEdge::new("e-mix-primary", "mixer", "out-primary")
-                .edge_type(EdgeType::Bezier { curvature: 0.3 })
-                .color(mix_color)
-                .stroke_width(3.0)
-                .animated(true)
-                .particle(true)
-                .label(ch.hex_string())
-                .marker_end(MarkerType::ArrowClosed),
-            FlowEdge::new("e-mix-comp", "mixer", "out-complement")
-                .edge_type(EdgeType::Bezier { curvature: 0.3 })
-                .color(comp_color)
-                .stroke_width(2.6)
-                .animated(true)
-                .particle(true)
-                .label(ch.complement().hex_string())
-                .marker_end(MarkerType::ArrowClosed),
-        ];
-
+                .label(lbl)
+                .marker_end(MarkerType::ArrowClosed)
+        })
+        .collect();
         (nodes, edges)
     }
 
     fn propagate_to_edges(&self, cx: &mut Context<Self>) {
         let ch = *self.channels.borrow();
-        self.state.update(cx, |state, cx| {
+        self.core.state.update(cx, |state, cx| {
             let values = evaluate_colors(&state.nodes, &state.edges, ch);
             let changed = update_computed_edges(state, &values);
             *self.values.borrow_mut() = values;
@@ -457,7 +482,7 @@ impl ComputingSpace {
                 cx.notify();
             }
         });
-        self.flow.update(cx, |_, cx| cx.notify());
+        self.core.flow.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
 
@@ -517,11 +542,9 @@ impl ComputingSpace {
         self.anim_task = None;
         *self.channels.borrow_mut() = RgbChannels::initial();
         let (nodes, edges) = Self::build_graph(*self.channels.borrow());
-        self.state.update(cx, |state, cx| {
-            state.push_undo();
-            state.set_nodes(nodes);
-            state.set_edges(edges);
-            state.set_viewport(Viewport {
+        self.core.reset_graph(nodes, edges, false, cx);
+        self.core.state.update(cx, |s, cx| {
+            s.set_viewport(Viewport {
                 x: 80.0,
                 y: 95.0,
                 zoom: 0.92,
@@ -704,33 +727,25 @@ impl EventEmitter<DashboardEvent> for ComputingSpace {}
 
 impl Focusable for ComputingSpace {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus.clone()
+        self.core.focus.clone()
     }
 }
 
 impl Render for ComputingSpace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
         let ch = self.values.borrow().get("mixer").copied().flatten();
-        let banner = info_banner(
-            "Computing Flows · Live Reactive Dataflow",
-            &format!(
-                "Mix {} · Live wires drive the outputs. Missing channels are zero; disconnected outputs show no value; feedback is ignored.",
-                ch.map(|ch| ch.hex_string())
-                    .unwrap_or_else(|| "disconnected".to_string())
-            ),
-            &tokens,
+        let detail = format!(
+            "Mix {} · Live wires drive the outputs. Missing channels are zero; disconnected outputs show no value; feedback is ignored.",
+            ch.map(|ch| ch.hex_string())
+                .unwrap_or_else(|| "disconnected".to_string())
         );
-
-        canvas_shell(
-            self.flow.clone(),
-            self.controls.clone(),
-            self.minimap.clone(),
-            Some(banner),
-            &tokens,
+        self.core.render_canvas(
+            Self::ID,
+            "Computing Flows · Live Reactive Dataflow",
+            &detail,
+            |_, _| None,
+            cx,
         )
-        .key_context(dashboard_key_context(cx.platform_info().os, Self::ID))
-        .track_focus(&self.focus)
     }
 }
 
@@ -752,79 +767,69 @@ impl Dashboard for ComputingSpace {
         let (nodes, edges) = Self::build_graph(initial);
         let channels = Rc::new(RefCell::new(initial));
         let values = Rc::new(RefCell::new(evaluate_colors(&nodes, &edges, initial)));
-
-        let state = cx.new(|_| {
-            let mut flow_state = FlowState::new(nodes, edges);
-            update_computed_edges(&mut flow_state, &values.borrow());
-            flow_state.min_zoom = 0.25;
-            flow_state.set_viewport(Viewport {
-                x: 80.0,
-                y: 95.0,
-                zoom: 0.92,
-            });
-            flow_state
-        });
-
         let inputs = channels.clone();
         let outputs = values.clone();
-        let graph = state.clone();
 
-        let flow = cx.new(|cx| {
-            FlowGraph::new(state.clone(), cx)
-                .no_node_chrome()
-                .bg_pattern(BackgroundPattern::Dots)
-                .default_renderer(move |node, _w, cx| {
-                    let inputs = inputs.borrow();
-                    let channel = match node.node_type.as_deref() {
-                        Some("chan_r") => Some(("R", inputs.r, ACCENT_ROSE)),
-                        Some("chan_g") => Some(("G", inputs.g, ACCENT_EMERALD)),
-                        Some("chan_b") => Some(("B", inputs.b, ACCENT_BLUE)),
-                        _ => None,
-                    };
-                    let output = outputs.borrow().get(node.id.as_ref()).copied().flatten();
-                    let zoom = graph.read(cx).viewport.zoom;
-                    if zoom < 0.9 {
-                        let (fill, label) = match (channel, output) {
-                            (Some((name, value, color)), _) => (color, format!("{name} {value}")),
-                            (None, Some(color)) => (color.hex_u32(), color.hex_string()),
-                            (None, None) => (0x555555, "Offline".to_owned()),
+        let core = FlowSpaceCore::new(
+            nodes,
+            edges,
+            |s| {
+                update_computed_edges(s, &values.borrow());
+                s.set_viewport(Viewport {
+                    x: 80.0,
+                    y: 95.0,
+                    zoom: 0.92,
+                });
+            },
+            |graph, state| {
+                let st = state.clone();
+                graph
+                    .no_node_chrome()
+                    .bg_pattern(BackgroundPattern::Dots)
+                    .default_renderer(move |node, _w, cx| {
+                        let inputs = inputs.borrow();
+                        let channel = match node.node_type.as_deref() {
+                            Some("chan_r") => Some(("R", inputs.r, ACCENT_ROSE)),
+                            Some("chan_g") => Some(("G", inputs.g, ACCENT_EMERALD)),
+                            Some("chan_b") => Some(("B", inputs.b, ACCENT_BLUE)),
+                            _ => None,
                         };
-                        return h_flex()
-                            .size_full()
-                            .rounded_md()
-                            .overflow_hidden()
-                            .items_center()
-                            .justify_center()
-                            .bg(rgb(fill))
-                            .text_xs()
-                            .text_color(rgb(gpui_flow::readable_ink(fill)))
-                            .children((zoom >= 0.46).then_some(label))
-                            .into_any_element();
-                    }
-                    if let Some((_, value, color)) = channel {
-                        render_channel_node(&node.label, value, color, node.selected, cx)
-                    } else {
-                        render_computed_node(node, output, cx)
-                    }
-                })
-        });
+                        let output = outputs.borrow().get(node.id.as_ref()).copied().flatten();
+                        let zoom = st.read(cx).viewport.zoom;
+                        if zoom < 0.9 {
+                            let (fill, label) = match (channel, output) {
+                                (Some((name, value, color)), _) => {
+                                    (color, format!("{name} {value}"))
+                                }
+                                (None, Some(color)) => (color.hex_u32(), color.hex_string()),
+                                (None, None) => (0x555555, "Offline".to_owned()),
+                            };
+                            return h_flex()
+                                .size_full()
+                                .rounded_md()
+                                .overflow_hidden()
+                                .items_center()
+                                .justify_center()
+                                .bg(rgb(fill))
+                                .text_xs()
+                                .text_color(rgb(gpui_flow::readable_ink(fill)))
+                                .children((zoom >= 0.46).then_some(label))
+                                .into_any_element();
+                        }
+                        if let Some((_, value, color)) = channel {
+                            render_channel_node(&node.label, value, color, node.selected, cx)
+                        } else {
+                            render_computed_node(node, output, cx)
+                        }
+                    })
+            },
+            cx,
+        );
 
-        let controls = cx.new(|_| {
-            Controls::new(state.clone()).container_size(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
-        });
-        let minimap = cx.new(|_| {
-            Minimap::new(state.clone()).container_bounds(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
-        });
-
-        cx.observe(&state, |this, _, cx| this.propagate_to_edges(cx))
+        cx.observe(&core.state, |this, _, cx| this.propagate_to_edges(cx))
             .detach();
-
         Self {
-            focus: cx.focus_handle(),
-            state,
-            flow,
-            controls,
-            minimap,
+            core,
             channels,
             values,
             animating: false,
@@ -837,94 +842,58 @@ impl Dashboard for ComputingSpace {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let anim_btn = action::toolbar_button(
-            "comp-anim",
-            if self.animating {
-                IconName::Pause
-            } else {
-                IconName::Play
-            },
-            "Animate RGB channels continuously",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label(if self.animating {
-            "Pause Mix"
+        let (icon, lbl) = if self.animating {
+            (IconName::Pause, "Pause Mix")
         } else {
-            "Animate Mix"
-        })
-        .latched(self.animating)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.toggle_animate(cx);
-        }));
-
-        let r_btn = action::toolbar_button(
-            "comp-r",
-            IconName::Plus,
-            "Increase Red channel by +40",
-            (Intent::Neutral, false),
+            (IconName::Play, "Animate Mix")
+        };
+        let mut bar = h_flex().gap_1().child(tb(
+            "comp-anim",
+            icon,
+            lbl,
+            "Animate RGB channels continuously",
+            self.animating,
+            Self::toggle_animate,
             cx,
-        )
-        .label("R +40")
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.bump_channel('r', 40, cx);
-        }));
-
-        let g_btn = action::toolbar_button(
-            "comp-g",
-            IconName::Plus,
-            "Increase Green channel by +40",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("G +40")
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.bump_channel('g', 40, cx);
-        }));
-
-        let b_btn = action::toolbar_button(
-            "comp-b",
-            IconName::Plus,
-            "Increase Blue channel by +40",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("B +40")
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.bump_channel('b', 40, cx);
-        }));
-
-        let fit_btn = action::toolbar_button(
-            "comp-fit",
-            IconName::Maximize2,
-            "Fit graph in view",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Fit View")
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.state.update(cx, |s, cx| {
-                s.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
-                cx.notify();
-            });
-            cx.notify();
-        }));
-
+        ));
+        for (id, label, tip, ch) in [
+            ("comp-r", "R +40", "Increase Red channel by +40", 'r'),
+            ("comp-g", "G +40", "Increase Green channel by +40", 'g'),
+            ("comp-b", "B +40", "Increase Blue channel by +40", 'b'),
+        ] {
+            bar = bar.child(tb(
+                id,
+                IconName::Plus,
+                label,
+                tip,
+                false,
+                move |this, cx| this.bump_channel(ch, 40, cx),
+                cx,
+            ));
+        }
         Some(
-            h_flex()
-                .gap_1()
-                .child(anim_btn)
-                .child(r_btn)
-                .child(g_btn)
-                .child(b_btn)
-                .child(fit_btn)
-                .into_any_element(),
+            bar.child(tb(
+                "comp-fit",
+                IconName::Maximize2,
+                "Fit View",
+                "Fit graph in view",
+                false,
+                |this, cx| {
+                    this.core.state.update(cx, |s, cx| {
+                        s.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
+                        cx.notify();
+                    });
+                    cx.notify();
+                },
+                cx,
+            ))
+            .into_any_element(),
         )
     }
 
     fn status(&self, cx: &App) -> Option<SharedString> {
         let ch = *self.channels.borrow();
-        let base = flow_status(&self.state, cx);
+        let base = flow_status(&self.core.state, cx);
         Some(format!("{base} · {}", ch.hex_string()).into())
     }
 

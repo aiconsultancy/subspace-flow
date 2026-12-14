@@ -27,8 +27,8 @@ use subspace_framework::lucide::IconName;
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
     DEFAULT_FIT_HEIGHT, DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell,
-    dashboard_key_context, flow_status, render_accent_node, render_context_menu,
-    render_node_toolbar, sync_flow_theme,
+    dashboard_key_context, flow_status, register_accent_renderers, render_accent_node,
+    render_context_menu, render_node_toolbar, sync_flow_theme, tb,
 };
 
 pub const ID: &str = "builder";
@@ -64,44 +64,55 @@ impl PaletteTemplate {
         Self::Output,
     ];
 
-    fn id_prefix(self) -> &'static str {
+    fn meta(self) -> (&'static str, &'static str, &'static str, u32) {
         match self {
-            Self::Trigger => "trigger",
-            Self::Transform => "transform",
-            Self::Condition => "condition",
-            Self::Filter => "filter",
-            Self::Output => "output",
+            Self::Trigger => (
+                "trigger",
+                "Webhook Trigger",
+                "Source-only entry point",
+                ACCENT_AMBER,
+            ),
+            Self::Transform => (
+                "transform",
+                "Map Transform",
+                "Transforms JSON payload",
+                ACCENT_BLUE,
+            ),
+            Self::Condition => (
+                "condition",
+                "Branch Condition",
+                "True →    False ↓",
+                ACCENT_VIOLET,
+            ),
+            Self::Filter => (
+                "filter",
+                "Stream Filter",
+                "Drops unmatched events",
+                ACCENT_CYAN,
+            ),
+            Self::Output => (
+                "output",
+                "HTTP Sink",
+                "Target-only terminal",
+                ACCENT_EMERALD,
+            ),
         }
+    }
+
+    fn id_prefix(self) -> &'static str {
+        self.meta().0
     }
 
     fn title(self) -> &'static str {
-        match self {
-            Self::Trigger => "Webhook Trigger",
-            Self::Transform => "Map Transform",
-            Self::Condition => "Branch Condition",
-            Self::Filter => "Stream Filter",
-            Self::Output => "HTTP Sink",
-        }
+        self.meta().1
     }
 
     fn subtitle(self) -> &'static str {
-        match self {
-            Self::Trigger => "Source-only entry point",
-            Self::Transform => "Transforms JSON payload",
-            Self::Condition => "True →    False ↓",
-            Self::Filter => "Drops unmatched events",
-            Self::Output => "Target-only terminal",
-        }
+        self.meta().2
     }
 
     fn accent(self) -> u32 {
-        match self {
-            Self::Trigger => ACCENT_AMBER,
-            Self::Transform => ACCENT_BLUE,
-            Self::Condition => ACCENT_VIOLET,
-            Self::Filter => ACCENT_CYAN,
-            Self::Output => ACCENT_EMERALD,
-        }
+        self.meta().3
     }
 
     fn handles(self) -> Vec<HandleDef> {
@@ -512,30 +523,24 @@ impl Dashboard for BuilderSpace {
         })
         .detach();
         let flow = cx.new(|cx| {
-            FlowGraph::new(state.clone(), cx)
-                .card_nodes()
-                .bg_pattern(BackgroundPattern::Cross)
-                .node_renderer("trigger", |node, _w, cx| {
-                    render_accent_node(node, ACCENT_AMBER, "TRIGGER", None, cx)
-                })
-                .node_renderer("transform", |node, _w, cx| {
-                    render_accent_node(node, ACCENT_BLUE, "TRANSFORM", None, cx)
-                })
-                .node_renderer("condition", |node, _w, cx| {
-                    render_accent_node(node, ACCENT_VIOLET, "TRUE →   FALSE ↓", None, cx)
-                })
-                .node_renderer("filter", |node, _w, cx| {
-                    render_accent_node(node, ACCENT_CYAN, "FILTER", None, cx)
-                })
-                .node_renderer("output", |node, _w, cx| {
-                    render_accent_node(node, ACCENT_EMERALD, "OUTPUT", None, cx)
-                })
-                .default_renderer(|node, _w, cx| {
-                    render_accent_node(node, ACCENT_ROSE, "NODE", None, cx)
-                })
-                .node_toolbar(|node, state, _w, cx| render_node_toolbar(node, state, cx))
-                .context_menu(|menu, state, _w, cx| render_context_menu(menu, state, cx))
-                .on_connect_end_on_pane(move |drop, _| *pending.borrow_mut() = Some(drop.clone()))
+            register_accent_renderers(
+                FlowGraph::new(state.clone(), cx)
+                    .card_nodes()
+                    .bg_pattern(BackgroundPattern::Cross),
+                &[
+                    ("trigger", ACCENT_AMBER, "TRIGGER", None),
+                    ("transform", ACCENT_BLUE, "TRANSFORM", None),
+                    ("condition", ACCENT_VIOLET, "TRUE →   FALSE ↓", None),
+                    ("filter", ACCENT_CYAN, "FILTER", None),
+                    ("output", ACCENT_EMERALD, "OUTPUT", None),
+                ],
+            )
+            .default_renderer(|node, _w, cx| {
+                render_accent_node(node, ACCENT_ROSE, "NODE", None, cx)
+            })
+            .node_toolbar(|node, state, _w, cx| render_node_toolbar(node, state, cx))
+            .context_menu(|menu, state, _w, cx| render_context_menu(menu, state, cx))
+            .on_connect_end_on_pane(move |drop, _| *pending.borrow_mut() = Some(drop.clone()))
         });
 
         let controls = cx.new(|_| {
@@ -570,20 +575,11 @@ impl Dashboard for BuilderSpace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let compact = f32::from(window.viewport_size().width) < 980.;
-        let style = action::toolbar_button(
-            "builder-style",
-            IconName::Palette,
-            "Switch between the palette and selection styles",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Style")
-        .latched(self.show_style)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.show_style = !this.show_style;
-            cx.notify();
-        }));
         let state = self.state.read(cx);
+        let (can_undo, can_redo) = (
+            state.interactive && state.can_undo(),
+            state.interactive && state.can_redo(),
+        );
         let row_enabled = state.interactive
             && state.nodes_draggable
             && state
@@ -592,233 +588,227 @@ impl Dashboard for BuilderSpace {
                 .filter(|n| n.selected && n.draggable && !n.hidden && n.z_index >= 0)
                 .nth(1)
                 .is_some();
-        let snap_btn = action::toolbar_button(
-            "builder-snap",
-            IconName::LayoutGrid,
-            "Toggle 20px snap to grid",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Grid")
-        .latched(self.snap_to_grid)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.toggle_snap(cx);
-        }));
 
-        let save_btn = action::toolbar_button(
-            "builder-save",
-            IconName::Save,
-            "Save the complete editable graph and viewport to a file",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label(if compact { "" } else { "Save" })
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.save_snapshot(cx);
-        }));
-
-        let restore_btn = action::toolbar_button(
-            "builder-restore",
-            IconName::Undo2,
-            "Open an editable flow document",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label(if compact { "" } else { "Open" })
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.restore_snapshot(cx);
-        }));
-
-        let undo_btn = action::toolbar_button(
-            "builder-undo",
-            IconName::RotateCcw,
-            "Undo last graph edit",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Undo")
-        .disabled(!state.interactive || !state.can_undo())
-        .on_click(cx.listener(|this, _, _, cx| {
-            if this.state.update(cx, |state, cx| {
-                cx.notify();
-                state.interactive && state.undo()
-            }) {
-                this.toast_message = "Undid last edit".into();
-            }
-            cx.notify();
-        }));
-
-        let redo_btn = action::toolbar_button(
-            "builder-redo",
-            IconName::RotateCw,
-            "Redo last undone edit",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Redo")
-        .disabled(!state.interactive || !state.can_redo())
-        .on_click(cx.listener(|this, _, _, cx| {
-            if this.state.update(cx, |state, cx| {
-                cx.notify();
-                state.interactive && state.redo()
-            }) {
-                this.toast_message = "Restored last edit".into();
-            }
-            cx.notify();
-        }));
-
-        let guides_btn = action::toolbar_button(
-            "builder-guides",
-            IconName::Crosshair,
-            "Toggle smart alignment helper lines while dragging nodes",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Guides")
-        .latched(self.helper_lines_enabled)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.helper_lines_enabled = !this.helper_lines_enabled;
-            let enabled = this.helper_lines_enabled;
-            if enabled {
-                this.snap_to_grid = false;
-            }
-            this.state.update(cx, |state, cx| {
-                state.snap_helper_lines = enabled;
-                state.snap_to_grid = this.snap_to_grid;
-                state.helper_lines = Default::default();
-                cx.notify();
-            });
-            this.toast_message = if enabled {
-                "Smart alignment guides ON — drag any node to snap".into()
-            } else {
-                "Smart alignment guides OFF".into()
-            };
-            cx.notify();
-        }));
-
-        let proximity_btn = action::toolbar_button(
-            "builder-proximity",
-            IconName::Link,
-            "Auto-connect dragged nodes to their closest neighbor within 140px",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Link")
-        .latched(self.proximity_connect)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.proximity_connect = !this.proximity_connect;
-            let enabled = this.proximity_connect;
-            this.state.update(cx, |state, cx| {
-                state.proximity_connect_radius = if enabled { Some(140.0) } else { None };
-                if !enabled {
-                    state.proximity_preview = None;
-                }
-                cx.notify();
-            });
-            this.toast_message = if enabled {
-                "Proximity auto-connect ON — drag any node near another to wire it".into()
-            } else {
-                "Proximity auto-connect OFF".into()
-            };
-            cx.notify();
-        }));
-
-        let align_btn = action::toolbar_button(
-            "builder-align-row",
-            IconName::Columns2,
-            "Align and distribute two or more selected nodes",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Row")
-        .disabled(!row_enabled)
-        .on_click(cx.listener(|this, _, _, cx| {
-            let count = this.state.update(cx, |state, cx| {
-                let aligned = state.align_selected_row();
-                cx.notify();
-                aligned
-            });
-            this.toast_message = if count == 0 {
-                "Select two or more movable nodes that need alignment.".into()
-            } else {
-                format!("Moved {count} nodes into a row").into()
-            };
-            cx.notify();
-        }));
-
-        let fit_sel_btn = action::toolbar_button(
-            "builder-fit-selection",
-            IconName::Maximize2,
-            "Zoom viewport to frame only the currently selected nodes",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label(if compact { "" } else { "Fit" })
-        .on_click(cx.listener(|this, _, _, cx| {
-            let fitted = this.state.update(cx, |state, cx| {
-                let (width, height) = state
-                    .canvas_size()
-                    .unwrap_or((DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT));
-                let ok = state.fit_selection_animated(80.0, width, height, 180);
-                if ok {
-                    cx.notify();
-                }
-                ok
-            });
-            this.toast_message = if fitted {
-                "Framed selected node(s) in viewport".into()
-            } else {
-                "Select one or more nodes first to fit selection".into()
-            };
-            cx.notify();
-        }));
-
-        let export_svg_btn = action::toolbar_button(
-            "builder-export-svg",
-            IconName::Download,
-            "Export current graph as a standalone SVG file",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("SVG")
-        .on_click(cx.listener(|this, _, _, cx| {
-            let svg = this.state.read(cx).export_svg(true);
-            this.save_file("pipeline.svg", svg.into_bytes(), cx);
-        }));
-
-        let export_png_btn = action::toolbar_button(
-            "builder-export-png",
-            IconName::Download,
-            "Export current graph as a standalone PNG image",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("PNG")
-        .on_click(cx.listener(|this, _, _, cx| {
-            let png = this.state.read(cx).export_png(true);
-            if png.is_empty() {
-                this.toast_message = "Could not render a PNG from this graph".into();
-                cx.notify();
-            } else {
-                this.save_file("pipeline.png", png, cx);
-            }
-        }));
+        let btn_dis = |id,
+                       icon,
+                       label,
+                       tip,
+                       disabled,
+                       f: fn(&mut Self, &mut Context<Self>),
+                       cx: &mut Context<Self>| {
+            action::toolbar_button(id, icon, tip, (Intent::Neutral, false), cx)
+                .label(label)
+                .disabled(disabled)
+                .on_click(cx.listener(move |this, _, _, cx| f(this, cx)))
+        };
 
         Some(
             h_flex()
                 .gap_1()
-                .child(undo_btn)
-                .child(redo_btn)
-                .child(style)
-                .child(snap_btn)
-                .child(guides_btn)
-                .child(proximity_btn)
-                .child(align_btn)
-                .child(fit_sel_btn)
-                .child(save_btn)
-                .child(restore_btn)
-                .child(export_svg_btn)
-                .child(export_png_btn)
+                .child(btn_dis(
+                    "builder-undo",
+                    IconName::RotateCcw,
+                    "Undo",
+                    "Undo last graph edit",
+                    !can_undo,
+                    |this, cx| {
+                        if this.state.update(cx, |s, cx| {
+                            cx.notify();
+                            s.interactive && s.undo()
+                        }) {
+                            this.toast_message = "Undid last edit".into();
+                        }
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(btn_dis(
+                    "builder-redo",
+                    IconName::RotateCw,
+                    "Redo",
+                    "Redo last undone edit",
+                    !can_redo,
+                    |this, cx| {
+                        if this.state.update(cx, |s, cx| {
+                            cx.notify();
+                            s.interactive && s.redo()
+                        }) {
+                            this.toast_message = "Restored last edit".into();
+                        }
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(tb(
+                    "builder-style",
+                    IconName::Palette,
+                    "Style",
+                    "Switch between the palette and selection styles",
+                    self.show_style,
+                    |this, cx| {
+                        this.show_style = !this.show_style;
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(tb(
+                    "builder-snap",
+                    IconName::LayoutGrid,
+                    "Grid",
+                    "Toggle 20px snap to grid",
+                    self.snap_to_grid,
+                    Self::toggle_snap,
+                    cx,
+                ))
+                .child(tb(
+                    "builder-guides",
+                    IconName::Crosshair,
+                    "Guides",
+                    "Toggle smart alignment helper lines while dragging nodes",
+                    self.helper_lines_enabled,
+                    |this, cx| {
+                        this.helper_lines_enabled = !this.helper_lines_enabled;
+                        let enabled = this.helper_lines_enabled;
+                        if enabled {
+                            this.snap_to_grid = false;
+                        }
+                        this.state.update(cx, |s, cx| {
+                            s.snap_helper_lines = enabled;
+                            s.snap_to_grid = this.snap_to_grid;
+                            s.helper_lines = Default::default();
+                            cx.notify();
+                        });
+                        this.toast_message = if enabled {
+                            "Smart alignment guides ON — drag any node to snap"
+                        } else {
+                            "Smart alignment guides OFF"
+                        }
+                        .into();
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(tb(
+                    "builder-proximity",
+                    IconName::Link,
+                    "Link",
+                    "Auto-connect dragged nodes to their closest neighbor within 140px",
+                    self.proximity_connect,
+                    |this, cx| {
+                        this.proximity_connect = !this.proximity_connect;
+                        let enabled = this.proximity_connect;
+                        this.state.update(cx, |s, cx| {
+                            s.proximity_connect_radius = enabled.then_some(140.0);
+                            if !enabled {
+                                s.proximity_preview = None;
+                            }
+                            cx.notify();
+                        });
+                        this.toast_message = if enabled {
+                            "Proximity auto-connect ON — drag any node near another to wire it"
+                        } else {
+                            "Proximity auto-connect OFF"
+                        }
+                        .into();
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(btn_dis(
+                    "builder-align-row",
+                    IconName::Columns2,
+                    "Row",
+                    "Align and distribute two or more selected nodes",
+                    !row_enabled,
+                    |this, cx| {
+                        let count = this.state.update(cx, |s, cx| {
+                            let n = s.align_selected_row();
+                            cx.notify();
+                            n
+                        });
+                        this.toast_message = if count == 0 {
+                            "Select two or more movable nodes that need alignment.".into()
+                        } else {
+                            format!("Moved {count} nodes into a row").into()
+                        };
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(tb(
+                    "builder-fit-selection",
+                    IconName::Maximize2,
+                    if compact { "" } else { "Fit" },
+                    "Zoom viewport to frame only the currently selected nodes",
+                    false,
+                    |this, cx| {
+                        let fitted = this.state.update(cx, |s, cx| {
+                            let (w, h) = s
+                                .canvas_size()
+                                .unwrap_or((DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT));
+                            let ok = s.fit_selection_animated(80.0, w, h, 180);
+                            if ok {
+                                cx.notify();
+                            }
+                            ok
+                        });
+                        this.toast_message = if fitted {
+                            "Framed selected node(s) in viewport"
+                        } else {
+                            "Select one or more nodes first to fit selection"
+                        }
+                        .into();
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(tb(
+                    "builder-save",
+                    IconName::Save,
+                    if compact { "" } else { "Save" },
+                    "Save the complete editable graph and viewport to a file",
+                    false,
+                    Self::save_snapshot,
+                    cx,
+                ))
+                .child(tb(
+                    "builder-restore",
+                    IconName::Undo2,
+                    if compact { "" } else { "Open" },
+                    "Open an editable flow document",
+                    false,
+                    Self::restore_snapshot,
+                    cx,
+                ))
+                .child(tb(
+                    "builder-export-svg",
+                    IconName::Download,
+                    "SVG",
+                    "Export current graph as a standalone SVG file",
+                    false,
+                    |this, cx| {
+                        let svg = this.state.read(cx).export_svg(true);
+                        this.save_file("pipeline.svg", svg.into_bytes(), cx);
+                    },
+                    cx,
+                ))
+                .child(tb(
+                    "builder-export-png",
+                    IconName::Download,
+                    "PNG",
+                    "Export current graph as a standalone PNG image",
+                    false,
+                    |this, cx| {
+                        let png = this.state.read(cx).export_png(true);
+                        if png.is_empty() {
+                            this.toast_message = "Could not render a PNG from this graph".into();
+                            cx.notify();
+                        } else {
+                            this.save_file("pipeline.png", png, cx);
+                        }
+                    },
+                    cx,
+                ))
                 .into_any_element(),
         )
     }
