@@ -34,7 +34,7 @@ Coverage checklist for selected [React Flow examples](https://reactflow.dev/exam
 | React Flow Example | Status | Implementation / Gap Notes |
 | --- | --- | --- |
 | Edge Types (`bezier`, `smoothstep`, `straight`, `step`, `simplebezier`) | **Done** | All 5 React Flow edge types (`Bezier`, `SimpleBezier`, `SmoothStep`, `Step`, `Straight`) in `gpui-flow#30` & `Edge Types` + `Inspector` |
-| Custom Edges & Edge Labels | **Done** | Midpoint label pills (`FlowEdge::label`), inline `×` delete, `Inspector` label presets |
+| Custom Edges & Edge Labels | **Done** | Collision-aware `FlowEdge::label` placement, selected-edge toolbar and inspector label presets |
 | Edge Markers | **Done** | `MarkerType::{None, ArrowClosed, ArrowOpen, Diamond}` on both `marker_start` and `marker_end` |
 | Floating Edges | **Done** | `FlowEdge::floating(true)` dynamically attaches to closest perimeter side (`Edge Types`) |
 | Reconnect Edge | **Done** | Draggable blue endpoint rings on selected edges update `source`/`target` in place |
