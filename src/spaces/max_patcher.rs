@@ -10,23 +10,23 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_flow::{
-    BackgroundPattern, Controls, EdgeType, FlowEdge, FlowGraph, FlowNode, FlowState, HandleDef,
-    HandlePosition, MarkerType, Minimap,
+    BackgroundPattern, Controls, EdgeType, FlowEdge, FlowNode, FlowState, HandleDef,
+    HandlePosition, MarkerType,
 };
 use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    AnyElement, App, AppContext as _, Context, Div, EventEmitter, FocusHandle, Focusable,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb, rgba,
 };
-use subspace_framework::dashboard::action::{self, Intent};
 use subspace_framework::dashboard::settings::BoardSettings;
 use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp, Tokens};
 use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
-    DEFAULT_FIT_HEIGHT, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell, dashboard_key_context,
-    flow_status, info_banner, render_context_menu, render_node_toolbar, sync_flow_theme,
+    DEFAULT_FIT_HEIGHT, DEFAULT_FIT_WIDTH, FlowSpaceCore, STANDARD_KEYS, canvas_shell,
+    dashboard_key_context, flow_status, info_banner, render_context_menu, render_node_toolbar, tb,
 };
 
 pub const ID: &str = "max-patcher";
@@ -65,47 +65,114 @@ impl MaxTemplate {
         Self::DacTilde,
     ];
 
-    fn slug(self) -> &'static str {
+    fn meta(self) -> (&'static str, &'static str, &'static str, u32) {
         match self {
-            Self::Object => "obj",
-            Self::Message => "msg",
-            Self::Bang => "bang",
-            Self::Toggle => "toggle",
-            Self::Number => "num",
-            Self::CycleTilde => "cycle",
-            Self::DacTilde => "dac",
+            Self::Object => ("obj", "object", "Control box (hot + cold)", MAX_COLD_INLET),
+            Self::Message => ("msg", "message", "Clickable message pill", MAX_COLD_INLET),
+            Self::Bang => (
+                "bang",
+                "bang (button)",
+                "Pulse trigger widget",
+                MAX_HOT_INLET,
+            ),
+            Self::Toggle => ("toggle", "toggle", "On/Off latch box", MAX_HOT_INLET),
+            Self::Number => ("num", "flonum", "Live numeric readout", MAX_COLD_INLET),
+            Self::CycleTilde => (
+                "cycle",
+                "cycle~ 440",
+                "MSP sine oscillator (~)",
+                MAX_AUDIO_SIGNAL,
+            ),
+            Self::DacTilde => ("dac", "ezdac~", "Stereo audio output (~)", MAX_AUDIO_SIGNAL),
         }
     }
+}
 
-    fn title(self) -> &'static str {
-        match self {
-            Self::Object => "object",
-            Self::Message => "message",
-            Self::Bang => "bang (button)",
-            Self::Toggle => "toggle",
-            Self::Number => "flonum",
-            Self::CycleTilde => "cycle~ 440",
-            Self::DacTilde => "ezdac~",
-        }
+fn max_node(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    kind: &str,
+    pos: (f32, f32),
+    size: (f32, f32),
+    ins: &[(&str, u32)],
+    outs: &[(&str, u32)],
+) -> FlowNode {
+    let mut handles = Vec::with_capacity(ins.len() + outs.len());
+    for &(hid, color) in ins {
+        handles.push(HandleDef::target(HandlePosition::Top).id(hid).color(color));
     }
-
-    fn subtitle(self) -> &'static str {
-        match self {
-            Self::Object => "Control box (hot + cold)",
-            Self::Message => "Clickable message pill",
-            Self::Bang => "Pulse trigger widget",
-            Self::Toggle => "On/Off latch box",
-            Self::Number => "Live numeric readout",
-            Self::CycleTilde => "MSP sine oscillator (~)",
-            Self::DacTilde => "Stereo audio output (~)",
-        }
+    for &(hid, color) in outs {
+        handles.push(
+            HandleDef::source(HandlePosition::Bottom)
+                .id(hid)
+                .color(color),
+        );
     }
+    FlowNode::new(id, pos.0, pos.1)
+        .label(label)
+        .node_type(kind)
+        .size(size.0, size.1)
+        .handles(handles)
+}
 
-    fn badge_color(self) -> u32 {
-        match self {
-            Self::Object | Self::Message | Self::Number => MAX_COLD_INLET,
-            Self::Bang | Self::Toggle => MAX_HOT_INLET,
-            Self::CycleTilde | Self::DacTilde => MAX_AUDIO_SIGNAL,
+#[derive(Clone, Copy)]
+enum CordStyle {
+    Bezier(f32),
+    Straight,
+    StraightAnim,
+    HotStep,
+    Audio,
+    AudioMeter,
+}
+
+fn max_cord(id: &str, src: &str, dst: &str, dst_h: &str, style: CordStyle) -> FlowEdge {
+    let base = FlowEdge::new(id, src, dst)
+        .source_handle("out-0")
+        .target_handle(dst_h)
+        .marker_end(MarkerType::None);
+    let bezier = EdgeType::Bezier { curvature: 0.25 };
+    match style {
+        CordStyle::Bezier(w) => base
+            .edge_type(bezier)
+            .color(MAX_CONTROL_CORD)
+            .stroke_width(w),
+        CordStyle::Straight | CordStyle::StraightAnim => {
+            let animated = match style {
+                CordStyle::StraightAnim => true,
+                CordStyle::Straight
+                | CordStyle::Bezier(_)
+                | CordStyle::HotStep
+                | CordStyle::Audio
+                | CordStyle::AudioMeter => false,
+            };
+            base.edge_type(EdgeType::Straight)
+                .color(MAX_CONTROL_CORD)
+                .stroke_width(2.0)
+                .animated(animated)
+        }
+        CordStyle::HotStep => base
+            .edge_type(EdgeType::SmoothStep {
+                border_radius: 10.0,
+                offset: 24.0,
+            })
+            .color(MAX_HOT_INLET)
+            .stroke_width(2.0)
+            .animated(true),
+        CordStyle::Audio | CordStyle::AudioMeter => {
+            let (width, particle) = match style {
+                CordStyle::Audio => (2.8, true),
+                CordStyle::AudioMeter
+                | CordStyle::Bezier(_)
+                | CordStyle::Straight
+                | CordStyle::StraightAnim
+                | CordStyle::HotStep => (2.6, false),
+            };
+            base.edge_type(bezier)
+                .color(MAX_AUDIO_SIGNAL)
+                .stroke_width(width)
+                .dashed(true)
+                .animated(true)
+                .particle(particle)
         }
     }
 }
@@ -269,11 +336,7 @@ fn send_counted_message(
 }
 
 pub struct MaxPatcherSpace {
-    focus: FocusHandle,
-    state: Entity<FlowState>,
-    flow: Entity<FlowGraph>,
-    controls: Entity<Controls>,
-    minimap: Entity<Minimap>,
+    core: FlowSpaceCore,
     running: Rc<Cell<bool>>,
     bang_lit: Rc<Cell<bool>>,
     step_count: Rc<Cell<usize>>,
@@ -284,345 +347,128 @@ pub struct MaxPatcherSpace {
 
 impl MaxPatcherSpace {
     fn initial_graph() -> (Vec<FlowNode>, Vec<FlowEdge>) {
-        let nodes = vec![
-            FlowNode::new("max-toggle", 110.0, 42.0)
-                .label("toggle")
-                .node_type("max-toggle")
-                .size(46.0, 46.0)
-                .handles(vec![
-                    HandleDef::source(HandlePosition::Bottom)
-                        .id("out-0")
-                        .color(MAX_HOT_INLET),
-                ]),
-            FlowNode::new("max-tempo-msg", 210.0, 48.0)
-                .label("450")
-                .node_type("max-message")
-                .size(68.0, 32.0)
-                .handles(vec![
-                    HandleDef::source(HandlePosition::Bottom)
-                        .id("out-0")
-                        .color(MAX_COLD_INLET),
-                ]),
-            FlowNode::new("max-metro", 100.0, 108.0)
-                .label("metro 450")
-                .node_type("max-object")
-                .size(142.0, 38.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-0")
-                        .color(MAX_HOT_INLET),
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-1")
-                        .color(MAX_COLD_INLET),
-                    HandleDef::source(HandlePosition::Bottom)
-                        .id("out-0")
-                        .color(MAX_HOT_INLET),
-                ]),
-            FlowNode::new("max-bang", 110.0, 184.0)
-                .label("bang")
-                .node_type("max-bang")
-                .size(46.0, 46.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-0")
-                        .color(MAX_HOT_INLET),
-                    HandleDef::source(HandlePosition::Bottom)
-                        .id("out-0")
-                        .color(MAX_HOT_INLET),
-                ]),
-            FlowNode::new("max-counter", 94.0, 268.0)
-                .label("counter 0 7")
-                .node_type("max-object")
-                .size(156.0, 38.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-0")
-                        .color(MAX_HOT_INLET),
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-1")
-                        .color(MAX_COLD_INLET),
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-2")
-                        .color(MAX_COLD_INLET),
-                    HandleDef::source(HandlePosition::Bottom)
-                        .id("out-0")
-                        .color(MAX_HOT_INLET),
-                ]),
-            FlowNode::new("max-int", 112.0, 344.0)
-                .label("0")
-                .node_type("max-number")
-                .size(76.0, 32.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-0")
-                        .color(MAX_HOT_INLET),
-                    HandleDef::source(HandlePosition::Bottom)
-                        .id("out-0")
-                        .color(MAX_HOT_INLET),
-                ]),
-            FlowNode::new("max-scale", 92.0, 414.0)
-                .label("scale 0 7 220 659")
-                .node_type("max-object")
-                .size(196.0, 38.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-0")
-                        .color(MAX_HOT_INLET),
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-1")
-                        .color(MAX_COLD_INLET),
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-2")
-                        .color(MAX_COLD_INLET),
-                    HandleDef::source(HandlePosition::Bottom)
-                        .id("out-0")
-                        .color(MAX_HOT_INLET),
-                ]),
-            // Right column: preset messages → flonum → cycle~ → *~ → ezdac~ + meter~
-            FlowNode::new("max-msg-220", 390.0, 46.0)
-                .label("220.")
-                .node_type("max-message")
-                .size(64.0, 32.0)
-                .handles(vec![
-                    HandleDef::source(HandlePosition::Bottom)
-                        .id("out-0")
-                        .color(MAX_HOT_INLET),
-                ]),
-            FlowNode::new("max-msg-440", 472.0, 46.0)
-                .label("440.")
-                .node_type("max-message")
-                .size(64.0, 32.0)
-                .handles(vec![
-                    HandleDef::source(HandlePosition::Bottom)
-                        .id("out-0")
-                        .color(MAX_HOT_INLET),
-                ]),
-            FlowNode::new("max-msg-660", 554.0, 46.0)
-                .label("660.")
-                .node_type("max-message")
-                .size(64.0, 32.0)
-                .handles(vec![
-                    HandleDef::source(HandlePosition::Bottom)
-                        .id("out-0")
-                        .color(MAX_HOT_INLET),
-                ]),
-            FlowNode::new("max-flonum", 426.0, 128.0)
-                .label("440.0")
-                .node_type("max-flonum")
-                .size(118.0, 34.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-0")
-                        .color(MAX_HOT_INLET),
-                    HandleDef::source(HandlePosition::Bottom)
-                        .id("out-0")
-                        .color(MAX_HOT_INLET),
-                ]),
-            FlowNode::new("max-cycle", 418.0, 206.0)
-                .label("cycle~ 440.")
-                .node_type("max-msp")
-                .size(148.0, 40.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-0")
-                        .color(MAX_HOT_INLET),
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-1")
-                        .color(MAX_COLD_INLET),
-                    HandleDef::source(HandlePosition::Bottom)
-                        .id("out-0")
-                        .color(MAX_AUDIO_SIGNAL),
-                ]),
-            FlowNode::new("max-gain-num", 596.0, 210.0)
-                .label("0.35")
-                .node_type("max-message")
-                .size(64.0, 32.0)
-                .handles(vec![
-                    HandleDef::source(HandlePosition::Bottom)
-                        .id("out-0")
-                        .color(MAX_COLD_INLET),
-                ]),
-            FlowNode::new("max-mul", 432.0, 294.0)
-                .label("*~ 0.35")
-                .node_type("max-msp")
-                .size(134.0, 40.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-0")
-                        .color(MAX_AUDIO_SIGNAL),
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-1")
-                        .color(MAX_COLD_INLET),
-                    HandleDef::source(HandlePosition::Bottom)
-                        .id("out-0")
-                        .color(MAX_AUDIO_SIGNAL),
-                ]),
-            FlowNode::new("max-dac", 412.0, 392.0)
-                .label("ezdac~")
-                .node_type("max-dac")
-                .size(72.0, 62.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-l")
-                        .color(MAX_AUDIO_SIGNAL),
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-r")
-                        .color(MAX_AUDIO_SIGNAL),
-                ]),
-            FlowNode::new("max-meter", 516.0, 396.0)
-                .label("meter~")
-                .node_type("max-meter")
-                .size(152.0, 52.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-0")
-                        .color(MAX_AUDIO_SIGNAL),
-                ]),
-        ];
+        use CordStyle::*;
+        const H: u32 = MAX_HOT_INLET;
+        const C: u32 = MAX_COLD_INLET;
+        const A: u32 = MAX_AUDIO_SIGNAL;
+        type Ports = &'static [(&'static str, u32)];
+        const NO: Ports = &[];
+        const OH: Ports = &[("out-0", H)];
+        const OC: Ports = &[("out-0", C)];
+        const OA: Ports = &[("out-0", A)];
+        const IH: Ports = &[("in-0", H)];
+        const IHC: Ports = &[("in-0", H), ("in-1", C)];
+        const IHCC: Ports = &[("in-0", H), ("in-1", C), ("in-2", C)];
+        const IAC: Ports = &[("in-0", A), ("in-1", C)];
+        const ILR: Ports = &[("in-l", A), ("in-r", A)];
+        const IA: Ports = &[("in-0", A)];
 
-        let edges = vec![
-            // Control patchcords (silver-grey)
-            FlowEdge::new("cord-toggle-metro", "max-toggle", "max-metro")
-                .source_handle("out-0")
-                .target_handle("in-0")
-                .edge_type(EdgeType::Bezier { curvature: 0.25 })
-                .color(MAX_CONTROL_CORD)
-                .stroke_width(2.0)
-                .marker_end(MarkerType::None),
-            FlowEdge::new("cord-tempo-metro", "max-tempo-msg", "max-metro")
-                .source_handle("out-0")
-                .target_handle("in-1")
-                .edge_type(EdgeType::Bezier { curvature: 0.25 })
-                .color(MAX_CONTROL_CORD)
-                .stroke_width(2.0)
-                .marker_end(MarkerType::None),
-            FlowEdge::new("cord-metro-bang", "max-metro", "max-bang")
-                .source_handle("out-0")
-                .target_handle("in-0")
-                .edge_type(EdgeType::Straight)
-                .color(MAX_CONTROL_CORD)
-                .stroke_width(2.0)
-                .animated(true)
-                .marker_end(MarkerType::None),
-            FlowEdge::new("cord-bang-counter", "max-bang", "max-counter")
-                .source_handle("out-0")
-                .target_handle("in-0")
-                .edge_type(EdgeType::Straight)
-                .color(MAX_CONTROL_CORD)
-                .stroke_width(2.0)
-                .marker_end(MarkerType::None),
-            FlowEdge::new("cord-counter-int", "max-counter", "max-int")
-                .source_handle("out-0")
-                .target_handle("in-0")
-                .edge_type(EdgeType::Straight)
-                .color(MAX_CONTROL_CORD)
-                .stroke_width(2.0)
-                .marker_end(MarkerType::None),
-            FlowEdge::new("cord-int-scale", "max-int", "max-scale")
-                .source_handle("out-0")
-                .target_handle("in-0")
-                .edge_type(EdgeType::Straight)
-                .color(MAX_CONTROL_CORD)
-                .stroke_width(2.0)
-                .marker_end(MarkerType::None),
-            FlowEdge::new("cord-scale-flonum", "max-scale", "max-flonum")
-                .source_handle("out-0")
-                .target_handle("in-0")
-                .edge_type(EdgeType::SmoothStep {
-                    border_radius: 10.0,
-                    offset: 24.0,
-                })
-                .color(MAX_HOT_INLET)
-                .stroke_width(2.0)
-                .animated(true)
-                .marker_end(MarkerType::None),
-            FlowEdge::new("cord-220-flonum", "max-msg-220", "max-flonum")
-                .source_handle("out-0")
-                .target_handle("in-0")
-                .edge_type(EdgeType::Bezier { curvature: 0.25 })
-                .color(MAX_CONTROL_CORD)
-                .stroke_width(1.8)
-                .marker_end(MarkerType::None),
-            FlowEdge::new("cord-440-flonum", "max-msg-440", "max-flonum")
-                .source_handle("out-0")
-                .target_handle("in-0")
-                .edge_type(EdgeType::Bezier { curvature: 0.25 })
-                .color(MAX_CONTROL_CORD)
-                .stroke_width(1.8)
-                .marker_end(MarkerType::None),
-            FlowEdge::new("cord-660-flonum", "max-msg-660", "max-flonum")
-                .source_handle("out-0")
-                .target_handle("in-0")
-                .edge_type(EdgeType::Bezier { curvature: 0.25 })
-                .color(MAX_CONTROL_CORD)
-                .stroke_width(1.8)
-                .marker_end(MarkerType::None),
-            FlowEdge::new("cord-flonum-cycle", "max-flonum", "max-cycle")
-                .source_handle("out-0")
-                .target_handle("in-0")
-                .edge_type(EdgeType::Straight)
-                .color(MAX_CONTROL_CORD)
-                .stroke_width(2.0)
-                .marker_end(MarkerType::None),
-            FlowEdge::new("cord-gain-mul", "max-gain-num", "max-mul")
-                .source_handle("out-0")
-                .target_handle("in-1")
-                .edge_type(EdgeType::Bezier { curvature: 0.25 })
-                .color(MAX_CONTROL_CORD)
-                .stroke_width(1.8)
-                .marker_end(MarkerType::None),
-            // MSP Audio-rate (~) patchcords (iconic Max yellow striped + glowing pulse!)
-            FlowEdge::new("cord-cycle-mul", "max-cycle", "max-mul")
-                .source_handle("out-0")
-                .target_handle("in-0")
-                .edge_type(EdgeType::Bezier { curvature: 0.25 })
-                .color(MAX_AUDIO_SIGNAL)
-                .stroke_width(2.8)
-                .dashed(true)
-                .animated(true)
-                .particle(true)
-                .marker_end(MarkerType::None),
-            FlowEdge::new("cord-mul-dac-l", "max-mul", "max-dac")
-                .source_handle("out-0")
-                .target_handle("in-l")
-                .edge_type(EdgeType::Bezier { curvature: 0.25 })
-                .color(MAX_AUDIO_SIGNAL)
-                .stroke_width(2.8)
-                .dashed(true)
-                .animated(true)
-                .particle(true)
-                .marker_end(MarkerType::None),
-            FlowEdge::new("cord-mul-dac-r", "max-mul", "max-dac")
-                .source_handle("out-0")
-                .target_handle("in-r")
-                .edge_type(EdgeType::Bezier { curvature: 0.25 })
-                .color(MAX_AUDIO_SIGNAL)
-                .stroke_width(2.8)
-                .dashed(true)
-                .animated(true)
-                .marker_end(MarkerType::None),
-            FlowEdge::new("cord-mul-meter", "max-mul", "max-meter")
-                .source_handle("out-0")
-                .target_handle("in-0")
-                .edge_type(EdgeType::Bezier { curvature: 0.25 })
-                .color(MAX_AUDIO_SIGNAL)
-                .stroke_width(2.6)
-                .dashed(true)
-                .animated(true)
-                .marker_end(MarkerType::None),
+        let node_specs: &[(&str, &str, &str, [f32; 4], Ports, Ports)] = &[
+            ("toggle", "toggle", "toggle", [110., 42., 46., 46.], NO, OH),
+            ("tempo-msg", "450", "message", [210., 48., 68., 32.], NO, OC),
+            (
+                "metro",
+                "metro 450",
+                "object",
+                [100., 108., 142., 38.],
+                IHC,
+                OH,
+            ),
+            ("bang", "bang", "bang", [110., 184., 46., 46.], IH, OH),
+            (
+                "counter",
+                "counter 0 7",
+                "object",
+                [94., 268., 156., 38.],
+                IHCC,
+                OH,
+            ),
+            ("int", "0", "number", [112., 344., 76., 32.], IH, OH),
+            (
+                "scale",
+                "scale 0 7 220 659",
+                "object",
+                [92., 414., 196., 38.],
+                IHCC,
+                OH,
+            ),
+            // Right column: preset messages → flonum → cycle~ → *~ → ezdac~ + meter~
+            ("msg-220", "220.", "message", [390., 46., 64., 32.], NO, OH),
+            ("msg-440", "440.", "message", [472., 46., 64., 32.], NO, OH),
+            ("msg-660", "660.", "message", [554., 46., 64., 32.], NO, OH),
+            ("flonum", "440.0", "flonum", [426., 128., 118., 34.], IH, OH),
+            (
+                "cycle",
+                "cycle~ 440.",
+                "msp",
+                [418., 206., 148., 40.],
+                IHC,
+                OA,
+            ),
+            (
+                "gain-num",
+                "0.35",
+                "message",
+                [596., 210., 64., 32.],
+                NO,
+                OC,
+            ),
+            ("mul", "*~ 0.35", "msp", [432., 294., 134., 40.], IAC, OA),
+            ("dac", "ezdac~", "dac", [412., 392., 72., 62.], ILR, NO),
+            ("meter", "meter~", "meter", [516., 396., 152., 52.], IA, NO),
         ];
+        let nodes = node_specs
+            .iter()
+            .map(|&(id, lbl, kind, [x, y, w, h], ins, outs)| {
+                max_node(
+                    format!("max-{id}"),
+                    lbl,
+                    &format!("max-{kind}"),
+                    (x, y),
+                    (w, h),
+                    ins,
+                    outs,
+                )
+            })
+            .collect();
+
+        let cord_specs: &[(&str, &str, &str, &str, CordStyle)] = &[
+            ("toggle-metro", "toggle", "metro", "in-0", Bezier(2.0)),
+            ("tempo-metro", "tempo-msg", "metro", "in-1", Bezier(2.0)),
+            ("metro-bang", "metro", "bang", "in-0", StraightAnim),
+            ("bang-counter", "bang", "counter", "in-0", Straight),
+            ("counter-int", "counter", "int", "in-0", Straight),
+            ("int-scale", "int", "scale", "in-0", Straight),
+            ("scale-flonum", "scale", "flonum", "in-0", HotStep),
+            ("220-flonum", "msg-220", "flonum", "in-0", Bezier(1.8)),
+            ("440-flonum", "msg-440", "flonum", "in-0", Bezier(1.8)),
+            ("660-flonum", "msg-660", "flonum", "in-0", Bezier(1.8)),
+            ("flonum-cycle", "flonum", "cycle", "in-0", Straight),
+            ("gain-mul", "gain-num", "mul", "in-1", Bezier(1.8)),
+            ("cycle-mul", "cycle", "mul", "in-0", Audio),
+            ("mul-dac-l", "mul", "dac", "in-l", Audio),
+            ("mul-dac-r", "mul", "dac", "in-r", Audio),
+            ("mul-meter", "mul", "meter", "in-0", AudioMeter),
+        ];
+        let edges = cord_specs
+            .iter()
+            .map(|&(id, src, dst, h, style)| {
+                max_cord(
+                    &format!("cord-{id}"),
+                    &format!("max-{src}"),
+                    &format!("max-{dst}"),
+                    h,
+                    style,
+                )
+            })
+            .collect();
 
         (nodes, edges)
     }
 
-    fn pulse_step(&mut self, cx: &mut Context<Self>) {
-        self.pulse_from("max-bang", cx);
-    }
-
-    fn pulse_from(&mut self, source: &str, cx: &mut Context<Self>) {
-        self.bang_lit.set(true);
-        self.state.update(cx, |s, cx| {
-            send_counted_message(s, source, PatchMessage::Bang, &self.step_count);
+    fn dispatch_message(&mut self, source: &str, msg: PatchMessage, cx: &mut Context<Self>) {
+        self.core.state.update(cx, |s, cx| {
+            send_counted_message(s, source, msg, &self.step_count);
             if let Some(freq) = s
                 .get_node(&"max-cycle".into())
                 .and_then(|node| node.label.split_whitespace().nth(1)?.parse::<f32>().ok())
@@ -631,13 +477,23 @@ impl MaxPatcherSpace {
             }
             cx.notify();
         });
-        self.flow.update(cx, |_, cx| cx.notify());
+        self.core.flow.update(cx, |_, cx| cx.notify());
+    }
+
+    fn pulse_step(&mut self, cx: &mut Context<Self>) {
+        self.pulse_from("max-bang", cx);
+    }
+
+    fn pulse_from(&mut self, source: &str, cx: &mut Context<Self>) {
+        self.bang_lit.set(true);
+        self.dispatch_message(source, PatchMessage::Bang, cx);
         cx.notify();
     }
 
     fn inject_freq(&mut self, freq: f32, cx: &mut Context<Self>) {
         let source = format!("max-msg-{freq:.0}");
         let Some(freq) = self
+            .core
             .state
             .read(cx)
             .get_node(&source.clone().into())
@@ -647,17 +503,7 @@ impl MaxPatcherSpace {
             cx.notify();
             return;
         };
-        self.state.update(cx, |s, cx| {
-            send_counted_message(s, &source, PatchMessage::Number(freq), &self.step_count);
-            if let Some(freq) = s
-                .get_node(&"max-cycle".into())
-                .and_then(|node| node.label.split_whitespace().nth(1)?.parse::<f32>().ok())
-            {
-                self.freq_hz.set(freq);
-            }
-            cx.notify();
-        });
-        self.flow.update(cx, |_, cx| cx.notify());
+        self.dispatch_message(&source, PatchMessage::Number(freq), cx);
         self.toast_message = format!("Sent {freq:.1} through preset's current patch cords").into();
         cx.notify();
     }
@@ -665,104 +511,56 @@ impl MaxPatcherSpace {
     fn spawn_object(&mut self, tpl: MaxTemplate, cx: &mut Context<Self>) {
         let id_num = self.next_id;
         self.next_id += 1;
-        let x = 280.0 + ((id_num % 3) as f32) * 145.0;
-        let y = 310.0 + (((id_num / 3) % 2) as f32) * 70.0;
+        let pos = (
+            280.0 + ((id_num % 3) as f32) * 145.0,
+            310.0 + (((id_num / 3) % 2) as f32) * 70.0,
+        );
         let id = format!("max-new-{id_num}");
+        let in_h: &[(&str, u32)] = &[("in-0", MAX_HOT_INLET)];
+        let in_hc: &[(&str, u32)] = &[("in-0", MAX_HOT_INLET), ("in-1", MAX_COLD_INLET)];
+        let out_h: &[(&str, u32)] = &[("out-0", MAX_HOT_INLET)];
 
         let node = match tpl {
-            MaxTemplate::Object => FlowNode::new(id, x, y)
-                .label(format!("+ {id_num}"))
-                .node_type("max-object")
-                .size(110.0, 38.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-0")
-                        .color(MAX_HOT_INLET),
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-1")
-                        .color(MAX_COLD_INLET),
-                    HandleDef::source(HandlePosition::Bottom)
-                        .id("out-0")
-                        .color(MAX_HOT_INLET),
-                ]),
-            MaxTemplate::Message => FlowNode::new(id, x, y)
-                .label("bang")
-                .node_type("max-message")
-                .size(72.0, 32.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-0")
-                        .color(MAX_HOT_INLET),
-                    HandleDef::source(HandlePosition::Bottom)
-                        .id("out-0")
-                        .color(MAX_HOT_INLET),
-                ]),
-            MaxTemplate::Bang => FlowNode::new(id, x, y)
-                .label("bang")
-                .node_type("max-bang")
-                .size(46.0, 46.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-0")
-                        .color(MAX_HOT_INLET),
-                    HandleDef::source(HandlePosition::Bottom)
-                        .id("out-0")
-                        .color(MAX_HOT_INLET),
-                ]),
-            MaxTemplate::Toggle => FlowNode::new(id, x, y)
-                .label("toggle")
-                .node_type("max-toggle")
-                .size(46.0, 46.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-0")
-                        .color(MAX_HOT_INLET),
-                    HandleDef::source(HandlePosition::Bottom)
-                        .id("out-0")
-                        .color(MAX_HOT_INLET),
-                ]),
-            MaxTemplate::Number => FlowNode::new(id, x, y)
-                .label("0.00")
-                .node_type("max-flonum")
-                .size(92.0, 34.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-0")
-                        .color(MAX_HOT_INLET),
-                    HandleDef::source(HandlePosition::Bottom)
-                        .id("out-0")
-                        .color(MAX_HOT_INLET),
-                ]),
-            MaxTemplate::CycleTilde => FlowNode::new(id, x, y)
-                .label("cycle~ 440.")
-                .node_type("max-msp")
-                .size(144.0, 40.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-0")
-                        .color(MAX_HOT_INLET),
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-1")
-                        .color(MAX_COLD_INLET),
-                    HandleDef::source(HandlePosition::Bottom)
-                        .id("out-0")
-                        .color(MAX_AUDIO_SIGNAL),
-                ]),
-            MaxTemplate::DacTilde => FlowNode::new(id, x, y)
-                .label("ezdac~")
-                .node_type("max-dac")
-                .size(72.0, 62.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-l")
-                        .color(MAX_AUDIO_SIGNAL),
-                    HandleDef::target(HandlePosition::Top)
-                        .id("in-r")
-                        .color(MAX_AUDIO_SIGNAL),
-                ]),
+            MaxTemplate::Object => max_node(
+                id,
+                format!("+ {id_num}"),
+                "max-object",
+                pos,
+                (110.0, 38.0),
+                in_hc,
+                out_h,
+            ),
+            MaxTemplate::Message => {
+                max_node(id, "bang", "max-message", pos, (72.0, 32.0), in_h, out_h)
+            }
+            MaxTemplate::Bang => max_node(id, "bang", "max-bang", pos, (46.0, 46.0), in_h, out_h),
+            MaxTemplate::Toggle => {
+                max_node(id, "toggle", "max-toggle", pos, (46.0, 46.0), in_h, out_h)
+            }
+            MaxTemplate::Number => {
+                max_node(id, "0.00", "max-flonum", pos, (92.0, 34.0), in_h, out_h)
+            }
+            MaxTemplate::CycleTilde => max_node(
+                id,
+                "cycle~ 440.",
+                "max-msp",
+                pos,
+                (144.0, 40.0),
+                in_hc,
+                &[("out-0", MAX_AUDIO_SIGNAL)],
+            ),
+            MaxTemplate::DacTilde => max_node(
+                id,
+                "ezdac~",
+                "max-dac",
+                pos,
+                (72.0, 62.0),
+                &[("in-l", MAX_AUDIO_SIGNAL), ("in-r", MAX_AUDIO_SIGNAL)],
+                &[],
+            ),
         };
 
-        self.state.update(cx, |s, cx| {
+        self.core.state.update(cx, |s, cx| {
             s.push_undo();
             for existing in &mut s.nodes {
                 existing.selected = false;
@@ -773,7 +571,8 @@ impl MaxPatcherSpace {
             s.rebuild_lookup();
             cx.notify();
         });
-        self.toast_message = format!("Added [{}] to patcher", tpl.title()).into();
+        let (_, title, _, _) = tpl.meta();
+        self.toast_message = format!("Added [{title}] to patcher").into();
         cx.notify();
     }
 
@@ -783,7 +582,7 @@ impl MaxPatcherSpace {
         self.freq_hz.set(440.0);
         self.running.set(true);
         self.next_id = 1;
-        self.state.update(cx, |s, cx| {
+        self.core.state.update(cx, |s, cx| {
             s.push_undo();
             s.set_nodes(nodes);
             s.set_edges(edges);
@@ -799,8 +598,9 @@ impl MaxPatcherSpace {
 
     fn render_palette(&self, tokens: &Tokens, cx: &mut Context<Self>) -> AnyElement {
         let items = MaxTemplate::ALL.iter().map(|&tpl| {
+            let (slug, title, subtitle, badge_color) = tpl.meta();
             div()
-                .id(SharedString::from(format!("max-tpl-{}", tpl.slug())))
+                .id(SharedString::from(format!("max-tpl-{slug}")))
                 .cursor_pointer()
                 .px(px(10.0))
                 .py(px(6.0))
@@ -821,7 +621,7 @@ impl MaxPatcherSpace {
                                 .w(px(6.0))
                                 .h(px(22.0))
                                 .rounded(px(3.0))
-                                .bg(rgb(tpl.badge_color())),
+                                .bg(rgb(badge_color)),
                         )
                         .child(
                             v_flex()
@@ -831,14 +631,9 @@ impl MaxPatcherSpace {
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(tokens.fg_strong)
-                                        .child(tpl.title()),
+                                        .child(title),
                                 )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(tokens.muted)
-                                        .child(tpl.subtitle()),
-                                ),
+                                .child(div().text_xs().text_color(tokens.muted).child(subtitle)),
                         ),
                 )
         });
@@ -929,27 +724,28 @@ fn legend_row(color: u32, text: &'static str, tokens: &Tokens) -> AnyElement {
         .into_any_element()
 }
 
-fn render_max_object_box(node: &FlowNode, is_msp: bool) -> AnyElement {
-    let border = if node.selected {
-        rgb(0x3b82f6)
-    } else if is_msp {
-        rgb(MAX_AUDIO_SIGNAL)
-    } else {
-        rgb(MAX_BORDER)
-    };
-
-    v_flex()
+fn max_box(node: &FlowNode, radius: f32, bg: u32, border: u32) -> Div {
+    div()
         .size_full()
         .overflow_hidden()
-        .bg(rgb(MAX_BOX_BG))
+        .rounded(px(radius))
+        .bg(rgb(bg))
         .border_1()
-        .border_color(border)
-        .rounded(px(2.0))
+        .border_color(if node.selected {
+            rgb(0x3b82f6)
+        } else {
+            rgb(border)
+        })
+}
+
+fn render_max_object_box(node: &FlowNode, is_msp: bool) -> AnyElement {
+    let border = if is_msp { MAX_AUDIO_SIGNAL } else { MAX_BORDER };
+    max_box(node, 2.0, MAX_BOX_BG, border)
+        .flex()
+        .flex_col()
         .shadow_sm()
         .justify_between()
-        // Top Max inlet rail
         .child(div().w_full().h(px(4.0)).bg(rgb(MAX_RAIL_BG)))
-        // Center monospace object syntax
         .child(
             h_flex()
                 .flex_1()
@@ -976,23 +772,12 @@ fn render_max_object_box(node: &FlowNode, is_msp: bool) -> AnyElement {
                     )
                 }),
         )
-        // Bottom Max outlet rail
         .child(div().w_full().h(px(4.0)).bg(rgb(MAX_RAIL_BG)))
         .into_any_element()
 }
 
 fn render_max_message(node: &FlowNode) -> AnyElement {
-    div()
-        .size_full()
-        .overflow_hidden()
-        .rounded(px(10.0))
-        .bg(rgb(MAX_MSG_BG))
-        .border_1()
-        .border_color(if node.selected {
-            rgb(0x3b82f6)
-        } else {
-            rgb(0x64748b)
-        })
+    max_box(node, 10.0, MAX_MSG_BG, 0x64748b)
         .shadow_sm()
         .flex()
         .items_center()
@@ -1008,23 +793,12 @@ fn render_max_message(node: &FlowNode) -> AnyElement {
 }
 
 fn render_max_bang(node: &FlowNode, lit: bool) -> AnyElement {
-    let ring_bg = if lit {
-        rgb(MAX_HOT_INLET)
+    let (ring_bg, ring_border) = if lit {
+        (MAX_HOT_INLET, 0xfdba74)
     } else {
-        rgb(MAX_RAIL_BG)
+        (MAX_RAIL_BG, 0x94a3b8)
     };
-    let ring_border = if lit { rgb(0xfdba74) } else { rgb(0x94a3b8) };
-    div()
-        .size_full()
-        .overflow_hidden()
-        .rounded(px(4.0))
-        .bg(rgb(MAX_BOX_BG))
-        .border_1()
-        .border_color(if node.selected {
-            rgb(0x3b82f6)
-        } else {
-            rgb(MAX_BORDER)
-        })
+    max_box(node, 4.0, MAX_BOX_BG, MAX_BORDER)
         .flex()
         .items_center()
         .justify_center()
@@ -1032,27 +806,17 @@ fn render_max_bang(node: &FlowNode, lit: bool) -> AnyElement {
             div()
                 .size(px(28.0))
                 .rounded_full()
-                .bg(ring_bg)
+                .bg(rgb(ring_bg))
                 .border_2()
-                .border_color(ring_border),
+                .border_color(rgb(ring_border)),
         )
         .into_any_element()
 }
 
 fn render_max_toggle(node: &FlowNode, on: bool) -> AnyElement {
-    div()
-        .size_full()
-        .overflow_hidden()
-        .rounded(px(4.0))
-        .bg(rgb(MAX_BOX_BG))
-        .border_1()
-        .border_color(if node.selected {
-            rgb(0x3b82f6)
-        } else if on {
-            rgb(MAX_HOT_INLET)
-        } else {
-            rgb(MAX_BORDER)
-        })
+    let border = if on { MAX_HOT_INLET } else { MAX_BORDER };
+    let text = if on { MAX_HOT_INLET } else { 0x475569 };
+    max_box(node, 4.0, MAX_BOX_BG, border)
         .flex()
         .items_center()
         .justify_center()
@@ -1060,43 +824,24 @@ fn render_max_toggle(node: &FlowNode, on: bool) -> AnyElement {
             div()
                 .text_lg()
                 .font_weight(FontWeight::BOLD)
-                .text_color(if on {
-                    rgb(MAX_HOT_INLET)
-                } else {
-                    rgb(0x475569)
-                })
+                .text_color(rgb(text))
                 .child("×"),
         )
         .into_any_element()
 }
 
 fn render_max_number(node: &FlowNode, is_float: bool) -> AnyElement {
-    h_flex()
-        .size_full()
-        .overflow_hidden()
+    let (border, arrow) = if is_float {
+        (MAX_HOT_INLET, MAX_HOT_INLET)
+    } else {
+        (MAX_BORDER, MAX_COLD_INLET)
+    };
+    max_box(node, 3.0, MAX_RAIL_BG, border)
+        .flex()
         .px(px(8.0))
         .gap_1p5()
         .items_center()
-        .rounded(px(3.0))
-        .bg(rgb(MAX_RAIL_BG))
-        .border_1()
-        .border_color(if node.selected {
-            rgb(0x3b82f6)
-        } else if is_float {
-            rgb(MAX_HOT_INLET)
-        } else {
-            rgb(MAX_BORDER)
-        })
-        .child(
-            div()
-                .text_xs()
-                .text_color(if is_float {
-                    rgb(MAX_HOT_INLET)
-                } else {
-                    rgb(MAX_COLD_INLET)
-                })
-                .child("▸"),
-        )
+        .child(div().text_xs().text_color(rgb(arrow)).child("▸"))
         .child(
             div()
                 .text_xs()
@@ -1108,19 +853,15 @@ fn render_max_number(node: &FlowNode, is_float: bool) -> AnyElement {
 }
 
 fn render_max_dac(node: &FlowNode, active: bool) -> AnyElement {
-    v_flex()
-        .size_full()
-        .overflow_hidden()
-        .rounded(px(6.0))
-        .bg(rgb(MAX_BOX_BG))
+    let (border, fg, label) = if active {
+        (MAX_AUDIO_SIGNAL, MAX_AUDIO_SIGNAL, "DAC ON")
+    } else {
+        (MAX_BORDER, 0x64748b, "DAC OFF")
+    };
+    max_box(node, 6.0, MAX_BOX_BG, border)
         .border_2()
-        .border_color(if node.selected {
-            rgb(0x3b82f6)
-        } else if active {
-            rgb(MAX_AUDIO_SIGNAL)
-        } else {
-            rgb(MAX_BORDER)
-        })
+        .flex()
+        .flex_col()
         .items_center()
         .justify_center()
         .gap_0p5()
@@ -1128,12 +869,8 @@ fn render_max_dac(node: &FlowNode, active: bool) -> AnyElement {
             div()
                 .text_sm()
                 .font_weight(FontWeight::BOLD)
-                .text_color(if active {
-                    rgb(MAX_AUDIO_SIGNAL)
-                } else {
-                    rgb(0x64748b)
-                })
-                .child(if active { "DAC ON" } else { "DAC OFF" }),
+                .text_color(rgb(fg))
+                .child(label),
         )
         .child(div().text_xs().text_color(rgb(0x94a3b8)).child("ezdac~"))
         .into_any_element()
@@ -1142,8 +879,7 @@ fn render_max_dac(node: &FlowNode, active: bool) -> AnyElement {
 fn render_max_meter(node: &FlowNode, level: u8, active: bool) -> AnyElement {
     let active_segs = if active { level } else { 0 };
     let leds = (0..8u8).map(|i| {
-        let lit = i < active_segs;
-        let color = if !lit {
+        let color = if i >= active_segs {
             0x1e222a
         } else if i < 5 {
             MAX_LED_GREEN
@@ -1155,19 +891,11 @@ fn render_max_meter(node: &FlowNode, level: u8, active: bool) -> AnyElement {
         div().flex_1().h(px(14.0)).rounded(px(2.0)).bg(rgb(color))
     });
 
-    v_flex()
-        .size_full()
-        .overflow_hidden()
+    max_box(node, 4.0, MAX_RAIL_BG, MAX_BORDER)
+        .flex()
+        .flex_col()
         .p(px(8.0))
         .gap_1()
-        .rounded(px(4.0))
-        .bg(rgb(MAX_RAIL_BG))
-        .border_1()
-        .border_color(if node.selected {
-            rgb(0x3b82f6)
-        } else {
-            rgb(MAX_BORDER)
-        })
         .child(
             h_flex()
                 .justify_between()
@@ -1189,25 +917,17 @@ fn render_max_meter(node: &FlowNode, level: u8, active: bool) -> AnyElement {
         .into_any_element()
 }
 
-trait WhenExt: Sized {
-    fn when(self, cond: bool, f: impl FnOnce(Self) -> Self) -> Self {
-        if cond { f(self) } else { self }
-    }
-}
-
-impl<T> WhenExt for T {}
-
 impl EventEmitter<DashboardEvent> for MaxPatcherSpace {}
 
 impl Focusable for MaxPatcherSpace {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus.clone()
+        self.core.focus.clone()
     }
 }
 
 impl Render for MaxPatcherSpace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
+        let tokens = self.core.sync_theme(cx);
         let banner = info_banner(
             "Cycling '74 Max / MSP Patcher",
             "Simulation · no audio · 450 ms clock. Hot control and audio/gain cords are live; other cold inlets are not simulated.",
@@ -1216,15 +936,15 @@ impl Render for MaxPatcherSpace {
 
         h_flex()
             .key_context(dashboard_key_context(cx.platform_info().os, Self::ID))
-            .track_focus(&self.focus)
+            .track_focus(&self.core.focus)
             .size_full()
             .min_h_0()
             .bg(tokens.bg)
             .child(self.render_palette(&tokens, cx))
             .child(canvas_shell(
-                self.flow.clone(),
-                self.controls.clone(),
-                self.minimap.clone(),
+                self.core.flow.clone(),
+                self.core.controls.clone(),
+                self.core.minimap.clone(),
                 Some(banner),
                 &tokens,
             ))
@@ -1245,68 +965,62 @@ impl Dashboard for MaxPatcherSpace {
 
     fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (nodes, edges) = Self::initial_graph();
-        let state = cx.new(|_| {
-            let mut flow_state = FlowState::new(nodes, edges);
-            flow_state.min_zoom = 0.25;
-            flow_state.fit_view(48.0, DEFAULT_FIT_WIDTH - 220.0, DEFAULT_FIT_HEIGHT);
-            flow_state
-        });
-
         let running = Rc::new(Cell::new(true));
         let bang_lit = Rc::new(Cell::new(true));
         let step_count = Rc::new(Cell::new(5usize));
         let freq_hz = Rc::new(Cell::new(440.0f32));
 
-        let run_toggle = running.clone();
-        let bang_flag = bang_lit.clone();
-        let run_dac = running.clone();
-        let run_meter = running.clone();
-        let state_dac = state.clone();
-        let state_meter = state.clone();
+        let (run_toggle, bang_flag, run_dac, run_meter) = (
+            running.clone(),
+            bang_lit.clone(),
+            running.clone(),
+            running.clone(),
+        );
 
-        let flow = cx.new(|cx| {
-            FlowGraph::new(state.clone(), cx)
-                .bg_pattern(BackgroundPattern::Dots)
-                .no_node_chrome()
-                .node_renderer("max-object", |node, _w, _cx| {
-                    render_max_object_box(node, false)
-                })
-                .node_renderer("max-msp", |node, _w, _cx| render_max_object_box(node, true))
-                .node_renderer("max-message", |node, _w, _cx| render_max_message(node))
-                .node_renderer("max-bang", move |node, _w, _cx| {
-                    render_max_bang(node, bang_flag.get())
-                })
-                .node_renderer("max-toggle", move |node, _w, _cx| {
-                    render_max_toggle(node, run_toggle.get())
-                })
-                .node_renderer("max-number", |node, _w, _cx| render_max_number(node, false))
-                .node_renderer("max-flonum", |node, _w, _cx| render_max_number(node, true))
-                .node_renderer("max-dac", move |node, _w, cx| {
-                    render_max_dac(
-                        node,
-                        run_dac.get() && patch_signal(state_dac.read(cx), &node.id) > 0.0,
-                    )
-                })
-                .node_renderer("max-meter", move |node, _w, cx| {
-                    let signal = patch_signal(state_meter.read(cx), &node.id);
-                    render_max_meter(
-                        node,
-                        (signal.abs() * 8.0).ceil().clamp(0.0, 8.0) as u8,
-                        run_meter.get() && signal != 0.0,
-                    )
-                })
-                .default_renderer(|node, _w, _cx| render_max_object_box(node, false))
-                .node_toolbar(|node, state, _w, cx| render_node_toolbar(node, state, cx))
-                .context_menu(|menu, state, _w, cx| render_context_menu(menu, state, cx))
-        });
-
-        let controls = cx.new(|_| {
-            Controls::new(state.clone())
+        let mut core = FlowSpaceCore::new(
+            nodes,
+            edges,
+            |s| s.fit_view(48.0, DEFAULT_FIT_WIDTH - 220.0, DEFAULT_FIT_HEIGHT),
+            move |graph, state| {
+                let (state_dac, state_meter) = (state.clone(), state.clone());
+                graph
+                    .bg_pattern(BackgroundPattern::Dots)
+                    .no_node_chrome()
+                    .node_renderer("max-object", |n, _, _| render_max_object_box(n, false))
+                    .node_renderer("max-msp", |n, _, _| render_max_object_box(n, true))
+                    .node_renderer("max-message", |n, _, _| render_max_message(n))
+                    .node_renderer("max-bang", move |n, _, _| {
+                        render_max_bang(n, bang_flag.get())
+                    })
+                    .node_renderer("max-toggle", move |n, _, _| {
+                        render_max_toggle(n, run_toggle.get())
+                    })
+                    .node_renderer("max-number", |n, _, _| render_max_number(n, false))
+                    .node_renderer("max-flonum", |n, _, _| render_max_number(n, true))
+                    .node_renderer("max-dac", move |n, _, cx| {
+                        render_max_dac(
+                            n,
+                            run_dac.get() && patch_signal(state_dac.read(cx), &n.id) > 0.0,
+                        )
+                    })
+                    .node_renderer("max-meter", move |n, _, cx| {
+                        let signal = patch_signal(state_meter.read(cx), &n.id);
+                        render_max_meter(
+                            n,
+                            (signal.abs() * 8.0).ceil().clamp(0.0, 8.0) as u8,
+                            run_meter.get() && signal != 0.0,
+                        )
+                    })
+                    .default_renderer(|n, _, _| render_max_object_box(n, false))
+                    .node_toolbar(|n, s, _, cx| render_node_toolbar(n, s, cx))
+                    .context_menu(|m, s, _, cx| render_context_menu(m, s, cx))
+            },
+            cx,
+        );
+        core.controls = cx.new(|_| {
+            Controls::new(core.state.clone())
                 .container_size(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
                 .fit_on_mount(48.0)
-        });
-        let minimap = cx.new(|_| {
-            Minimap::new(state.clone()).container_bounds(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
         });
 
         // Live 450ms metro clock driving the patcher
@@ -1316,21 +1030,20 @@ impl Dashboard for MaxPatcherSpace {
                     .timer(Duration::from_millis(450))
                     .await;
                 let keep_going = weak.update(cx, |this, cx| {
-                    if this.running.get() {
-                        let state = this.state.read(cx);
-                        let connected = |source: &str, target: &str| {
-                            state.edges.iter().any(|edge| {
-                                edge.source.as_ref() == source
-                                    && edge.target.as_ref() == target
-                                    && edge.source_handle.as_deref().unwrap_or("out-0") == "out-0"
-                                    && edge.target_handle.as_deref().unwrap_or("in-0") == "in-0"
-                                    && state.get_node(&edge.source).is_some()
-                                    && state.get_node(&edge.target).is_some()
-                            })
-                        };
-                        if connected("max-toggle", "max-metro") {
-                            this.pulse_from("max-metro", cx);
-                        }
+                    if !this.running.get() {
+                        return;
+                    }
+                    let state = this.core.state.read(cx);
+                    let connected = state.edges.iter().any(|edge| {
+                        edge.source.as_ref() == "max-toggle"
+                            && edge.target.as_ref() == "max-metro"
+                            && edge.source_handle.as_deref().unwrap_or("out-0") == "out-0"
+                            && edge.target_handle.as_deref().unwrap_or("in-0") == "in-0"
+                            && state.get_node(&edge.source).is_some()
+                            && state.get_node(&edge.target).is_some()
+                    });
+                    if connected {
+                        this.pulse_from("max-metro", cx);
                     }
                 });
                 if keep_going.is_err() {
@@ -1341,11 +1054,7 @@ impl Dashboard for MaxPatcherSpace {
         .detach();
 
         Self {
-            focus: cx.focus_handle(),
-            state,
-            flow,
-            controls,
-            minimap,
+            core,
             running,
             bang_lit,
             step_count,
@@ -1361,67 +1070,64 @@ impl Dashboard for MaxPatcherSpace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let is_running = self.running.get();
-        let run_btn = action::toolbar_button(
+        let run_btn = tb(
             "max-run",
             if is_running {
                 IconName::Pause
             } else {
                 IconName::Play
             },
+            if is_running { "DSP: ON" } else { "DSP: OFF" },
             "Start or pause the live metro 450 & DSP audio clock",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label(if is_running { "DSP: ON" } else { "DSP: OFF" })
-        .latched(is_running)
-        .on_click(cx.listener(|this, _, _, cx| {
-            let next = !this.running.get();
-            this.running.set(next);
-            this.bang_lit.set(next);
-            this.state.update(cx, |s, cx| {
-                for edge in &mut s.edges {
-                    if edge.color == Some(MAX_AUDIO_SIGNAL) || edge.color == Some(MAX_HOT_INLET) {
-                        edge.animated = next;
-                        edge.particle = next && edge.color == Some(MAX_AUDIO_SIGNAL);
+            is_running,
+            |this: &mut Self, cx| {
+                let next = !this.running.get();
+                this.running.set(next);
+                this.bang_lit.set(next);
+                this.core.state.update(cx, |s, cx| {
+                    for edge in &mut s.edges {
+                        if edge.color == Some(MAX_AUDIO_SIGNAL) || edge.color == Some(MAX_HOT_INLET)
+                        {
+                            edge.animated = next;
+                            edge.particle = next && edge.color == Some(MAX_AUDIO_SIGNAL);
+                        }
                     }
-                }
+                    cx.notify();
+                });
+                this.core.flow.update(cx, |_, cx| cx.notify());
+                this.toast_message = if next {
+                    "DSP ON · metro 450 running".into()
+                } else {
+                    "DSP OFF · patcher paused".into()
+                };
                 cx.notify();
-            });
-            this.flow.update(cx, |_, cx| cx.notify());
-            this.toast_message = if next {
-                "DSP ON · metro 450 running".into()
-            } else {
-                "DSP OFF · patcher paused".into()
-            };
-            cx.notify();
-        }));
+            },
+            cx,
+        );
 
-        let bang_btn = action::toolbar_button(
+        let bang_btn = tb(
             "max-manual-bang",
             IconName::Crosshair,
+            "Bang!",
             "Send a manual bang pulse through counter → scale → cycle~",
-            (Intent::Neutral, false),
+            false,
+            |this: &mut Self, cx| {
+                this.pulse_step(cx);
+                let hz = this.freq_hz.get();
+                this.toast_message = format!("Manual bang! → {hz:.1} Hz").into();
+                cx.notify();
+            },
             cx,
-        )
-        .label("Bang!")
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.pulse_step(cx);
-            let hz = this.freq_hz.get();
-            this.toast_message = format!("Manual bang! → {hz:.1} Hz").into();
-            cx.notify();
-        }));
-
-        let reset_btn = action::toolbar_button(
+        );
+        let reset_btn = tb(
             "max-reset",
             IconName::RotateCcw,
+            "Reset",
             "Reset Max/MSP starter patcher",
-            (Intent::Neutral, false),
+            false,
+            |this: &mut Self, cx| this.reset(cx),
             cx,
-        )
-        .label("Reset")
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.reset(cx);
-        }));
+        );
 
         Some(
             h_flex()
@@ -1434,7 +1140,7 @@ impl Dashboard for MaxPatcherSpace {
     }
 
     fn status(&self, cx: &App) -> Option<SharedString> {
-        Some(flow_status(&self.state, cx))
+        Some(flow_status(&self.core.state, cx))
     }
 
     fn keys(&self) -> &'static [KeyHelp] {
