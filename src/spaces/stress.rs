@@ -247,6 +247,7 @@ impl Dashboard for StressSpace {
         let st_d = state.clone();
         let flow = cx.new(|cx| {
             FlowGraph::new(state.clone(), cx)
+                .card_nodes()
                 .bg_pattern(BackgroundPattern::Dots)
                 .node_renderer("cell_a", move |node, _w, cx| {
                     render_lod_node(node, ACCENT_BLUE, "BATCH A", st_a.read(cx).viewport.zoom, cx)
@@ -391,6 +392,11 @@ fn render_lod_node(
     if zoom < 0.75 {
         let tokens = subspace_framework::dashboard::Tokens::current(cx);
         gpui_kit::div()
+            .size_full()
+            .px_2()
+            .rounded_lg()
+            .bg(tokens.pane)
+            .overflow_hidden()
             .flex()
             .flex_row()
             .items_center()

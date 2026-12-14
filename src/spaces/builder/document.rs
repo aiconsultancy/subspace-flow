@@ -208,6 +208,12 @@ mod tests {
     fn native_document_round_trip_preserves_editable_semantics() {
         let mut node = FlowNode::new("source", 31.0, -42.0)
             .label("Custom node")
+            .card_style(gpui_flow::CardStyle {
+                accent: gpui_flow::Accent::Outline,
+                gap: 0,
+                curve: gpui_flow::CornerCurve::Continuous,
+                ..Default::default()
+            })
             .node_type("condition")
             .size(210.0, 79.0)
             .shape(NodeShape::Diamond)

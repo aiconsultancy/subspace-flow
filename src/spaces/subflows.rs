@@ -289,6 +289,7 @@ impl Dashboard for SubflowsSpace {
 
         let flow = cx.new(|cx| {
             FlowGraph::new(state.clone(), cx)
+                .card_nodes()
                 .bg_pattern(BackgroundPattern::Dots)
                 .node_renderer("group_blue", |node, _w, cx| {
                     render_group_box(node, ACCENT_BLUE, cx)

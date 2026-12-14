@@ -27,6 +27,10 @@ Native macOS graph editor demos built on **Subspace Framework** and **[gpui-flow
 
 ## Editing shortcuts
 
+Select a card and open **Style** in Builder, or **Inspector** in Overview, Edge Types or Auto Layout. **Inset** starts with 8 px on each side of the rail. **Flush** follows the left edge, **Outline** wraps the card, and **Off** hides the accent. Set text padding to **0** for a tight outline. **Continuous** corners ease into the straight sides; **Circular** uses a fixed-radius arc.
+
+Changes apply to all selected cards in one undo step per click. Builder saves the styles in its editable graph file.
+
 - In Builder, **N** adds a node near the center of the view. **E** extends the selected node, and **Shift+E** follows the False output of a condition. **I** inserts a node on a selected wire. Type to filter, use the arrow keys to choose, then press **Enter** or **Escape**.
 - Drag a compatible template onto a wire to split it. Undo once to restore the original wire and selection. Hold **Option** to bypass insertion and snapping.
 

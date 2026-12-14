@@ -245,6 +245,7 @@ impl Dashboard for ForceSpace {
 
         let flow = cx.new(|cx| {
             FlowGraph::new(state.clone(), cx)
+                .card_nodes()
                 .bg_pattern(BackgroundPattern::Dots)
                 .node_renderer("core", |node, _w, cx| {
                     render_accent_node(node, ACCENT_BLUE, "GATEWAY", None, cx)

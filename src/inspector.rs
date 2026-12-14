@@ -4,11 +4,13 @@
 
 use gpui_flow::{EdgeId, EdgeType, FlowEdge, FlowState, MarkerType};
 use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement as _,
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px, rgb,
 };
 use subspace_framework::dashboard::Tokens;
+mod card;
 
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
@@ -56,6 +58,15 @@ pub fn render_inspector<V: 'static>(
     state: &Entity<FlowState>,
     tokens: &Tokens,
     cx: &mut Context<V>,
+) -> AnyElement {
+    panel(state, tokens, cx, false)
+}
+
+pub(crate) fn panel<V: 'static>(
+    state: &Entity<FlowState>,
+    tokens: &Tokens,
+    cx: &mut Context<V>,
+    left: bool,
 ) -> AnyElement {
     let snapshot = state.read(cx);
     let selected_edge = snapshot
@@ -520,6 +531,7 @@ pub fn render_inspector<V: 'static>(
                 tokens,
             ))
             .child(kv_row("Edges", &edge_count.to_string(), tokens))
+            .child(card::controls(state, node.card_style, tokens, cx))
             .into_any_element()
     } else {
         v_flex()
@@ -535,7 +547,7 @@ pub fn render_inspector<V: 'static>(
                 div()
                     .text_xs()
                     .text_color(tokens.muted)
-                    .child("Click any edge or node to inspect and edit its curve type, animation, stroke, and color."),
+                    .child("Select a node to style its accent and corners, or a wire to edit its path and stroke."),
             )
             .into_any_element()
     };
@@ -543,10 +555,12 @@ pub fn render_inspector<V: 'static>(
     v_flex()
         .id("flow-inspector")
         .overflow_y_scroll()
-        .w(px(252.0))
+        .w(px(if left { 220. } else { 252. }))
+        .flex_shrink_0()
         .h_full()
         .bg(tokens.sidebar)
-        .border_l_1()
+        .when(left, |el| el.border_r_1())
+        .when(!left, |el| el.border_l_1())
         .border_color(tokens.sidebar_line)
         .p(px(12.0))
         .gap_2()
