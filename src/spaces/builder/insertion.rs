@@ -35,10 +35,10 @@ impl Chooser {
 
 impl BuilderSpace {
     pub(super) fn pointer_target(&self, window: &Window, cx: &App) -> Option<(FlowPoint, Target)> {
-        let origin = self.flow.read(cx).canvas_origin();
+        let origin = self.core.flow.read(cx).canvas_origin();
         let mouse = window.mouse_position();
         let (x, y) = (f32::from(mouse.x) - origin.0, f32::from(mouse.y) - origin.1);
-        let state = self.state.read(cx);
+        let state = self.core.state.read(cx);
         let (w, h) = state.canvas_size()?;
         if x < 0. || y < 0. || x > w || y > h {
             return None;
@@ -64,7 +64,7 @@ impl BuilderSpace {
     ) {
         self.chooser = None;
         let plan = drop::plan(
-            self.state.read(cx),
+            self.core.state.read(cx),
             tpl,
             point,
             &target,
@@ -78,15 +78,15 @@ impl BuilderSpace {
                 _ => format!("Added {}", plan.node.label),
             }
             .into();
-            self.state.update(cx, |s, cx| {
+            self.core.state.update(cx, |s, cx| {
                 plan.commit(s);
                 cx.notify();
             });
             self.next_id += 1;
             self.recent = tpl;
-            self.flow.read(cx).focus_handle(cx).focus(window, cx);
+            self.core.flow.read(cx).focus_handle(cx).focus(window, cx);
         } else {
-            self.toast_message = if self.state.read(cx).interactive {
+            self.toast_message = if self.core.state.read(cx).interactive {
                 "Choose a template with compatible ports."
             } else {
                 "Unlock the canvas to add nodes."
@@ -106,7 +106,15 @@ impl BuilderSpace {
             .iter()
             .copied()
             .filter(|t| {
-                drop::plan(self.state.read(cx), *t, point, &target, self.next_id, true).is_some()
+                drop::plan(
+                    self.core.state.read(cx),
+                    *t,
+                    point,
+                    &target,
+                    self.next_id,
+                    true,
+                )
+                .is_some()
             })
             .collect();
         if choices.is_empty() {
@@ -171,7 +179,7 @@ impl BuilderSpace {
                 _ => {}
             }
         } else {
-            let s = self.state.read(cx);
+            let s = self.core.state.read(cx);
             if !s.interactive
                 || s.drag_state.is_some()
                 || s.connecting.is_some()
@@ -250,7 +258,7 @@ impl BuilderSpace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let menu = self.chooser.as_ref()?;
-        let state = self.state.read(cx);
+        let state = self.core.state.read(cx);
         let (x, y) = state.viewport.flow_to_screen(menu.point);
         let (w, h) = state.canvas_size()?;
         let choices = menu.matches();
@@ -325,7 +333,7 @@ impl BuilderSpace {
             return None;
         }
         let plan = self.preview.as_ref()?;
-        let state = self.state.read(cx);
+        let state = self.core.state.read(cx);
         let mut nodes = state.nodes.clone();
         nodes.push(plan.node.clone());
         let mut ghost = FlowState::new(nodes, plan.edges.clone());

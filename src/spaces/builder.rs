@@ -3,12 +3,12 @@
 //! Snap-to-Grid and Undo/Redo controls.
 
 use gpui_flow::{
-    BackgroundPattern, ConnectionDrop, Controls, FlowEdge, FlowGraph, FlowNode, FlowPoint,
-    FlowState, HandleDef, HandlePosition, HandleType, Minimap,
+    BackgroundPattern, ConnectionDrop, FlowEdge, FlowNode, FlowPoint, FlowState, HandleDef,
+    HandlePosition, HandleType,
 };
 use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    AnyElement, App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
 };
@@ -26,9 +26,10 @@ use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
-    DEFAULT_FIT_HEIGHT, DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell,
-    dashboard_key_context, flow_status, register_accent_renderers, render_accent_node,
-    render_context_menu, render_node_toolbar, sync_flow_theme, tb,
+    DEFAULT_FIT_HEIGHT, DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, FlowSpaceCore, STANDARD_KEYS,
+    canvas_shell, dashboard_key_context, register_accent_renderers, render_accent_node,
+    render_context_menu, render_node_toolbar, sidebar_footer_toast, sidebar_heading, sidebar_panel,
+    tb,
 };
 
 pub const ID: &str = "builder";
@@ -133,11 +134,7 @@ impl PaletteTemplate {
 }
 
 pub struct BuilderSpace {
-    focus: FocusHandle,
-    state: Entity<FlowState>,
-    flow: Entity<FlowGraph>,
-    controls: Entity<Controls>,
-    minimap: Entity<Minimap>,
+    core: FlowSpaceCore,
     snap_to_grid: bool,
     helper_lines_enabled: bool,
     proximity_connect: bool,
@@ -185,29 +182,38 @@ impl BuilderSpace {
         (nodes, edges)
     }
 
-    fn toggle_snap(&mut self, cx: &mut Context<Self>) {
-        self.snap_to_grid = !self.snap_to_grid;
-        let snap = self.snap_to_grid;
-        if snap {
-            self.helper_lines_enabled = false;
+    fn toggle_snap(&mut self, grid: bool, cx: &mut Context<Self>) {
+        if grid {
+            self.snap_to_grid = !self.snap_to_grid;
+            if self.snap_to_grid {
+                self.helper_lines_enabled = false;
+            }
+        } else {
+            self.helper_lines_enabled = !self.helper_lines_enabled;
+            if self.helper_lines_enabled {
+                self.snap_to_grid = false;
+            }
         }
-        self.state.update(cx, |state, cx| {
+        let (snap, guides) = (self.snap_to_grid, self.helper_lines_enabled);
+        self.core.state.update(cx, |state, cx| {
             state.snap_to_grid = snap;
-            state.snap_helper_lines = self.helper_lines_enabled;
+            state.snap_helper_lines = guides;
             state.helper_lines = Default::default();
             cx.notify();
         });
-        self.toast_message = if snap {
-            "Snap-to-grid enabled (20px)".into()
-        } else {
-            "Snap-to-grid disabled".into()
-        };
+        self.toast_message = match (grid, snap, guides) {
+            (true, true, _) => "Snap-to-grid enabled (20px)",
+            (true, false, _) => "Snap-to-grid disabled",
+            (false, _, true) => "Smart alignment guides ON — drag any node to snap",
+            (false, _, false) => "Smart alignment guides OFF",
+        }
+        .into();
         cx.notify();
     }
 
     fn save_snapshot(&mut self, cx: &mut Context<Self>) {
         let bytes = {
-            let state = self.state.read(cx);
+            let state = self.core.state.read(cx);
             Document::new(state.nodes.clone(), state.edges.clone(), state.viewport).encode()
         };
         match bytes {
@@ -278,7 +284,7 @@ impl BuilderSpace {
                 this.file_busy = false;
                 match result {
                     Ok(Some(document)) => {
-                        this.state.update(cx, |state, cx| {
+                        this.core.state.update(cx, |state, cx| {
                             state.push_document_undo();
                             state.clear_interactions();
                             state.set_nodes(document.nodes);
@@ -301,13 +307,7 @@ impl BuilderSpace {
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.next_id = 4;
         let (nodes, edges) = Self::initial_graph();
-        self.state.update(cx, |state, cx| {
-            state.push_undo();
-            state.set_nodes(nodes);
-            state.set_edges(edges);
-            state.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
-            cx.notify();
-        });
+        self.core.reset_graph(nodes, edges, true, cx);
         self.toast_message = "Reset pipeline builder".into();
         cx.notify();
     }
@@ -331,7 +331,7 @@ impl BuilderSpace {
                 .border_color(tokens.line)
                 .hover(|style| style.bg(tokens.button_hover))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    let point = drop::center(this.state.read(cx));
+                    let point = drop::center(this.core.state.read(cx));
                     this.insert(tpl, point, drop::Target::Canvas, window, cx);
                 }))
                 .on_drag(tpl, |template, _, _, cx| {
@@ -369,21 +369,8 @@ impl BuilderSpace {
                 )
         });
 
-        v_flex()
-            .w(px(220.0))
-            .h_full()
-            .bg(tokens.sidebar)
-            .border_r_1()
-            .border_color(tokens.sidebar_line)
-            .p(px(12.0))
-            .gap_2()
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tokens.fg_strong)
-                    .child("NODE PALETTE"),
-            )
+        sidebar_panel(220.0, true, tokens)
+            .child(sidebar_heading("NODE PALETTE", true, tokens))
             .child(
                 div()
                     .text_xs()
@@ -398,16 +385,7 @@ impl BuilderSpace {
                     .text_color(tokens.muted)
                     .child("N  Add node   ·   E  Extend node\nI  Insert on selected wire"),
             )
-            .child(
-                div()
-                    .mt_auto()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(tokens.line)
-                    .text_xs()
-                    .text_color(tokens.muted)
-                    .child(self.toast_message.clone()),
-            )
+            .child(sidebar_footer_toast(self.toast_message.clone(), tokens))
             .into_any_element()
     }
 }
@@ -416,13 +394,13 @@ impl EventEmitter<DashboardEvent> for BuilderSpace {}
 
 impl Focusable for BuilderSpace {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus.clone()
+        self.core.focus.clone()
     }
 }
 
 impl Render for BuilderSpace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
+        let tokens = self.core.sync_theme(cx);
         let chooser = self.render_chooser(&tokens, window, cx);
         let preview = self.render_preview(window, cx);
         let mut keys = dashboard_key_context(cx.platform_info().os, Self::ID);
@@ -432,20 +410,20 @@ impl Render for BuilderSpace {
         h_flex()
             .capture_key_down(cx.listener(Self::key_down))
             .key_context(keys)
-            .track_focus(&self.focus)
+            .track_focus(&self.core.focus)
             .size_full()
             .min_h_0()
             .bg(tokens.bg)
             .child(if self.show_style {
-                crate::inspector::panel(&self.state, &tokens, cx, true)
+                crate::inspector::panel(&self.core.state, &tokens, cx, true)
             } else {
                 self.render_palette(&tokens, cx)
             })
             .child(
                 canvas_shell(
-                    self.flow.clone(),
-                    self.controls.clone(),
-                    self.minimap.clone(),
+                    self.core.flow.clone(),
+                    self.core.controls.clone(),
+                    self.core.minimap.clone(),
                     None,
                     &tokens,
                 )
@@ -460,7 +438,7 @@ impl Render for BuilderSpace {
                                     return None;
                                 }
                                 drop::plan(
-                                    this.state.read(cx),
+                                    this.core.state.read(cx),
                                     tpl,
                                     point,
                                     &target,
@@ -498,64 +476,52 @@ impl Dashboard for BuilderSpace {
 
     fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (nodes, edges) = Self::initial_graph();
-        let state = cx.new(|_| {
-            let mut flow_state = FlowState::new(nodes, edges);
-            flow_state.min_zoom = 0.25;
-            flow_state.snap_helper_lines = true;
-            flow_state.snap_grid = (20.0, 20.0);
-            flow_state.proximity_connect_radius = Some(140.0);
-            flow_state.easy_connect = true;
-            flow_state.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
-            flow_state
-        });
-
         let pending = Rc::new(RefCell::new(None::<ConnectionDrop>));
-        cx.observe(&state, {
-            let pending = pending.clone();
-            move |this, state, cx| {
-                if let Some(drop) = pending.borrow_mut().take() {
-                    this.open_chooser(drop.flow_position, drop::Target::Port(drop), cx);
-                } else if !state.read(cx).interactive {
-                    this.chooser = None;
-                }
-                cx.notify();
+        let pending_cb = pending.clone();
+        let core = FlowSpaceCore::new(
+            nodes,
+            edges,
+            |s| {
+                s.snap_helper_lines = true;
+                s.snap_grid = (20.0, 20.0);
+                s.proximity_connect_radius = Some(140.0);
+                s.easy_connect = true;
+                s.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
+            },
+            |graph, _| {
+                register_accent_renderers(
+                    graph.card_nodes().bg_pattern(BackgroundPattern::Cross),
+                    &[
+                        ("trigger", ACCENT_AMBER, "TRIGGER", None),
+                        ("transform", ACCENT_BLUE, "TRANSFORM", None),
+                        ("condition", ACCENT_VIOLET, "TRUE →   FALSE ↓", None),
+                        ("filter", ACCENT_CYAN, "FILTER", None),
+                        ("output", ACCENT_EMERALD, "OUTPUT", None),
+                    ],
+                )
+                .default_renderer(|node, _w, cx| {
+                    render_accent_node(node, ACCENT_ROSE, "NODE", None, cx)
+                })
+                .node_toolbar(|node, state, _w, cx| render_node_toolbar(node, state, cx))
+                .context_menu(|menu, state, _w, cx| render_context_menu(menu, state, cx))
+                .on_connect_end_on_pane(move |drop, _| {
+                    *pending_cb.borrow_mut() = Some(drop.clone())
+                })
+            },
+            cx,
+        );
+        cx.observe(&core.state, move |this, state, cx| {
+            if let Some(drop) = pending.borrow_mut().take() {
+                this.open_chooser(drop.flow_position, drop::Target::Port(drop), cx);
+            } else if !state.read(cx).interactive {
+                this.chooser = None;
             }
+            cx.notify();
         })
         .detach();
-        let flow = cx.new(|cx| {
-            register_accent_renderers(
-                FlowGraph::new(state.clone(), cx)
-                    .card_nodes()
-                    .bg_pattern(BackgroundPattern::Cross),
-                &[
-                    ("trigger", ACCENT_AMBER, "TRIGGER", None),
-                    ("transform", ACCENT_BLUE, "TRANSFORM", None),
-                    ("condition", ACCENT_VIOLET, "TRUE →   FALSE ↓", None),
-                    ("filter", ACCENT_CYAN, "FILTER", None),
-                    ("output", ACCENT_EMERALD, "OUTPUT", None),
-                ],
-            )
-            .default_renderer(|node, _w, cx| {
-                render_accent_node(node, ACCENT_ROSE, "NODE", None, cx)
-            })
-            .node_toolbar(|node, state, _w, cx| render_node_toolbar(node, state, cx))
-            .context_menu(|menu, state, _w, cx| render_context_menu(menu, state, cx))
-            .on_connect_end_on_pane(move |drop, _| *pending.borrow_mut() = Some(drop.clone()))
-        });
-
-        let controls = cx.new(|_| {
-            Controls::new(state.clone()).container_size(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
-        });
-        let minimap = cx.new(|_| {
-            Minimap::new(state.clone()).container_bounds(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
-        });
 
         Self {
-            focus: cx.focus_handle(),
-            state,
-            flow,
-            controls,
-            minimap,
+            core,
             snap_to_grid: false,
             helper_lines_enabled: true,
             proximity_connect: true,
@@ -575,7 +541,7 @@ impl Dashboard for BuilderSpace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let compact = f32::from(window.viewport_size().width) < 980.;
-        let state = self.state.read(cx);
+        let state = self.core.state.read(cx);
         let (can_undo, can_redo) = (
             state.interactive && state.can_undo(),
             state.interactive && state.can_redo(),
@@ -612,7 +578,7 @@ impl Dashboard for BuilderSpace {
                     "Undo last graph edit",
                     !can_undo,
                     |this, cx| {
-                        if this.state.update(cx, |s, cx| {
+                        if this.core.state.update(cx, |s, cx| {
                             cx.notify();
                             s.interactive && s.undo()
                         }) {
@@ -629,7 +595,7 @@ impl Dashboard for BuilderSpace {
                     "Redo last undone edit",
                     !can_redo,
                     |this, cx| {
-                        if this.state.update(cx, |s, cx| {
+                        if this.core.state.update(cx, |s, cx| {
                             cx.notify();
                             s.interactive && s.redo()
                         }) {
@@ -657,7 +623,7 @@ impl Dashboard for BuilderSpace {
                     "Grid",
                     "Toggle 20px snap to grid",
                     self.snap_to_grid,
-                    Self::toggle_snap,
+                    |this, cx| this.toggle_snap(true, cx),
                     cx,
                 ))
                 .child(tb(
@@ -666,26 +632,7 @@ impl Dashboard for BuilderSpace {
                     "Guides",
                     "Toggle smart alignment helper lines while dragging nodes",
                     self.helper_lines_enabled,
-                    |this, cx| {
-                        this.helper_lines_enabled = !this.helper_lines_enabled;
-                        let enabled = this.helper_lines_enabled;
-                        if enabled {
-                            this.snap_to_grid = false;
-                        }
-                        this.state.update(cx, |s, cx| {
-                            s.snap_helper_lines = enabled;
-                            s.snap_to_grid = this.snap_to_grid;
-                            s.helper_lines = Default::default();
-                            cx.notify();
-                        });
-                        this.toast_message = if enabled {
-                            "Smart alignment guides ON — drag any node to snap"
-                        } else {
-                            "Smart alignment guides OFF"
-                        }
-                        .into();
-                        cx.notify();
-                    },
+                    |this, cx| this.toggle_snap(false, cx),
                     cx,
                 ))
                 .child(tb(
@@ -697,7 +644,7 @@ impl Dashboard for BuilderSpace {
                     |this, cx| {
                         this.proximity_connect = !this.proximity_connect;
                         let enabled = this.proximity_connect;
-                        this.state.update(cx, |s, cx| {
+                        this.core.state.update(cx, |s, cx| {
                             s.proximity_connect_radius = enabled.then_some(140.0);
                             if !enabled {
                                 s.proximity_preview = None;
@@ -721,7 +668,7 @@ impl Dashboard for BuilderSpace {
                     "Align and distribute two or more selected nodes",
                     !row_enabled,
                     |this, cx| {
-                        let count = this.state.update(cx, |s, cx| {
+                        let count = this.core.state.update(cx, |s, cx| {
                             let n = s.align_selected_row();
                             cx.notify();
                             n
@@ -742,7 +689,7 @@ impl Dashboard for BuilderSpace {
                     "Zoom viewport to frame only the currently selected nodes",
                     false,
                     |this, cx| {
-                        let fitted = this.state.update(cx, |s, cx| {
+                        let fitted = this.core.state.update(cx, |s, cx| {
                             let (w, h) = s
                                 .canvas_size()
                                 .unwrap_or((DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT));
@@ -787,7 +734,7 @@ impl Dashboard for BuilderSpace {
                     "Export current graph as a standalone SVG file",
                     false,
                     |this, cx| {
-                        let svg = this.state.read(cx).export_svg(true);
+                        let svg = this.core.state.read(cx).export_svg(true);
                         this.save_file("pipeline.svg", svg.into_bytes(), cx);
                     },
                     cx,
@@ -799,7 +746,7 @@ impl Dashboard for BuilderSpace {
                     "Export current graph as a standalone PNG image",
                     false,
                     |this, cx| {
-                        let png = this.state.read(cx).export_png(true);
+                        let png = this.core.state.read(cx).export_png(true);
                         if png.is_empty() {
                             this.toast_message = "Could not render a PNG from this graph".into();
                             cx.notify();
@@ -814,7 +761,7 @@ impl Dashboard for BuilderSpace {
     }
 
     fn status(&self, cx: &App) -> Option<SharedString> {
-        Some(flow_status(&self.state, cx))
+        self.core.status(cx)
     }
 
     fn keys(&self) -> &'static [KeyHelp] {

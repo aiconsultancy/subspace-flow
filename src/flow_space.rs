@@ -5,7 +5,8 @@ use gpui_flow::{
     BackgroundPattern, ContextMenuState, Controls, FlowEdge, FlowGraph, FlowNode, FlowPoint,
     FlowState, HandleDef, HandlePosition, HandleType, Minimap,
 };
-use gpui_kit::component::h_flex;
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, FontWeight, Hsla,
     InteractiveElement as _, IntoElement as _, KeyContext, MouseButton, OperatingSystem,
@@ -485,6 +486,67 @@ pub fn info_banner(title: &str, detail: &str, tokens: &Tokens) -> AnyElement {
         .into_any_element()
 }
 
+/// Standard left or right sidebar container shared across Space palettes and inspectors.
+pub fn sidebar_panel(width: f32, left: bool, tokens: &Tokens) -> Div {
+    v_flex()
+        .w(px(width))
+        .h_full()
+        .bg(tokens.sidebar)
+        .when(left, |el| el.border_r_1())
+        .when(!left, |el| el.border_l_1())
+        .border_color(tokens.sidebar_line)
+        .p(px(12.0))
+        .gap_2()
+}
+
+/// Semibold uppercase/section heading used in Space sidebars and inspector panels.
+pub fn sidebar_heading(title: impl Into<SharedString>, strong: bool, tokens: &Tokens) -> Div {
+    div()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(if strong {
+            tokens.fg_strong
+        } else {
+            tokens.muted
+        })
+        .child(title.into())
+}
+
+/// Bottom-pinned status/toast footer inside a sidebar panel.
+pub fn sidebar_footer_toast(message: SharedString, tokens: &Tokens) -> Div {
+    div()
+        .mt_auto()
+        .pt_2()
+        .border_t_1()
+        .border_color(tokens.line)
+        .text_xs()
+        .text_color(tokens.muted)
+        .child(message)
+}
+
+/// Advance a deterministic 64-bit LCG and return a uniform float in `[0.0, 1.0)`.
+pub fn lcg_next_f32(seed: &mut u64, inc: u64) -> f32 {
+    *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(inc);
+    ((*seed >> 33) as f32) / (u32::MAX as f32)
+}
+
+fn floating_toolbar(py: f32, tokens: &Tokens) -> Div {
+    h_flex()
+        .items_center()
+        .gap_1()
+        .px(px(6.0))
+        .py(px(py))
+        .rounded(px(6.0))
+        .bg(tokens.surface)
+        .border_1()
+        .border_color(tokens.line)
+        .shadow_md()
+}
+
+fn toolbar_divider(height: f32, tokens: &Tokens) -> Div {
+    div().w(px(1.0)).h(px(height)).bg(tokens.line)
+}
+
 /// Renders a React Flow-style floating `<NodeToolbar />` pill anchored above a
 /// single selected node with Duplicate and Delete actions.
 pub fn render_node_toolbar(node: &FlowNode, state: &Entity<FlowState>, cx: &mut App) -> AnyElement {
@@ -502,18 +564,7 @@ pub fn render_node_toolbar(node: &FlowNode, state: &Entity<FlowState>, cx: &mut 
         && edges.iter().any(|e| e.target == node.id)
         && edges.iter().any(|e| e.source == node.id);
 
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap_1()
-        .px(px(6.0))
-        .py(px(4.0))
-        .rounded(px(6.0))
-        .bg(tokens.surface)
-        .border_1()
-        .border_color(tokens.line)
-        .shadow_md()
+    floating_toolbar(4.0, &tokens)
         .child(ReleaseActionButton {
             id: "node-tb-duplicate",
             label: "Duplicate",
@@ -544,7 +595,7 @@ pub fn render_node_toolbar(node: &FlowNode, state: &Entity<FlowState>, cx: &mut 
                 });
             }),
         })
-        .children(can_bypass.then(|| div().w(px(1.0)).h(px(14.0)).bg(tokens.line)))
+        .children(can_bypass.then(|| toolbar_divider(14.0, &tokens)))
         .children(can_bypass.then(|| {
             let state_bypass = state.clone();
             let bypass_id = node.id.clone();
@@ -561,10 +612,7 @@ pub fn render_node_toolbar(node: &FlowNode, state: &Entity<FlowState>, cx: &mut 
                 }),
             }
         }))
-        .children(
-            node.deletable
-                .then(|| div().w(px(1.0)).h(px(14.0)).bg(tokens.line)),
-        )
+        .children(node.deletable.then(|| toolbar_divider(14.0, &tokens)))
         .children(node.deletable.then(|| ReleaseActionButton {
             id: "node-tb-delete",
             label: "Delete",
@@ -682,24 +730,14 @@ pub fn render_edge_toolbar(
             })
     };
 
-    div()
-        .flex()
-        .items_center()
-        .gap_1()
-        .px(px(6.0))
-        .py(px(3.0))
-        .rounded(px(6.0))
-        .bg(tokens.surface)
-        .border_1()
-        .border_color(tokens.line)
-        .shadow_md()
+    floating_toolbar(3.0, &tokens)
         .child(toggle("edge-tb-anim", "Animate", edge.animated, |e| {
             e.animated = !e.animated
         }))
         .child(toggle("edge-tb-pulse", "Pulse", edge.particle, |e| {
             e.particle = !e.particle
         }))
-        .child(div().w(px(1.0)).h(px(12.0)).bg(tokens.line))
+        .child(toolbar_divider(12.0, &tokens))
         .child({
             let edge_id_wp = edge.id.clone();
             let state_wp = state.clone();

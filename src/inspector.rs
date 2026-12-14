@@ -4,7 +4,6 @@
 
 use gpui_flow::{EdgeId, EdgeType, FlowEdge, FlowState, MarkerType};
 use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement as _,
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px, rgb,
@@ -14,6 +13,7 @@ mod card;
 
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
+    sidebar_heading, sidebar_panel,
 };
 
 const EDGE_SWATCHES: &[(&str, u32)] = &[
@@ -356,13 +356,7 @@ pub(crate) fn panel<V: 'static>(
             .child(
                 v_flex()
                     .gap_0p5()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(tokens.muted)
-                            .child("Connection"),
-                    )
+                    .child(sidebar_heading("Connection", false, tokens))
                     .child(
                         div()
                             .text_sm()
@@ -421,13 +415,7 @@ pub(crate) fn panel<V: 'static>(
         let edge_count = snapshot.get_connected_edges(&node.id).len();
         v_flex()
             .gap_2()
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tokens.muted)
-                    .child("Node"),
-            )
+            .child(sidebar_heading("Node", false, tokens))
             .child(
                 div()
                     .text_sm()
@@ -452,13 +440,7 @@ pub(crate) fn panel<V: 'static>(
     } else {
         v_flex()
             .gap_2()
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tokens.fg_strong)
-                    .child("PROPERTIES"),
-            )
+            .child(sidebar_heading("PROPERTIES", true, tokens))
             .child(
                 div()
                     .text_xs()
@@ -468,18 +450,10 @@ pub(crate) fn panel<V: 'static>(
             .into_any_element()
     };
 
-    v_flex()
+    sidebar_panel(if left { 220. } else { 252. }, left, tokens)
         .id("flow-inspector")
         .overflow_y_scroll()
-        .w(px(if left { 220. } else { 252. }))
         .flex_shrink_0()
-        .h_full()
-        .bg(tokens.sidebar)
-        .when(left, |el| el.border_r_1())
-        .when(!left, |el| el.border_l_1())
-        .border_color(tokens.sidebar_line)
-        .p(px(12.0))
-        .gap_2()
         .child(body)
         .into_any_element()
 }

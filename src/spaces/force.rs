@@ -14,7 +14,7 @@ use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
-    FlowSpaceCore, STANDARD_KEYS, register_accent_renderers, render_accent_node, tb,
+    FlowSpaceCore, STANDARD_KEYS, lcg_next_f32, register_accent_renderers, render_accent_node, tb,
 };
 
 pub const ID: &str = "force";
@@ -84,18 +84,13 @@ impl ForceSpace {
     }
 
     fn scatter(&mut self, cx: &mut Context<Self>) {
-        self.seed = self
-            .seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
+        let _ = lcg_next_f32(&mut self.seed, 1442695040888963407);
         let mut s = self.seed;
         self.core.state.update(cx, |state, cx| {
             state.push_undo();
             for node in &mut state.nodes {
-                s = s.wrapping_mul(6364136223846793005).wrapping_add(1);
-                let rx = (((s >> 33) as f32) / (u32::MAX as f32) - 0.5) * 140.0;
-                s = s.wrapping_mul(6364136223846793005).wrapping_add(1);
-                let ry = (((s >> 33) as f32) / (u32::MAX as f32) - 0.5) * 110.0;
+                let rx = (lcg_next_f32(&mut s, 1) - 0.5) * 140.0;
+                let ry = (lcg_next_f32(&mut s, 1) - 0.5) * 110.0;
                 node.position = FlowPoint::new(480.0 + rx, 300.0 + ry);
             }
             cx.notify();

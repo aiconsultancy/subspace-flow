@@ -22,7 +22,8 @@ use subspace_framework::lucide::IconName;
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
     DEFAULT_FIT_HEIGHT, DEFAULT_FIT_WIDTH, FlowSpaceCore, STANDARD_KEYS, canvas_shell,
-    dashboard_key_context, flow_status, info_banner, render_context_menu, render_node_toolbar, tb,
+    dashboard_key_context, flow_status, info_banner, render_context_menu, render_node_toolbar,
+    sidebar_footer_toast, sidebar_heading, sidebar_panel, tb,
 };
 
 use crate::spaces::whiteboard_excalidraw::{export_to_excalidraw, import_from_excalidraw};
@@ -887,50 +888,14 @@ impl WhiteboardSpace {
                 .into_any_element()
         };
 
-        v_flex()
-            .w(px(PALETTE_WIDTH))
-            .h_full()
-            .bg(tokens.sidebar)
-            .border_r_1()
-            .border_color(tokens.sidebar_line)
-            .p(px(12.0))
-            .gap_2()
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tokens.muted)
-                    .child("SHAPES"),
-            )
+        sidebar_panel(PALETTE_WIDTH, true, tokens)
+            .child(sidebar_heading("SHAPES", false, tokens))
             .children(shape_items)
-            .child(
-                div()
-                    .pt_2()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tokens.muted)
-                    .child("COLOR"),
-            )
+            .child(sidebar_heading("COLOR", false, tokens).pt_2())
             .child(swatch_row)
-            .child(
-                div()
-                    .pt_2()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tokens.muted)
-                    .child("SELECTED"),
-            )
+            .child(sidebar_heading("SELECTED", false, tokens).pt_2())
             .child(selected_card)
-            .child(
-                div()
-                    .mt_auto()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(tokens.line)
-                    .text_xs()
-                    .text_color(tokens.muted)
-                    .child(self.toast_message.clone()),
-            )
+            .child(sidebar_footer_toast(self.toast_message.clone(), tokens))
             .into_any_element()
     }
 
@@ -1209,25 +1174,12 @@ impl WhiteboardSpace {
             cx.notify();
         }));
 
-        v_flex()
-            .w(px(EXPORT_PANEL_WIDTH))
-            .h_full()
-            .bg(tokens.sidebar)
-            .border_l_1()
-            .border_color(tokens.sidebar_line)
-            .p(px(12.0))
-            .gap_2()
+        sidebar_panel(EXPORT_PANEL_WIDTH, false, tokens)
             .child(
                 v_flex()
                     .gap_1()
                     .items_start()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(tokens.fg_strong)
-                            .child(title),
-                    )
+                    .child(sidebar_heading(title, true, tokens))
                     .child(
                         div()
                             .px(px(6.0))
@@ -1251,13 +1203,11 @@ impl WhiteboardSpace {
                     .child(format!("Open {ext} file…"))
                     .on_click(cx.listener(move |this, _, _, cx| this.open_source(format, cx))),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tokens.muted)
-                    .child("EXPORT + NATIVE IMPORT LOSSES"),
-            )
+            .child(sidebar_heading(
+                "EXPORT + NATIVE IMPORT LOSSES",
+                false,
+                tokens,
+            ))
             .child(
                 v_flex()
                     .id("wb-losses")

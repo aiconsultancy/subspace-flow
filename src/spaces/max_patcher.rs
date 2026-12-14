@@ -26,7 +26,8 @@ use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
     DEFAULT_FIT_HEIGHT, DEFAULT_FIT_WIDTH, FlowSpaceCore, STANDARD_KEYS, canvas_shell,
-    dashboard_key_context, flow_status, info_banner, render_context_menu, render_node_toolbar, tb,
+    dashboard_key_context, flow_status, info_banner, render_context_menu, render_node_toolbar,
+    sidebar_footer_toast, sidebar_heading, sidebar_panel, tb,
 };
 
 pub const ID: &str = "max-patcher";
@@ -660,30 +661,10 @@ impl MaxPatcherSpace {
                     }))
             }));
 
-        v_flex()
-            .w(px(214.0))
-            .h_full()
-            .bg(tokens.sidebar)
-            .border_r_1()
-            .border_color(tokens.sidebar_line)
-            .p(px(12.0))
-            .gap_2()
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tokens.muted)
-                    .child("MAX / MSP OBJECTS"),
-            )
+        sidebar_panel(214.0, true, tokens)
+            .child(sidebar_heading("MAX / MSP OBJECTS", false, tokens))
             .children(items)
-            .child(
-                div()
-                    .pt_1()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tokens.muted)
-                    .child("SEND MESSAGE (Hz)"),
-            )
+            .child(sidebar_heading("SEND MESSAGE (Hz)", false, tokens).pt_1())
             .child(freq_presets)
             .child(
                 div()
@@ -701,16 +682,7 @@ impl MaxPatcherSpace {
                             .child(legend_row(MAX_AUDIO_SIGNAL, "MSP audio (~) signal", tokens)),
                     ),
             )
-            .child(
-                div()
-                    .mt_auto()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(tokens.line)
-                    .text_xs()
-                    .text_color(tokens.muted)
-                    .child(self.toast_message.clone()),
-            )
+            .child(sidebar_footer_toast(self.toast_message.clone(), tokens))
             .into_any_element()
     }
 }
