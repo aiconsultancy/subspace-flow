@@ -15,7 +15,7 @@ use subspace_framework::lucide::IconName;
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET, DEFAULT_FIT_HEIGHT,
     DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, FlowSpaceCore, SRC_B, STANDARD_KEYS, TGT_L, TGT_T,
-    build_nodes, next_pattern, pattern_label, register_accent_renderers, render_context_menu,
+    next_pattern, node_card, pattern_label, register_accent_renderers, render_context_menu,
     render_node_toolbar, tb,
 };
 
@@ -29,78 +29,57 @@ pub struct OverviewSpace {
 
 impl OverviewSpace {
     fn initial_graph() -> (Vec<FlowNode>, Vec<FlowEdge>) {
-        let nodes = build_nodes(&[
-            ("1", 260., 20., 165., 58., "Input Node", "input", &[SRC_B]),
-            (
+        let sink_h = (
+            HandleType::Source,
+            HandlePosition::Right,
+            Some("sink"),
+            None,
+        );
+        let note_h = (
+            HandleType::Source,
+            HandlePosition::Right,
+            Some("note"),
+            None,
+        );
+        let nodes = vec![
+            node_card("1", "Input Node", "input", [260., 20., 165., 58.], &[SRC_B]),
+            node_card(
                 "2",
-                110.,
-                145.,
-                165.,
-                58.,
                 "Default Node",
                 "default",
-                &[
-                    TGT_T,
-                    SRC_B,
-                    (
-                        HandleType::Source,
-                        HandlePosition::Right,
-                        Some("sink"),
-                        None,
-                    ),
-                ],
+                [110., 145., 165., 58.],
+                &[TGT_T, SRC_B, sink_h],
             ),
-            (
+            node_card(
                 "3",
-                410.,
-                145.,
-                185.,
-                62.,
                 "Custom Processor",
                 "custom",
-                &[
-                    TGT_T,
-                    SRC_B,
-                    (
-                        HandleType::Source,
-                        HandlePosition::Right,
-                        Some("note"),
-                        None,
-                    ),
-                ],
+                [410., 145., 185., 62.],
+                &[TGT_T, SRC_B, note_h],
             ),
-            (
+            node_card(
                 "4",
-                705.,
-                144.,
-                195.,
-                64.,
                 "Annotation Note",
                 "annotation",
+                [705., 144., 195., 64.],
                 &[TGT_L],
             ),
-            (
+            node_card(
                 "5",
-                100.,
-                290.,
-                185.,
-                58.,
                 "Smooth Step Output",
                 "output",
+                [100., 290., 185., 58.],
                 &[TGT_T],
             ),
-            (
+            node_card(
                 "6",
-                417.5,
-                290.,
-                170.,
-                58.,
                 "Bezier Output",
                 "output",
+                [417.5, 290., 170., 58.],
                 &[TGT_T],
             ),
-            ("7", 260., 410., 165., 58., "Final Sink", "sink", &[TGT_T]),
-        ]);
+            node_card("7", "Final Sink", "sink", [260., 410., 165., 58.], &[TGT_T]),
+        ];
         let edges = vec![
             FlowEdge::new("e1-2", "1", "2")
                 .label("bezier edge")

@@ -169,6 +169,14 @@ impl FlowSpaceCore {
         )
     }
 
+    pub fn fit_default<V: 'static>(&self, cx: &mut Context<V>) {
+        self.state.update(cx, |s, cx| {
+            s.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
     pub fn sync_theme(&self, cx: &mut App) -> Tokens {
         sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx)
     }
@@ -284,45 +292,35 @@ pub const SRC_B: HandleSpec = (HandleType::Source, HandlePosition::Bottom, None,
 pub const TGT_T: HandleSpec = (HandleType::Target, HandlePosition::Top, None, None);
 pub const TGT_L: HandleSpec = (HandleType::Target, HandlePosition::Left, None, None);
 
-/// Declarative node specification: `(id, x, y, w, h, label, node_type, handles)`.
-pub type NodeSpec = (
-    &'static str,
-    f32,
-    f32,
-    f32,
-    f32,
-    &'static str,
-    &'static str,
-    &'static [HandleSpec],
-);
-
-pub fn build_nodes(specs: &[NodeSpec]) -> Vec<FlowNode> {
-    specs
+/// Construct a sized, typed flow node from a `[x, y, w, h]` rectangle and declarative handles.
+pub fn node_card(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    kind: &str,
+    [x, y, w, h]: [f32; 4],
+    handles: &[HandleSpec],
+) -> FlowNode {
+    let defs = handles
         .iter()
-        .map(|&(id, x, y, w, h, label, kind, handles)| {
-            let defs = handles
-                .iter()
-                .map(|&(ht, pos, hid, max)| {
-                    let mut h = match ht {
-                        HandleType::Source => HandleDef::source(pos),
-                        HandleType::Target => HandleDef::target(pos),
-                    };
-                    if let Some(hid) = hid {
-                        h = h.id(hid);
-                    }
-                    if let Some(max) = max {
-                        h = h.max_connections(max);
-                    }
-                    h
-                })
-                .collect();
-            FlowNode::new(id, x, y)
-                .label(label)
-                .node_type(kind)
-                .size(w, h)
-                .handles(defs)
+        .map(|&(ht, pos, hid, max)| {
+            let mut h = match ht {
+                HandleType::Source => HandleDef::source(pos),
+                HandleType::Target => HandleDef::target(pos),
+            };
+            if let Some(hid) = hid {
+                h = h.id(hid);
+            }
+            if let Some(max) = max {
+                h = h.max_connections(max);
+            }
+            h
         })
-        .collect()
+        .collect();
+    FlowNode::new(id, x, y)
+        .label(label)
+        .node_type(kind)
+        .size(w, h)
+        .handles(defs)
 }
 
 pub fn flow_status(state: &Entity<FlowState>, cx: &App) -> SharedString {

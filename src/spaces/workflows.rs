@@ -26,9 +26,9 @@ use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp, Tokens};
 use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_EMERALD, ACCENT_ROSE, DEFAULT_FIT_HEIGHT,
-    DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, FlowSpaceCore, STANDARD_KEYS, canvas_shell,
-    dashboard_key_context, flow_status, info_banner, node_display_label, tb,
+    ACCENT_AMBER, ACCENT_BLUE, ACCENT_EMERALD, ACCENT_ROSE, DEFAULT_FIT_HEIGHT, DEFAULT_FIT_WIDTH,
+    FlowSpaceCore, STANDARD_KEYS, canvas_shell, dashboard_key_context, flow_status, info_banner,
+    node_display_label, tb,
 };
 use crate::spaces::workflow_live::{LiveRunSnapshot, RunSelection, fetch_live_workflow_run};
 use crate::spaces::workflow_yaml::{
@@ -1818,13 +1818,7 @@ impl Dashboard for WorkflowsSpace {
                 "",
                 "Fit workflow DAG in view",
                 false,
-                |this: &mut Self, cx| {
-                    this.core.state.update(cx, |s, cx| {
-                        s.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
-                        cx.notify();
-                    });
-                    cx.notify();
-                },
+                |this: &mut Self, cx| this.core.fit_default(cx),
                 cx,
             ))
             .into_any_element(),

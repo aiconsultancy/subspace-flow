@@ -49,161 +49,121 @@ impl MindMapSpace {
             ]);
         root.selected = true;
 
-        // (id, x, y, w, h, label, kind, go_left, has_out)
-        let branch_specs = [
-            (
-                "r1",
-                700.,
-                90.,
-                160.,
-                48.,
-                "GPUI Rendering",
-                "branch_blue",
-                false,
-                true,
-            ),
-            (
-                "r1-a",
-                940.,
-                40.,
-                155.,
-                44.,
-                "Viewport Culling",
-                "branch_blue",
-                false,
-                false,
-            ),
-            (
-                "r1-b",
-                940.,
-                125.,
-                140.,
-                44.,
-                "Bezier Paths",
-                "branch_blue",
-                false,
-                false,
-            ),
-            (
-                "r2",
-                700.,
-                240.,
-                145.,
-                48.,
-                "Interactions",
-                "branch_emerald",
-                false,
-                true,
-            ),
-            (
-                "r2-a",
-                940.,
-                210.,
-                135.,
-                44.,
-                "Pan & Zoom",
-                "branch_emerald",
-                false,
-                false,
-            ),
-            (
-                "r2-b",
-                940.,
-                280.,
-                135.,
-                44.,
-                "Box Select",
-                "branch_emerald",
-                false,
-                false,
-            ),
-            (
-                "r3",
-                700.,
-                385.,
-                150.,
-                48.,
-                "History Stack",
-                "branch_violet",
-                false,
-                false,
-            ),
-            (
-                "l1",
-                150.,
-                130.,
-                155.,
-                48.,
-                "Subspace Shell",
-                "branch_amber",
-                true,
-                true,
-            ),
-            (
-                "l1-a",
-                -85.,
-                90.,
-                145.,
-                44.,
-                "Theme Tokens",
-                "branch_amber",
-                true,
-                false,
-            ),
-            (
-                "l1-b",
-                -85.,
-                165.,
-                150.,
-                44.,
-                "Space Switcher",
-                "branch_amber",
-                true,
-                false,
-            ),
-            (
-                "l2",
-                150.,
-                325.,
-                165.,
-                48.,
-                "React Flow Parity",
-                "branch_rose",
-                true,
-                true,
-            ),
-            (
-                "l2-a",
-                -85.,
-                325.,
-                160.,
-                44.,
-                "8 Example Spaces",
-                "branch_rose",
-                true,
-                false,
-            ),
-        ];
+        #[derive(Clone, Copy)]
+        enum BranchSide {
+            Right,
+            RightLeaf,
+            Left,
+            LeftLeaf,
+        }
+        use BranchSide::*;
 
-        let mut nodes = vec![root];
-        for (id, x, y, w, h, label, kind, left, has_out) in branch_specs {
-            let (in_side, out_side) = if left {
-                (HandlePosition::Right, HandlePosition::Left)
-            } else {
-                (HandlePosition::Left, HandlePosition::Right)
-            };
-            let mut handles = vec![HandleDef::target(in_side)];
-            if has_out {
-                handles.push(HandleDef::source(out_side));
-            }
-            nodes.push(
+        let branch =
+            |id: &str, label: &str, kind: &str, [x, y, w, h]: [f32; 4], side: BranchSide| {
+                let (in_side, out_side, has_out) = match side {
+                    Right => (HandlePosition::Left, HandlePosition::Right, true),
+                    RightLeaf => (HandlePosition::Left, HandlePosition::Right, false),
+                    Left => (HandlePosition::Right, HandlePosition::Left, true),
+                    LeftLeaf => (HandlePosition::Right, HandlePosition::Left, false),
+                };
+                let mut handles = vec![HandleDef::target(in_side)];
+                if has_out {
+                    handles.push(HandleDef::source(out_side));
+                }
                 FlowNode::new(id, x, y)
                     .label(label)
                     .node_type(kind)
                     .size(w, h)
-                    .handles(handles),
-            );
-        }
+                    .handles(handles)
+            };
+
+        let nodes = vec![
+            root,
+            branch(
+                "r1",
+                "GPUI Rendering",
+                "branch_blue",
+                [700., 90., 160., 48.],
+                Right,
+            ),
+            branch(
+                "r1-a",
+                "Viewport Culling",
+                "branch_blue",
+                [940., 40., 155., 44.],
+                RightLeaf,
+            ),
+            branch(
+                "r1-b",
+                "Bezier Paths",
+                "branch_blue",
+                [940., 125., 140., 44.],
+                RightLeaf,
+            ),
+            branch(
+                "r2",
+                "Interactions",
+                "branch_emerald",
+                [700., 240., 145., 48.],
+                Right,
+            ),
+            branch(
+                "r2-a",
+                "Pan & Zoom",
+                "branch_emerald",
+                [940., 210., 135., 44.],
+                RightLeaf,
+            ),
+            branch(
+                "r2-b",
+                "Box Select",
+                "branch_emerald",
+                [940., 280., 135., 44.],
+                RightLeaf,
+            ),
+            branch(
+                "r3",
+                "History Stack",
+                "branch_violet",
+                [700., 385., 150., 48.],
+                RightLeaf,
+            ),
+            branch(
+                "l1",
+                "Subspace Shell",
+                "branch_amber",
+                [150., 130., 155., 48.],
+                Left,
+            ),
+            branch(
+                "l1-a",
+                "Theme Tokens",
+                "branch_amber",
+                [-85., 90., 145., 44.],
+                LeftLeaf,
+            ),
+            branch(
+                "l1-b",
+                "Space Switcher",
+                "branch_amber",
+                [-85., 165., 150., 44.],
+                LeftLeaf,
+            ),
+            branch(
+                "l2",
+                "React Flow Parity",
+                "branch_rose",
+                [150., 325., 165., 48.],
+                Left,
+            ),
+            branch(
+                "l2-a",
+                "8 Example Spaces",
+                "branch_rose",
+                [-85., 325., 160., 44.],
+                LeftLeaf,
+            ),
+        ];
 
         let edges = [
             ("e-root-r1", "root", "r1", None, ACCENT_BLUE, 2.5),

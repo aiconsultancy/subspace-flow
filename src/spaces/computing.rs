@@ -18,9 +18,8 @@ use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp};
 use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
-    ACCENT_BLUE, ACCENT_EMERALD, ACCENT_ROSE, DEFAULT_FIT_HEIGHT, DEFAULT_FIT_PADDING,
-    DEFAULT_FIT_WIDTH, FlowSpaceCore, SRC_R, STANDARD_KEYS, TGT_L, build_nodes, flow_status,
-    flow_tokens, tb,
+    ACCENT_BLUE, ACCENT_EMERALD, ACCENT_ROSE, FlowSpaceCore, SRC_R, STANDARD_KEYS, TGT_L,
+    flow_status, flow_tokens, node_card, tb,
 };
 
 pub const ID: &str = "computing";
@@ -343,68 +342,50 @@ pub struct ComputingSpace {
 
 impl ComputingSpace {
     fn build_graph(ch: RgbChannels) -> (Vec<FlowNode>, Vec<FlowEdge>) {
-        let nodes = build_nodes(&[
-            (
+        let nodes = vec![
+            node_card(
                 "in-r",
-                30.,
-                40.,
-                195.,
-                82.,
                 "Red Channel",
                 "chan_r",
+                [30., 40., 195., 82.],
                 &[SRC_R],
             ),
-            (
+            node_card(
                 "in-g",
-                30.,
-                165.,
-                195.,
-                82.,
                 "Green Channel",
                 "chan_g",
+                [30., 165., 195., 82.],
                 &[SRC_R],
             ),
-            (
+            node_card(
                 "in-b",
-                30.,
-                290.,
-                195.,
-                82.,
                 "Blue Channel",
                 "chan_b",
+                [30., 290., 195., 82.],
                 &[SRC_R],
             ),
-            (
+            node_card(
                 "mixer",
-                340.,
-                140.,
-                215.,
-                148.,
                 "RGB Mixer",
                 "mixer",
+                [340., 140., 215., 148.],
                 &[TGT_L, SRC_R],
             ),
-            (
+            node_card(
                 "out-primary",
-                670.,
-                65.,
-                230.,
-                122.,
                 "Primary Swatch",
                 "swatch_primary",
+                [670., 65., 230., 122.],
                 &[TGT_L],
             ),
-            (
+            node_card(
                 "out-complement",
-                670.,
-                230.,
-                230.,
-                122.,
                 "Complementary Swatch",
                 "swatch_complement",
+                [670., 230., 230., 122.],
                 &[TGT_L],
             ),
-        ]);
+        ];
         let step = EdgeType::SmoothStep {
             border_radius: 14.0,
             offset: 24.0,
@@ -878,13 +859,7 @@ impl Dashboard for ComputingSpace {
                 "Fit View",
                 "Fit graph in view",
                 false,
-                |this, cx| {
-                    this.core.state.update(cx, |s, cx| {
-                        s.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
-                        cx.notify();
-                    });
-                    cx.notify();
-                },
+                |this, cx| this.core.fit_default(cx),
                 cx,
             ))
             .into_any_element(),

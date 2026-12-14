@@ -16,8 +16,8 @@ use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
-    FlowSpaceCore, SRC_B, SRC_R, STANDARD_KEYS, TGT_L, TGT_T, build_nodes,
-    register_accent_renderers, render_edge_toolbar, tb,
+    FlowSpaceCore, SRC_B, SRC_R, STANDARD_KEYS, TGT_L, TGT_T, node_card, register_accent_renderers,
+    render_edge_toolbar, tb,
 };
 
 pub const ID: &str = "edge-types";
@@ -65,128 +65,93 @@ pub struct EdgeTypesSpace {
 
 impl EdgeTypesSpace {
     fn initial_graph() -> (Vec<FlowNode>, Vec<FlowEdge>) {
-        let nodes = build_nodes(&[
-            (
+        let max1 = (HandleType::Target, HandlePosition::Top, None, Some(1));
+        let nodes = vec![
+            node_card(
                 "src-bezier",
-                40.,
-                40.,
-                160.,
-                56.,
                 "Bezier Source",
                 "source",
+                [40., 40., 160., 56.],
                 &[SRC_R],
             ),
-            (
+            node_card(
                 "dst-bezier",
-                370.,
-                40.,
-                160.,
-                56.,
                 "Bezier Target",
                 "target",
+                [370., 40., 160., 56.],
                 &[TGT_L],
             ),
-            (
+            node_card(
                 "src-step",
-                40.,
-                155.,
-                175.,
-                56.,
                 "SmoothStep Source",
                 "source",
+                [40., 155., 175., 56.],
                 &[SRC_R],
             ),
-            (
+            node_card(
                 "dst-step",
-                370.,
-                200.,
-                175.,
-                56.,
                 "SmoothStep Target",
                 "target",
+                [370., 200., 175., 56.],
                 &[TGT_L],
             ),
-            (
+            node_card(
                 "src-straight",
-                40.,
-                290.,
-                165.,
-                56.,
                 "Straight Source",
                 "source",
+                [40., 290., 165., 56.],
                 &[SRC_R],
             ),
-            (
+            node_card(
                 "dst-straight",
-                370.,
-                320.,
-                165.,
-                56.,
                 "Straight Target",
                 "target",
+                [370., 320., 165., 56.],
                 &[TGT_L],
             ),
-            (
+            node_card(
                 "validated-src",
-                630.,
-                80.,
-                175.,
-                58.,
                 "Validated Source",
                 "validated",
+                [630., 80., 175., 58.],
                 &[SRC_B],
             ),
-            (
+            node_card(
                 "valid-target",
-                580.,
-                260.,
-                185.,
-                58.,
                 "Valid Target (Max 1)",
                 "target",
-                &[(HandleType::Target, HandlePosition::Top, None, Some(1))],
+                [580., 260., 185., 58.],
+                &[max1],
             ),
-            (
+            node_card(
                 "blocked-target",
-                790.,
-                260.,
-                165.,
-                58.,
                 "Blocked Target",
                 "blocked",
+                [790., 260., 165., 58.],
                 &[TGT_T],
             ),
-            (
+            node_card(
                 "float-hub",
-                260.,
-                440.,
-                160.,
-                56.,
                 "Floating Hub",
                 "validated",
+                [260., 440., 160., 56.],
                 &[],
             ),
-            (
+            node_card(
                 "float-nw",
-                40.,
-                420.,
-                145.,
-                52.,
                 "Orbit Node A",
                 "source",
+                [40., 420., 145., 52.],
                 &[],
             ),
-            (
+            node_card(
                 "float-se",
-                510.,
-                460.,
-                145.,
-                52.,
                 "Orbit Node B",
                 "target",
+                [510., 460., 145., 52.],
                 &[],
             ),
-        ]);
+        ];
 
         let mut step_edge = FlowEdge::new("e-step", "src-step", "dst-step")
             .edge_type(EdgeType::SmoothStep {
