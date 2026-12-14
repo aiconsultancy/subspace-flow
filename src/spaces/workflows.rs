@@ -304,8 +304,16 @@ fn builtin_workflows() -> Vec<WorkflowDoc> {
 #[derive(Clone)]
 struct SharedWorkflowRuntime {
     workflows: Vec<WorkflowDoc>,
+    sources: Vec<WorkflowSource>,
     active_index: usize,
     statuses: HashMap<String, JobStatus>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkflowSource {
+    Local,
+    Live,
+    Simulation,
 }
 
 impl SharedWorkflowRuntime {
@@ -317,6 +325,7 @@ impl SharedWorkflowRuntime {
             }
         }
         Self {
+            sources: vec![WorkflowSource::Local; workflows.len()],
             workflows,
             active_index,
             statuses,
@@ -325,6 +334,102 @@ impl SharedWorkflowRuntime {
 
     fn active(&self) -> &WorkflowDoc {
         &self.workflows[self.active_index]
+    }
+
+    fn source(&self) -> WorkflowSource {
+        self.sources[self.active_index]
+    }
+
+    fn simulate_copy(&mut self) {
+        if self.source() == WorkflowSource::Simulation {
+            return;
+        }
+        let mut doc = self.active().clone();
+        doc.title = format!("Simulation · {}", doc.title);
+        doc.from_disk = false;
+        for job in &mut doc.jobs {
+            job.duration = "simulated".into();
+            for step in &mut job.steps {
+                step.status = None;
+                step.duration = "simulated".into();
+            }
+        }
+        self.active_index = self.workflows.len();
+        self.workflows.push(doc);
+        self.sources.push(WorkflowSource::Simulation);
+    }
+
+    fn has_waiting_simulated_gate(&self) -> bool {
+        self.source() == WorkflowSource::Simulation
+            && self.active().jobs.iter().any(|job| {
+                job.kind == NodeKind::ApprovalGate
+                    && self.status(&job.id) == JobStatus::WaitingApproval
+            })
+    }
+
+    fn approve_simulated_gates(&mut self) -> bool {
+        if self.source() != WorkflowSource::Simulation {
+            return false;
+        }
+        let ids: Vec<_> = self
+            .active()
+            .jobs
+            .iter()
+            .filter(|job| {
+                job.kind == NodeKind::ApprovalGate
+                    && self.status(&job.id) == JobStatus::WaitingApproval
+            })
+            .map(|job| job.id.clone())
+            .collect();
+        let changed = !ids.is_empty();
+        for id in ids {
+            self.statuses.insert(id, JobStatus::Passed);
+        }
+        changed
+    }
+
+    fn set_simulated_job_status(&mut self, id: &str, status: JobStatus) -> bool {
+        if self.source() != WorkflowSource::Simulation
+            || !self
+                .find_job(id)
+                .is_some_and(|job| job.kind == NodeKind::Job)
+        {
+            return false;
+        }
+        self.statuses.insert(id.to_string(), status);
+        true
+    }
+
+    fn apply_live_doc(
+        &mut self,
+        repo: &str,
+        doc: WorkflowDoc,
+        statuses: HashMap<String, JobStatus>,
+    ) -> bool {
+        if self.source() == WorkflowSource::Simulation {
+            return false;
+        }
+        let slot = self
+            .workflows
+            .iter()
+            .enumerate()
+            .position(|(index, workflow)| {
+                self.sources[index] == WorkflowSource::Live
+                    && workflow.title.starts_with(&format!("{repo} ·"))
+            });
+        self.active_index = match slot {
+            Some(index) => {
+                self.workflows[index] = doc;
+                index
+            }
+            None => {
+                self.workflows.push(doc);
+                self.sources.push(WorkflowSource::Live);
+                self.workflows.len() - 1
+            }
+        };
+        self.statuses = statuses;
+        true
     }
 
     fn status(&self, id: &str) -> JobStatus {
@@ -353,8 +458,6 @@ pub struct WorkflowsSpace {
     minimap: Entity<Minimap>,
     runtime: Rc<RefCell<SharedWorkflowRuntime>>,
     simulating: bool,
-    auto_approve_in_sim: bool,
-    gate_wait_steps: u8,
     sim_task: Option<gpui_kit::Task<()>>,
     live_polling: bool,
     live_run_index: usize,
@@ -368,6 +471,47 @@ pub struct WorkflowsSpace {
     repo_input: Entity<InputState>,
     _repo_sub: Subscription,
     show_inspector: bool,
+    show_empty_statuses: bool,
+    reveal_return: Option<RevealReturn>,
+}
+
+struct RevealReturn {
+    viewport: Viewport,
+    selection: Vec<gpui_flow::NodeId>,
+    edges: Vec<gpui_flow::EdgeId>,
+    focus: Option<gpui_flow::FocusedElement>,
+}
+
+impl RevealReturn {
+    fn capture(state: &FlowState) -> Self {
+        Self {
+            viewport: state.viewport,
+            selection: state
+                .nodes
+                .iter()
+                .filter(|node| node.selected)
+                .map(|node| node.id.clone())
+                .collect(),
+            edges: state
+                .edges
+                .iter()
+                .filter(|edge| edge.selected)
+                .map(|edge| edge.id.clone())
+                .collect(),
+            focus: state.focused_element.clone(),
+        }
+    }
+
+    fn restore(self, state: &mut FlowState) {
+        for node in &mut state.nodes {
+            node.selected = self.selection.contains(&node.id);
+        }
+        for edge in &mut state.edges {
+            edge.selected = self.edges.contains(&edge.id);
+        }
+        state.focused_element = self.focus;
+        state.animate_viewport_to(self.viewport, 180);
+    }
 }
 
 impl WorkflowsSpace {
@@ -421,18 +565,17 @@ impl WorkflowsSpace {
                 let src_status = runtime.status(dep);
                 let (color, animated) = edge_visual_for_statuses(src_status, dst_status);
                 let edge_id = format!("needs-{dep}-{}", job.id);
-                edges.push(
-                    FlowEdge::new(edge_id, dep.clone(), job.id.clone())
-                        .edge_type(EdgeType::SmoothStep {
-                            border_radius: 12.0,
-                            offset: 24.0,
-                        })
-                        .color(color)
-                        .stroke_width(2.2)
-                        .animated(animated)
-                        .particle(animated)
-                        .marker_end(MarkerType::ArrowClosed),
-                );
+                let edge = FlowEdge::new(edge_id, dep.clone(), job.id.clone())
+                    .edge_type(EdgeType::SmoothStep {
+                        border_radius: 12.0,
+                        offset: 24.0,
+                    })
+                    .color(color)
+                    .stroke_width(2.2)
+                    .animated(animated)
+                    .particle(animated)
+                    .marker_end(MarkerType::ArrowClosed);
+                edges.push(edge);
             }
         }
 
@@ -469,7 +612,7 @@ impl WorkflowsSpace {
         self.live_repo = None;
         self.live_run_ids.clear();
         self.live_status = None;
-        self.gate_wait_steps = 0;
+        self.reveal_return = None;
         let (nodes, edges) = {
             let mut rt = self.runtime.borrow_mut();
             rt.reset_statuses_for(index);
@@ -490,33 +633,26 @@ impl WorkflowsSpace {
     }
 
     fn apply_live_snapshot(&mut self, snap: LiveRunSnapshot, cx: &mut Context<Self>) {
+        let banner = live_snapshot_banner(&snap);
+        let (nodes, edges) = {
+            let mut rt = self.runtime.borrow_mut();
+            if !rt.apply_live_doc(&snap.repo, snap.doc, snap.statuses) {
+                return;
+            }
+            Self::build_graph(rt.active(), &rt)
+        };
         let same_run = self.live_run_id == Some(snap.run_id)
             && self.live_repo.as_deref() == Some(snap.repo.as_str());
-        self.live_status = Some(live_snapshot_banner(&snap));
+        self.live_status = Some(banner);
         self.live_run_id = Some(snap.run_id);
         self.live_repo = Some(snap.repo.clone());
         self.live_run_ids = snap.run_ids;
         self.live_run_index = snap.run_index;
         self.live_total_runs = snap.total_runs;
         self.live_run_url = snap.html_url;
-
-        let (nodes, edges) = {
-            let mut rt = self.runtime.borrow_mut();
-            let live_slot = rt
-                .workflows
-                .iter()
-                .position(|w| w.title.starts_with(&format!("{} ·", snap.repo)));
-            let idx = if let Some(existing) = live_slot {
-                rt.workflows[existing] = snap.doc;
-                existing
-            } else {
-                rt.workflows.push(snap.doc);
-                rt.workflows.len() - 1
-            };
-            rt.active_index = idx;
-            rt.statuses = snap.statuses;
-            Self::build_graph(rt.active(), &rt)
-        };
+        if !same_run {
+            self.reveal_return = None;
+        }
 
         self.state.update(cx, |state, cx| {
             replace_live_graph(state, nodes, edges, same_run);
@@ -547,6 +683,16 @@ impl WorkflowsSpace {
     fn start_live_selection(&mut self, selection: RunSelection, cx: &mut Context<Self>) {
         self.simulating = false;
         self.sim_task = None;
+        // A deliberate live action exits the simulation before accepting snapshots.
+        if self.runtime.borrow().source() == WorkflowSource::Simulation {
+            let index = self
+                .runtime
+                .borrow()
+                .sources
+                .iter()
+                .position(|source| *source == WorkflowSource::Live);
+            self.load_workflow(index.unwrap_or(0), cx);
+        }
         self.live_polling = true;
         let repo = self.requested_repo(cx);
         self.live_status = Some(format!("Syncing live GitHub Actions run for {repo}…"));
@@ -625,11 +771,18 @@ impl WorkflowsSpace {
     }
 
     fn start_simulation(&mut self, cx: &mut Context<Self>) {
+        self.live_polling = false;
+        self.live_task = None;
+        self.live_run_id = None;
+        self.live_repo = None;
+        self.live_run_url = None;
+        self.live_run_ids.clear();
+        self.live_status = Some("SIMULATION · local copy; no changes are sent to GitHub".into());
+        self.reveal_return = None;
         self.simulating = true;
-        self.auto_approve_in_sim = true;
-        self.gate_wait_steps = 0;
         {
             let mut rt = self.runtime.borrow_mut();
+            rt.simulate_copy();
             let jobs = rt.active().jobs.clone();
             for job in &jobs {
                 let initial = match job.kind {
@@ -657,17 +810,7 @@ impl WorkflowsSpace {
     }
 
     fn approve_waiting_gates(&mut self, cx: &mut Context<Self>) {
-        let mut changed = false;
-        {
-            let mut rt = self.runtime.borrow_mut();
-            let ids: Vec<String> = rt.active().jobs.iter().map(|j| j.id.clone()).collect();
-            for id in ids {
-                if rt.status(&id) == JobStatus::WaitingApproval {
-                    rt.statuses.insert(id, JobStatus::Passed);
-                    changed = true;
-                }
-            }
-        }
+        let changed = self.runtime.borrow_mut().approve_simulated_gates();
         if changed {
             self.simulating = true;
             self.sync_edges_from_runtime(cx);
@@ -677,6 +820,9 @@ impl WorkflowsSpace {
     }
 
     fn step_simulation(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.runtime.borrow().source() != WorkflowSource::Simulation {
+            return false;
+        }
         let mut any_active = false;
         let mut changed = false;
 
@@ -704,17 +850,7 @@ impl WorkflowsSpace {
                         }
                         changed = true;
                     }
-                    JobStatus::WaitingApproval => {
-                        any_active = true;
-                        if self.auto_approve_in_sim {
-                            self.gate_wait_steps = self.gate_wait_steps.saturating_add(1);
-                            if self.gate_wait_steps >= 2 {
-                                rt.statuses.insert(job.id.clone(), JobStatus::Passed);
-                                self.gate_wait_steps = 0;
-                                changed = true;
-                            }
-                        }
-                    }
+                    JobStatus::WaitingApproval => {}
                     JobStatus::Queued => {
                         let deps_passed = job
                             .needs
@@ -741,6 +877,35 @@ impl WorkflowsSpace {
         any_active
     }
 
+    fn reveal_failed_job(&mut self, cx: &mut Context<Self>) {
+        let id = {
+            let rt = self.runtime.borrow();
+            failed_job_to_reveal(&rt, self.state.read(cx))
+        };
+        let Some(id) = id else { return };
+        self.state.update(cx, |state, cx| {
+            if self.reveal_return.is_none() {
+                self.reveal_return = Some(RevealReturn::capture(state));
+            }
+            reveal_job(state, &id);
+            cx.notify();
+        });
+        self.flow.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
+    fn return_from_reveal(&mut self, cx: &mut Context<Self>) {
+        let Some(location) = self.reveal_return.take() else {
+            return;
+        };
+        self.state.update(cx, |state, cx| {
+            location.restore(state);
+            cx.notify();
+        });
+        self.flow.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
     fn render_steps_inspector(&self, tokens: &Tokens, cx: &mut Context<Self>) -> AnyElement {
         let selected_id = self
             .state
@@ -755,7 +920,10 @@ impl WorkflowsSpace {
         };
         let status = rt.status(&job.id);
         let accent = status.accent();
-        let is_waiting = status == JobStatus::WaitingApproval;
+        let is_simulation = rt.source() == WorkflowSource::Simulation;
+        let is_waiting = is_simulation
+            && job.kind == NodeKind::ApprovalGate
+            && status == JobStatus::WaitingApproval;
 
         let needs_text = if job.needs.is_empty() {
             "none declared / unavailable".to_string()
@@ -836,78 +1004,47 @@ impl WorkflowsSpace {
             "JOB INSPECTOR"
         };
 
-        let mut passed_n = 0usize;
-        let mut running_n = 0usize;
-        let mut waiting_n = 0usize;
-        let mut failed_n = 0usize;
-        let mut queued_n = 0usize;
-        let mut unknown_n = 0usize;
-        let mut neutral_n = 0usize;
-        let mut skipped_n = 0usize;
-        for j in doc.jobs.iter().filter(|job| job.kind != NodeKind::Trigger) {
-            match rt.status(&j.id) {
-                JobStatus::Passed => passed_n += 1,
-                JobStatus::Running { .. } => running_n += 1,
-                JobStatus::WaitingApproval => waiting_n += 1,
-                JobStatus::Failed => failed_n += 1,
-                JobStatus::Queued => queued_n += 1,
-                JobStatus::Unknown => unknown_n += 1,
-                JobStatus::Neutral => neutral_n += 1,
-                JobStatus::Skipped => skipped_n += 1,
-            }
+        let mut summary_row = v_flex().gap_1();
+        for (label, count) in status_summary(&rt, self.show_empty_statuses) {
+            summary_row = summary_row.child(
+                h_flex()
+                    .justify_between()
+                    .text_xs()
+                    .text_color(tokens.fg)
+                    .child(label)
+                    .child(
+                        div()
+                            .w(px(32.0))
+                            .text_right()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(count.to_string()),
+                    ),
+            );
         }
-
-        let summary_pill = |glyph: &'static str, count: usize, color: u32| {
-            h_flex()
-                .items_center()
-                .gap_1()
-                .px_2()
-                .py_0p5()
-                .rounded_full()
-                .bg(tokens.bg)
-                .border_1()
-                .border_color(tokens.line)
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(color))
-                        .child(glyph),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(tokens.fg_strong)
-                        .child(format!("{count}")),
-                )
-        };
-
-        let mut summary_row = h_flex()
-            .items_center()
-            .flex_wrap()
-            .gap_1p5()
-            .child(summary_pill("✓", passed_n, ACCENT_EMERALD))
-            .child(summary_pill("●", running_n, ACCENT_BLUE))
-            .child(summary_pill("⏸", waiting_n, ACCENT_AMBER))
-            .child(summary_pill("○", queued_n, 0x64748b));
-        if failed_n > 0 {
-            summary_row = summary_row.child(summary_pill("✗", failed_n, ACCENT_ROSE));
-        }
-        for (status, count) in [
-            (JobStatus::Unknown, unknown_n),
-            (JobStatus::Neutral, neutral_n),
-            (JobStatus::Skipped, skipped_n),
-        ] {
-            if count > 0 {
-                summary_row =
-                    summary_row.child(summary_pill(status.glyph(), count, status.accent()));
-            }
-        }
+        summary_row = summary_row.child(
+            action::toolbar_button(
+                "wf-empty-statuses",
+                IconName::List,
+                if self.show_empty_statuses {
+                    "Hide empty statuses"
+                } else {
+                    "Show all statuses"
+                },
+                (Intent::Neutral, true),
+                cx,
+            )
+            .latched(self.show_empty_statuses)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.show_empty_statuses = !this.show_empty_statuses;
+                cx.notify();
+            })),
+        );
 
         let mut panel = v_flex()
+            .id("wf-steps-inspector")
             .w(px(296.0))
             .h_full()
+            .overflow_y_scroll()
             .p_3()
             .gap_3()
             .bg(tokens.pane)
@@ -1004,13 +1141,13 @@ impl WorkflowsSpace {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.approve_waiting_gates(cx);
                     }))
-                    .child("Approve & Deploy to Production"),
+                    .child("Approve simulated gate"),
             );
-        } else if job.kind == NodeKind::Job {
+        } else if is_simulation && job.kind == NodeKind::Job {
             let selected_job_id = job.id.clone();
             let (btn_label, btn_color, next_status) = match status {
                 JobStatus::Failed => (
-                    "Re-run Failed Job",
+                    "Re-run simulated job",
                     ACCENT_BLUE,
                     JobStatus::Running { progress: 15 },
                 ),
@@ -1034,10 +1171,13 @@ impl WorkflowsSpace {
                     .text_color(rgb(0xffffff))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.runtime
+                        if !this
+                            .runtime
                             .borrow_mut()
-                            .statuses
-                            .insert(selected_job_id.clone(), next_status);
+                            .set_simulated_job_status(&selected_job_id, next_status)
+                        {
+                            return;
+                        }
                         match next_status {
                             JobStatus::Running { .. } => {
                                 this.simulating = true;
@@ -1103,10 +1243,93 @@ fn live_snapshot_banner(snap: &LiveRunSnapshot) -> String {
     )
 }
 
+fn status_summary(rt: &SharedWorkflowRuntime, include_empty: bool) -> Vec<(&'static str, usize)> {
+    [
+        ("Failed", JobStatus::Failed),
+        ("Running", JobStatus::Running { progress: 0 }),
+        ("Waiting for approval", JobStatus::WaitingApproval),
+        ("Queued", JobStatus::Queued),
+        ("Passed", JobStatus::Passed),
+        ("Skipped", JobStatus::Skipped),
+        ("Neutral", JobStatus::Neutral),
+        ("Unknown", JobStatus::Unknown),
+    ]
+    .into_iter()
+    .filter_map(|(label, status)| {
+        let count = rt
+            .active()
+            .jobs
+            .iter()
+            .filter(|job| {
+                job.kind != NodeKind::Trigger
+                    && std::mem::discriminant(&rt.status(&job.id))
+                        == std::mem::discriminant(&status)
+            })
+            .count();
+        (include_empty || count > 0).then_some((label, count))
+    })
+    .collect()
+}
+
+fn job_is_visible(state: &FlowState, node: &FlowNode) -> bool {
+    let (width, height) = state
+        .canvas_size()
+        .unwrap_or((DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT));
+    let (node_width, node_height) = node.dimensions();
+    let x = state.viewport.x + node.position.x * state.viewport.zoom;
+    let y = state.viewport.y + node.position.y * state.viewport.zoom;
+    x >= 16.0
+        && y >= 16.0
+        && x + node_width * state.viewport.zoom <= width - 16.0
+        && y + node_height * state.viewport.zoom <= height - 16.0
+}
+
+fn failed_job_to_reveal(
+    rt: &SharedWorkflowRuntime,
+    state: &FlowState,
+) -> Option<gpui_flow::NodeId> {
+    rt.active()
+        .jobs
+        .iter()
+        .filter(|job| job.kind != NodeKind::Trigger && rt.status(&job.id) == JobStatus::Failed)
+        .filter_map(|job| state.get_node(&job.id.clone().into()))
+        .find(|node| !node.hidden && !job_is_visible(state, node))
+        .map(|node| node.id.clone())
+}
+
+fn reveal_job(state: &mut FlowState, id: &gpui_flow::NodeId) {
+    let Some(node) = state.get_node(id) else {
+        return;
+    };
+    let (width, height) = state
+        .canvas_size()
+        .unwrap_or((DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT));
+    let (node_width, node_height) = node.dimensions();
+    let zoom = state
+        .viewport
+        .zoom
+        .min((width - 32.0).max(1.0) / node_width)
+        .min((height - 32.0).max(1.0) / node_height)
+        .clamp(state.min_zoom, state.max_zoom);
+    let target = Viewport {
+        x: width / 2.0 - (node.position.x + node_width / 2.0) * zoom,
+        y: height / 2.0 - (node.position.y + node_height / 2.0) * zoom,
+        zoom,
+    };
+    for node in &mut state.nodes {
+        node.selected = &node.id == id;
+    }
+    for edge in &mut state.edges {
+        edge.selected = false;
+    }
+    state.focused_element = Some(gpui_flow::FocusedElement::Node(id.clone()));
+    state.animate_viewport_to(target, 180);
+}
+
 fn replace_live_graph(
     state: &mut FlowState,
     mut nodes: Vec<FlowNode>,
-    edges: Vec<FlowEdge>,
+    mut edges: Vec<FlowEdge>,
     same_run: bool,
 ) {
     if same_run
@@ -1144,15 +1367,26 @@ fn replace_live_graph(
                 None => node.selected = false,
             }
         }
-    } else {
-        state.set_viewport(Viewport {
-            x: 24.0,
-            y: 96.0,
-            zoom: 0.76,
-        });
+        for edge in &mut edges {
+            if let Some(previous) = state.edges.iter().find(|previous| previous.id == edge.id) {
+                edge.selected = previous.selected;
+                edge.waypoints = previous.waypoints.clone();
+            }
+        }
     }
+    let pan = state.pan_drag;
+    let transition = state.viewport_transition;
+    let focus = state.focused_element.clone();
     state.set_nodes(nodes);
     state.set_edges(edges);
+    if same_run {
+        state.pan_drag = pan;
+        state.viewport_transition = transition;
+        state.focused_element = focus.filter(|focus| match focus {
+            gpui_flow::FocusedElement::Node(id) => state.get_node(id).is_some(),
+            gpui_flow::FocusedElement::Edge(id) => state.edges.iter().any(|edge| &edge.id == id),
+        });
+    }
 }
 
 fn edge_visual_for_statuses(src: JobStatus, dst: JobStatus) -> (u32, bool) {
@@ -1344,21 +1578,61 @@ impl Render for WorkflowsSpace {
         let (title, subtitle) = {
             let rt = self.runtime.borrow();
             let doc = rt.active();
-            let sub = self.live_status.clone().unwrap_or_else(|| {
-                format!(
-                    "{} — click any job to inspect steps, Simulate Run, or Live Poll any GitHub repo.",
-                    doc.trigger_summary
-                )
-            });
+            let sub = self
+                .live_status
+                .clone()
+                .unwrap_or_else(|| match rt.source() {
+                    WorkflowSource::Simulation => {
+                        "SIMULATION · local copy; no changes are sent to GitHub".into()
+                    }
+                    WorkflowSource::Live => {
+                        format!("READ-ONLY · {} · polling paused", doc.trigger_summary)
+                    }
+                    WorkflowSource::Local => format!(
+                        "{} · Inspect a job, simulate a copy, or poll a GitHub run.",
+                        doc.trigger_summary
+                    ),
+                });
             (format!("GitHub Actions · {}", doc.title), sub)
         };
-        let banner = info_banner(&title, &subtitle, &tokens);
+        let mut banner = h_flex().items_center().flex_wrap().gap_2().child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(info_banner(&title, &subtitle, &tokens)),
+        );
+        if failed_job_to_reveal(&self.runtime.borrow(), self.state.read(cx)).is_some() {
+            banner = banner.child(
+                action::toolbar_button(
+                    "wf-reveal-failed",
+                    IconName::Search,
+                    "Reveal failed job and keep a return location",
+                    (Intent::Neutral, false),
+                    cx,
+                )
+                .label("Reveal failed job")
+                .on_click(cx.listener(|this, _, _, cx| this.reveal_failed_job(cx))),
+            );
+        }
+        if self.reveal_return.is_some() {
+            banner = banner.child(
+                action::toolbar_button(
+                    "wf-return",
+                    IconName::ArrowLeft,
+                    "Return to the view and selection from before revealing the failure",
+                    (Intent::Neutral, false),
+                    cx,
+                )
+                .label("Return")
+                .on_click(cx.listener(|this, _, _, cx| this.return_from_reveal(cx))),
+            );
+        }
 
         let canvas = canvas_shell(
             self.flow.clone(),
             self.controls.clone(),
             self.minimap.clone(),
-            Some(banner),
+            Some(banner.into_any_element()),
             &tokens,
         );
 
@@ -1450,8 +1724,6 @@ impl Dashboard for WorkflowsSpace {
             minimap,
             runtime,
             simulating: false,
-            auto_approve_in_sim: true,
-            gate_wait_steps: 0,
             sim_task: None,
             live_polling: false,
             live_run_index: 0,
@@ -1465,6 +1737,8 @@ impl Dashboard for WorkflowsSpace {
             repo_input,
             _repo_sub: repo_sub,
             show_inspector: true,
+            show_empty_statuses: false,
+            reveal_return: None,
         }
     }
 
@@ -1502,7 +1776,7 @@ impl Dashboard for WorkflowsSpace {
         let sim_label = if self.simulating {
             "Running…"
         } else {
-            "Simulate Run"
+            "Simulate copy"
         };
         let inspector_label = if self.show_inspector {
             "Hide Steps"
@@ -1513,7 +1787,7 @@ impl Dashboard for WorkflowsSpace {
         let sim_btn = action::toolbar_button(
             "wf-simulate",
             IconName::Play,
-            "Simulate a live wave-by-wave GitHub Actions workflow run",
+            "Simulate a local copy. Live runs are read-only; polling stops for the copy.",
             (Intent::Neutral, false),
             cx,
         )
@@ -1526,11 +1800,10 @@ impl Dashboard for WorkflowsSpace {
         let approve_btn = action::toolbar_button(
             "wf-approve",
             IconName::Check,
-            "Approve any waiting production deployment gate",
+            "Approve a waiting simulated gate. This does not approve anything on GitHub.",
             (Intent::Neutral, false),
             cx,
         )
-        .label("Approve Gate")
         .on_click(cx.listener(|this, _, _, cx| {
             this.approve_waiting_gates(cx);
         }));
@@ -1538,11 +1811,11 @@ impl Dashboard for WorkflowsSpace {
         let switch_btn = action::toolbar_button(
             "wf-switch",
             IconName::GitBranch,
-            "Cycle to the next workflow",
+            format!("Next workflow: {next_title}"),
             (Intent::Neutral, false),
             cx,
         )
-        .label(format!("Next: {next_title}"))
+        .label("Workflow")
         .on_click(cx.listener(move |this, _, _, cx| {
             this.load_workflow(next_idx, cx);
         }));
@@ -1550,11 +1823,10 @@ impl Dashboard for WorkflowsSpace {
         let inspector_btn = action::toolbar_button(
             "wf-inspector",
             IconName::PanelRight,
-            "Toggle the per-job Steps & YAML Inspector",
+            inspector_label,
             (Intent::Neutral, false),
             cx,
         )
-        .label(inspector_label)
         .latched(self.show_inspector)
         .on_click(cx.listener(|this, _, _, cx| {
             this.show_inspector = !this.show_inspector;
@@ -1568,7 +1840,6 @@ impl Dashboard for WorkflowsSpace {
             (Intent::Neutral, false),
             cx,
         )
-        .label("Fit View")
         .on_click(cx.listener(|this, _, _, cx| {
             this.state.update(cx, |s, cx| {
                 s.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
@@ -1630,7 +1901,10 @@ impl Dashboard for WorkflowsSpace {
             row = row.child(run_picker_btn);
         }
 
-        row = row.child(sim_btn).child(approve_btn);
+        row = row.child(sim_btn);
+        if self.runtime.borrow().has_waiting_simulated_gate() {
+            row = row.child(approve_btn);
+        }
 
         if let Some(disk_idx) = next_disk_idx {
             let disk_btn = action::toolbar_button(
@@ -1640,7 +1914,7 @@ impl Dashboard for WorkflowsSpace {
                 (Intent::Neutral, false),
                 cx,
             )
-            .label(format!("Disk YAML ({disk_count})"))
+            .label(format!("YAML ({disk_count})"))
             .latched(is_disk)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.load_workflow(disk_idx, cx);
@@ -1687,6 +1961,118 @@ impl Dashboard for WorkflowsSpace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simulation_is_a_separate_copy_without_live_step_results() {
+        let mut rt = SharedWorkflowRuntime::new(builtin_workflows(), 0);
+        rt.sources[0] = WorkflowSource::Live;
+        rt.workflows[0].jobs[1].steps[0].status = Some(JobStatus::Failed);
+        rt.simulate_copy();
+        assert_eq!(rt.source(), WorkflowSource::Simulation);
+        assert!(rt.active().title.starts_with("Simulation · "));
+        assert!(
+            rt.active()
+                .jobs
+                .iter()
+                .flat_map(|job| &job.steps)
+                .all(|step| step.status.is_none())
+        );
+        assert_eq!(
+            rt.workflows[0].jobs[1].steps[0].status,
+            Some(JobStatus::Failed)
+        );
+        assert_eq!(rt.sources[0], WorkflowSource::Live);
+        assert!(rt.has_waiting_simulated_gate());
+        rt.reset_statuses_for(0);
+        assert!(!rt.has_waiting_simulated_gate());
+        assert_eq!(rt.source(), WorkflowSource::Live);
+    }
+
+    #[test]
+    fn live_runs_reject_local_actions_and_polls_cannot_overwrite_a_simulation() {
+        let mut rt = SharedWorkflowRuntime::new(builtin_workflows(), 0);
+        let mut doc = rt.active().clone();
+        doc.title = "owner/repo · CI".into();
+        let statuses = rt.statuses.clone();
+        assert!(rt.apply_live_doc("owner/repo", doc.clone(), statuses.clone()));
+        assert!(!rt.approve_simulated_gates());
+        assert!(!rt.set_simulated_job_status("lint", JobStatus::Failed));
+        assert_eq!(rt.status("approval-gate"), JobStatus::WaitingApproval);
+        assert_eq!(rt.status("lint"), JobStatus::Passed);
+        rt.simulate_copy();
+        assert!(rt.set_simulated_job_status("lint", JobStatus::Failed));
+        assert!(rt.approve_simulated_gates());
+        assert!(!rt.apply_live_doc("owner/repo", doc, statuses));
+        assert_eq!(rt.source(), WorkflowSource::Simulation);
+        assert_eq!(rt.status("lint"), JobStatus::Failed);
+        assert_eq!(rt.status("approval-gate"), JobStatus::Passed);
+    }
+
+    #[test]
+    fn status_counts_name_active_categories_and_reveal_empty_categories_on_demand() {
+        let mut rt = SharedWorkflowRuntime::new(builtin_workflows(), 0);
+        rt.statuses.insert("lint".into(), JobStatus::Skipped);
+        assert_eq!(
+            status_summary(&rt, false),
+            vec![
+                ("Running", 1),
+                ("Waiting for approval", 1),
+                ("Queued", 1),
+                ("Passed", 3),
+                ("Skipped", 1),
+            ]
+        );
+        let all = status_summary(&rt, true);
+        assert_eq!(all.len(), 8);
+        assert!(all.contains(&("Failed", 0)));
+        assert_eq!(all.iter().map(|(_, count)| count).sum::<usize>(), 7);
+    }
+
+    #[test]
+    fn reveal_targets_only_offscreen_failures_and_return_restores_view_and_selection() {
+        let mut rt = SharedWorkflowRuntime::new(builtin_workflows(), 0);
+        rt.statuses.insert("lint".into(), JobStatus::Failed);
+        let (nodes, edges) = WorkflowsSpace::build_graph(rt.active(), &rt);
+        let mut state = FlowState::new(nodes, edges);
+        state.set_viewport(Viewport {
+            x: 0.0,
+            y: 120.0,
+            zoom: 1.0,
+        });
+        assert!(failed_job_to_reveal(&rt, &state).is_none());
+        rt.statuses
+            .insert("deploy-release".into(), JobStatus::Failed);
+        state.edges[0].selected = true;
+        state.focused_element = Some(gpui_flow::FocusedElement::Node("build-linux".into()));
+        let bookmark = RevealReturn::capture(&state);
+        let id = failed_job_to_reveal(&rt, &state).unwrap();
+        assert_eq!(id.as_ref(), "deploy-release");
+        reveal_job(&mut state, &id);
+        assert_eq!(state.selected_node_id(), Some(id.clone()));
+        assert!(state.edges.iter().all(|edge| !edge.selected));
+        assert_eq!(
+            state.focused_element,
+            Some(gpui_flow::FocusedElement::Node(id))
+        );
+        let transition = state.viewport_transition.unwrap();
+        assert_eq!(transition.duration_ms, 180);
+        state.step_viewport_transition(transition.started_at + Duration::from_millis(180));
+        let node = state.get_node(&"deploy-release".into()).unwrap();
+        assert!(job_is_visible(&state, node));
+        bookmark.restore(&mut state);
+        let transition = state.viewport_transition.unwrap();
+        state.step_viewport_transition(transition.started_at + Duration::from_millis(180));
+        assert_eq!(state.viewport.x, 0.0);
+        assert_eq!(state.viewport.y, 120.0);
+        assert_eq!(state.viewport.zoom, 1.0);
+        assert_eq!(state.selected_node_id(), Some("build-linux".into()));
+        assert!(state.edges[0].selected);
+        assert_eq!(
+            state.focused_element,
+            Some(gpui_flow::FocusedElement::Node("build-linux".into()))
+        );
+        assert_eq!(state.undo_depth(), 0);
+    }
 
     #[test]
     fn live_banner_exposes_unavailable_dependencies() {
@@ -1742,6 +2128,19 @@ mod tests {
             y: 142.0,
             zoom: 1.37,
         });
+        state.pan_drag = Some(gpui_flow::PanDragState {
+            start_mouse: (100.0, 80.0),
+            start_viewport: (-83.0, 142.0),
+        });
+        state.focused_element = Some(gpui_flow::FocusedElement::Node("build".into()));
+        state.animate_viewport_to(
+            Viewport {
+                x: -150.0,
+                y: 100.0,
+                zoom: 1.37,
+            },
+            180,
+        );
         replace_live_graph(
             &mut state,
             vec![
@@ -1754,6 +2153,12 @@ mod tests {
         assert_eq!(state.viewport.x, -83.0);
         assert_eq!(state.viewport.y, 142.0);
         assert_eq!(state.viewport.zoom, 1.37);
+        assert_eq!(state.pan_drag.unwrap().start_mouse, (100.0, 80.0));
+        assert!(state.viewport_transition.is_some());
+        assert_eq!(
+            state.focused_element,
+            Some(gpui_flow::FocusedElement::Node("build".into()))
+        );
         let node = state.get_node(&"build".into()).unwrap();
         assert!(node.selected);
         assert_eq!(node.position.x, 400.0);
@@ -1766,9 +2171,9 @@ mod tests {
             vec![],
             false,
         );
-        assert_eq!(state.viewport.x, 24.0);
-        assert_eq!(state.viewport.y, 96.0);
-        assert_eq!(state.viewport.zoom, 0.76);
+        assert_eq!(state.viewport.x, -83.0);
+        assert_eq!(state.viewport.y, 142.0);
+        assert_eq!(state.viewport.zoom, 1.37);
         assert!(!state.nodes[0].selected);
         assert_eq!(state.nodes[0].position.x, 20.0);
 
@@ -1780,8 +2185,8 @@ mod tests {
             vec![],
             false,
         );
-        assert_eq!(state.viewport.x, 10.0);
-        assert_eq!(state.viewport.y, 20.0);
-        assert_eq!(state.viewport.zoom, 1.0);
+        assert_eq!(state.viewport.x, -83.0);
+        assert_eq!(state.viewport.y, 142.0);
+        assert_eq!(state.viewport.zoom, 1.37);
     }
 }

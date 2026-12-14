@@ -1,0 +1,11 @@
+{
+  "title": "edge-types-light · Precision editor",
+  "panels": [
+    {
+      "image": "before.png"
+    },
+    {
+      "image": "after.png"
+    }
+  ]
+}

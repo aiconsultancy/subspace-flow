@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
+use crate::flow_space::flow_tokens;
 use gpui_flow::{
     BackgroundPattern, Controls, EdgeType, FlowEdge, FlowGraph, FlowNode, FlowState, HandleDef,
     HandlePosition, MarkerType, Minimap, Viewport,
@@ -19,7 +20,7 @@ use gpui_kit::{
 };
 use subspace_framework::dashboard::action::{self, Intent};
 use subspace_framework::dashboard::settings::BoardSettings;
-use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp, Tokens};
+use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp};
 use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
@@ -186,11 +187,7 @@ impl RgbChannels {
     }
 
     fn text_on_swatch(self) -> u32 {
-        if self.luminance_pct() > 54 {
-            0x0f172a
-        } else {
-            0xffffff
-        }
+        gpui_flow::readable_ink(self.hex_u32())
     }
 }
 
@@ -321,7 +318,7 @@ fn update_computed_edges(
 
 fn render_computed_node(node: &FlowNode, color: Option<RgbChannels>, cx: &App) -> AnyElement {
     let Some(color) = color else {
-        let tokens = Tokens::current(cx);
+        let tokens = flow_tokens(cx);
         return v_flex()
             .size_full()
             .p_3()
@@ -375,7 +372,7 @@ impl ComputingSpace {
             FlowNode::new("mixer", 340.0, 140.0)
                 .label("RGB Mixer")
                 .node_type("mixer")
-                .size(215.0, 128.0)
+                .size(215.0, 148.0)
                 .handles(vec![
                     HandleDef::target(HandlePosition::Left),
                     HandleDef::source(HandlePosition::Right),
@@ -542,7 +539,7 @@ fn render_channel_node(
     selected: bool,
     cx: &App,
 ) -> AnyElement {
-    let tokens = Tokens::current(cx);
+    let tokens = flow_tokens(cx);
     let bar_w = ((value as f32) / 255.0) * 165.0;
     v_flex()
         .size_full()
@@ -598,13 +595,13 @@ fn render_channel_node(
 }
 
 fn render_mixer_node(ch: RgbChannels, selected: bool, cx: &App) -> AnyElement {
-    let tokens = Tokens::current(cx);
+    let tokens = flow_tokens(cx);
     let mix = ch.hex_u32();
     v_flex()
         .size_full()
         .px_3()
-        .py_2p5()
-        .gap_2()
+        .py_2()
+        .gap_1()
         .rounded_lg()
         .bg(tokens.pane)
         .border_1()
@@ -654,7 +651,7 @@ fn render_mixer_node(ch: RgbChannels, selected: bool, cx: &App) -> AnyElement {
 }
 
 fn render_swatch_node(title: &str, ch: RgbChannels, selected: bool, cx: &App) -> AnyElement {
-    let tokens = Tokens::current(cx);
+    let tokens = flow_tokens(cx);
     let swatch = ch.hex_u32();
     let fg = ch.text_on_swatch();
     v_flex()

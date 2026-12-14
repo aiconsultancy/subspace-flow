@@ -7,8 +7,8 @@ use gpui_flow::{
 };
 use gpui_kit::{
     AnyElement, App, Div, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
-    KeyContext, MouseButton, OperatingSystem, ParentElement as _, SharedString, Styled as _, div,
-    px, rgb,
+    KeyContext, MouseButton, OperatingSystem, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, div, px, rgb,
 };
 use subspace_framework::dashboard::{DASHBOARD_CONTEXT, KeyHelp, Tokens};
 
@@ -28,12 +28,24 @@ pub const STANDARD_KEYS: &[KeyHelp] = &[
     KeyHelp::new("Cmd+Click", "Toggle multi-selection"),
     KeyHelp::new("Shift+Drag", "Box-select nodes"),
     KeyHelp::new("Cmd+A", "Select all nodes"),
-    KeyHelp::new("Tab / Shift+Tab", "Cycle visible keyboard focus across nodes & edges"),
+    KeyHelp::new(
+        "Tab / Shift+Tab",
+        "Cycle visible keyboard focus across nodes & edges",
+    ),
     KeyHelp::new("Enter / Space", "Toggle selection on focused element"),
     KeyHelp::new("Arrows / Shift+Arrows", "Nudge selected nodes (8px / 24px)"),
-    KeyHelp::new("Cmd+C / Cmd+V / Cmd+D", "Copy / Paste / Duplicate selection"),
+    KeyHelp::new(
+        "Cmd+C / Cmd+V / Cmd+D",
+        "Copy / Paste / Duplicate selection",
+    ),
     KeyHelp::new("Delete / Backspace", "Remove selected nodes and edges"),
     KeyHelp::new("Cmd+Z / Cmd+Shift+Z", "Undo / Redo"),
+    KeyHelp::new("Shift+H", "Reveal the last offscreen undo or redo"),
+    KeyHelp::new(
+        "Hold T",
+        "Trace dependencies · ← / → follows a link, Shift takes the last branch",
+    ),
+    KeyHelp::new("Shift+M", "Toggle reduced motion"),
     KeyHelp::new("Scroll / Drag", "Pan the canvas"),
     KeyHelp::new("Cmd+Scroll / Pinch", "Zoom toward cursor"),
     KeyHelp::new("Cmd+R", "Reset example graph"),
@@ -47,13 +59,31 @@ pub fn hsla_to_u32(color: Hsla) -> u32 {
     (r << 16) | (g << 8) | b
 }
 
+// Some themes use their accent as the strong foreground, even when it is
+// too pale for small text on cards. Keep the accent for rails and swatches.
+pub fn flow_tokens(cx: &App) -> Tokens {
+    let mut tokens = Tokens::current(cx);
+    let pane = hsla_to_u32(tokens.pane);
+    let readable = |ink| gpui_flow::contrast_ratio(hsla_to_u32(ink), pane) >= 4.5;
+    if !readable(tokens.fg) {
+        tokens.fg = rgb(gpui_flow::readable_ink(pane)).into();
+    }
+    if !readable(tokens.fg_strong) {
+        tokens.fg_strong = tokens.fg;
+    }
+    if !readable(tokens.muted) {
+        tokens.muted = tokens.fg;
+    }
+    tokens
+}
+
 pub fn sync_flow_theme(
     flow: &Entity<FlowGraph>,
     controls: &Entity<Controls>,
     minimap: &Entity<Minimap>,
     cx: &mut App,
 ) -> Tokens {
-    let tokens = Tokens::current(cx);
+    let tokens = flow_tokens(cx);
     let bg = hsla_to_u32(tokens.bg);
     let grid = hsla_to_u32(tokens.line);
     let node_bg = hsla_to_u32(tokens.pane);
@@ -127,50 +157,61 @@ pub fn render_accent_node(
     subtitle: Option<&str>,
     cx: &App,
 ) -> AnyElement {
-    let tokens = Tokens::current(cx);
+    let tokens = flow_tokens(cx);
     let mut body = div()
         .flex()
         .flex_col()
-        .gap_0p5()
+        .min_w_0()
         .child(
             div()
-                .text_xs()
-                .text_color(rgb(accent))
+                .text_size(px(9.0))
+                .line_height(px(11.0))
+                .text_color(tokens.muted)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(category.to_owned()),
         )
         .child(
             div()
-                .text_sm()
+                .text_size(px(12.0))
+                .line_height(px(15.0))
+                .truncate()
                 .text_color(tokens.fg_strong)
                 .font_weight(FontWeight::MEDIUM)
                 .child(node_display_label(node)),
         );
 
     if let Some(sub) = subtitle {
-        body = body.child(div().text_xs().text_color(tokens.muted).child(sub.to_owned()));
+        body = body.child(
+            div()
+                .text_size(px(10.0))
+                .line_height(px(12.0))
+                .truncate()
+                .text_color(tokens.muted)
+                .child(sub.to_owned()),
+        );
     }
 
     div()
         .flex()
         .flex_row()
+        .size_full()
         .items_center()
+        .gap(px(8.0))
+        .overflow_hidden()
         .child(
             div()
                 .w(px(3.0))
                 .self_stretch()
-                .rounded_l_sm()
+                .rounded(px(2.0))
                 .bg(rgb(accent))
-                .my(px(-8.0))
-                .ml(px(-16.0))
-                .mr(px(12.0)),
+                .flex_shrink_0(),
         )
         .child(body)
         .into_any_element()
 }
 
 /// Renders the standard flow canvas shell with bottom-left zoom controls,
-/// bottom-right minimap, and an optional top-left info banner.
+/// bottom-right minimap, and an optional measured header outside the canvas.
 pub fn canvas_shell(
     flow: Entity<FlowGraph>,
     controls: Entity<Controls>,
@@ -179,54 +220,57 @@ pub fn canvas_shell(
     tokens: &Tokens,
 ) -> Div {
     let mut root = div()
-        .relative()
+        .flex()
+        .flex_col()
         .flex_1()
         .size_full()
         .min_w_0()
         .min_h_0()
         .overflow_hidden()
-        .bg(tokens.bg)
-        .child(flow);
+        .bg(tokens.bg);
 
     if let Some(overlay) = banner {
         root = root.child(
             div()
-                .absolute()
-                .top(px(12.0))
-                .left(px(12.0))
+                .flex_shrink_0()
+                .px(px(12.0))
+                .py(px(8.0))
                 .child(overlay),
         );
     }
 
     root.child(
         div()
-            .absolute()
-            .bottom(px(16.0))
-            .left(px(16.0))
-            .child(controls),
-    )
-    .child(
-        div()
-            .absolute()
-            .bottom(px(16.0))
-            .right(px(16.0))
-            .child(minimap),
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(flow)
+            .child(
+                div()
+                    .absolute()
+                    .bottom(px(16.0))
+                    .left(px(16.0))
+                    .child(controls),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .bottom(px(16.0))
+                    .right(px(16.0))
+                    .child(minimap),
+            ),
     )
 }
 
-/// A compact floating info pill placed in the top-left of a flow canvas.
+/// Compact supporting context above the unobstructed canvas.
 pub fn info_banner(title: &str, detail: &str, tokens: &Tokens) -> AnyElement {
     div()
-        .px(px(12.0))
-        .py(px(8.0))
-        .rounded(px(8.0))
-        .bg(tokens.surface)
-        .border_1()
-        .border_color(tokens.line)
-        .shadow_sm()
         .flex()
-        .flex_col()
-        .gap_0p5()
+        .flex_wrap()
+        .items_baseline()
+        .gap_x(px(10.0))
+        .gap_y(px(2.0))
         .child(
             div()
                 .text_xs()
@@ -245,17 +289,20 @@ pub fn info_banner(title: &str, detail: &str, tokens: &Tokens) -> AnyElement {
 
 /// Renders a React Flow-style floating `<NodeToolbar />` pill anchored above a
 /// single selected node with Duplicate and Delete actions.
-pub fn render_node_toolbar(
-    node: &FlowNode,
-    state: &Entity<FlowState>,
-    cx: &mut App,
-) -> AnyElement {
-    let tokens = Tokens::current(cx);
+pub fn render_node_toolbar(node: &FlowNode, state: &Entity<FlowState>, cx: &mut App) -> AnyElement {
+    if !state.read(cx).interactive {
+        return div().into_any_element();
+    }
+    let tokens = flow_tokens(cx);
     let node_id = node.id.clone();
     let state_dup = state.clone();
     let state_del = state.clone();
     let dup_id = node_id.clone();
     let del_id = node_id.clone();
+    let edges = &state.read(cx).edges;
+    let can_bypass = node.deletable
+        && edges.iter().any(|e| e.target == node.id)
+        && edges.iter().any(|e| e.source == node.id);
 
     div()
         .flex()
@@ -269,101 +316,173 @@ pub fn render_node_toolbar(
         .border_1()
         .border_color(tokens.line)
         .shadow_md()
-        .child(
-            div()
-                .id("node-tb-duplicate")
-                .cursor_pointer()
-                .px(px(7.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(tokens.fg_strong)
-                .hover(|s| s.bg(tokens.button_hover))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    state_dup.update(cx, |s, cx| {
-                        let Some(orig) = s.get_node(&dup_id).filter(|_| s.interactive).cloned() else {
-                            return;
-                        };
-                        s.push_undo();
-                        let new_id = s.unique_id(&format!("{}-copy", orig.id));
-                        let mut cloned = orig;
-                        cloned.id = new_id;
-                        cloned.dragging = false;
-                        cloned.position =
-                            FlowPoint::new(cloned.position.x + 28.0, cloned.position.y + 28.0);
-                        for n in &mut s.nodes {
-                            n.selected = false;
-                        }
-                        cloned.selected = true;
-                        s.nodes.push(cloned);
-                        s.rebuild_lookup();
-                        cx.notify();
-                    });
-                })
-                .child("Duplicate"),
-        )
-        .child(div().w(px(1.0)).h(px(14.0)).bg(tokens.line))
-        .child({
+        .child(ReleaseActionButton {
+            id: "node-tb-duplicate",
+            label: "Duplicate",
+            ink: tokens.fg_strong,
+            on_activate: Box::new(move |_, cx| {
+                state_dup.update(cx, |s, cx| {
+                    let Some(orig) = s.get_node(&dup_id).filter(|_| s.interactive).cloned() else {
+                        return;
+                    };
+                    s.push_undo();
+                    let new_id = s.unique_id(&format!("{}-copy", orig.id));
+                    let mut cloned = orig;
+                    cloned.id = new_id;
+                    cloned.dragging = false;
+                    cloned.position =
+                        FlowPoint::new(cloned.position.x + 28.0, cloned.position.y + 28.0);
+                    for n in &mut s.nodes {
+                        n.selected = false;
+                    }
+                    for e in &mut s.edges {
+                        e.selected = false;
+                    }
+                    s.focused_element = Some(gpui_flow::FocusedElement::Node(cloned.id.clone()));
+                    cloned.selected = true;
+                    s.nodes.push(cloned);
+                    s.rebuild_lookup();
+                    cx.notify();
+                });
+            }),
+        })
+        .children(can_bypass.then(|| div().w(px(1.0)).h(px(14.0)).bg(tokens.line)))
+        .children(can_bypass.then(|| {
             let state_bypass = state.clone();
             let bypass_id = node.id.clone();
-            div()
-                .id("node-tb-bypass")
-                .cursor_pointer()
-                .px(px(7.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(ACCENT_AMBER))
-                .hover(|s| s.bg(tokens.button_hover))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            ReleaseActionButton {
+                id: "node-tb-bypass",
+                label: "Bypass",
+                ink: tokens.fg_strong,
+                on_activate: Box::new(move |_, cx| {
                     state_bypass.update(cx, |s, cx| {
                         if s.delete_node_reconnect(&bypass_id) {
                             cx.notify();
                         }
                     });
-                })
-                .child("Bypass")
-        })
-        .child(div().w(px(1.0)).h(px(14.0)).bg(tokens.line))
-        .child(
-            div()
-                .id("node-tb-delete")
-                .cursor_pointer()
-                .px(px(7.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(ACCENT_ROSE))
-                .hover(|s| s.bg(tokens.button_hover))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    state_del.update(cx, |s, cx| {
-                        if s.delete_node(&del_id) {
-                            cx.notify();
-                        }
-                    });
-                })
-                .child("Delete"),
+                }),
+            }
+        }))
+        .children(
+            node.deletable
+                .then(|| div().w(px(1.0)).h(px(14.0)).bg(tokens.line)),
         )
+        .children(node.deletable.then(|| ReleaseActionButton {
+            id: "node-tb-delete",
+            label: "Delete",
+            ink: tokens.fg_strong,
+            on_activate: Box::new(move |_, cx| {
+                state_del.update(cx, |s, cx| {
+                    if s.delete_node(&del_id) {
+                        cx.notify();
+                    }
+                });
+            }),
+        }))
         .into_any_element()
 }
 
+struct ToolbarPress {
+    armed: bool,
+    focus: gpui_kit::FocusHandle,
+}
+
+#[derive(gpui_kit::IntoElement)]
+struct ReleaseActionButton {
+    id: &'static str,
+    label: &'static str,
+    ink: Hsla,
+    on_activate: Box<dyn Fn(&mut gpui_kit::Window, &mut App)>,
+}
+
+impl gpui_kit::RenderOnce for ReleaseActionButton {
+    fn render(self, window: &mut gpui_kit::Window, cx: &mut App) -> impl gpui_kit::IntoElement {
+        let tokens = Tokens::current(cx);
+        let press = window.use_keyed_state(self.id, cx, |_, cx| ToolbarPress {
+            armed: false,
+            focus: cx.focus_handle(),
+        });
+        let focus = press.read(cx).focus.clone();
+        let press_down = press.clone();
+        let press_escape = press.clone();
+        div()
+            .id(self.id)
+            .role(gpui_kit::Role::Button)
+            .aria_label(self.label)
+            .track_focus(&focus)
+            .tab_stop(true)
+            .cursor_pointer()
+            .px(px(7.0))
+            .py(px(2.0))
+            .rounded(px(4.0))
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(self.ink)
+            .hover(|s| s.bg(tokens.button_hover))
+            .focus_visible(|s| s.bg(tokens.button_hover))
+            .active(|s| s.bg(tokens.line))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                window.focus(&focus, cx);
+                press_down.update(cx, |press, _| press.armed = true);
+                cx.stop_propagation();
+            })
+            .on_key_down(move |event, _, cx| {
+                if event.keystroke.key == "escape" {
+                    press_escape.update(cx, |press, _| press.armed = false);
+                    cx.stop_propagation();
+                }
+            })
+            .on_click(move |event, window, cx| {
+                let armed = press.update(cx, |press, _| std::mem::take(&mut press.armed));
+                let native_activation = match event {
+                    gpui_kit::ClickEvent::Keyboard(_) | gpui_kit::ClickEvent::Touch(_) => true,
+                    gpui_kit::ClickEvent::Mouse(_) => false,
+                };
+                if armed || native_activation {
+                    (self.on_activate)(window, cx);
+                }
+                cx.stop_propagation();
+            })
+            .child(self.label)
+    }
+}
+
 /// Renders a floating Subspace-styled EdgeToolbar above a single selected edge
-/// midpoint (`Anim`, `Pulse`, `Dash`, `Delete`).
+/// midpoint. All actions commit on release and undo as a single edit.
 pub fn render_edge_toolbar(
     edge: &gpui_flow::FlowEdge,
     state: &Entity<FlowState>,
     cx: &mut App,
 ) -> AnyElement {
-    let tokens = Tokens::current(cx);
-    let edge_id_anim = edge.id.clone();
-    let edge_id_pulse = edge.id.clone();
+    let tokens = flow_tokens(cx);
+    if !state.read(cx).interactive {
+        return div().into_any_element();
+    }
     let edge_id_del = edge.id.clone();
-    let state_anim = state.clone();
-    let state_pulse = state.clone();
     let state_del = state.clone();
+    let toggle = |id, label, active, edit: fn(&mut gpui_flow::FlowEdge)| {
+        let state = state.clone();
+        let edge_id = edge.id.clone();
+        div()
+            .rounded(px(4.0))
+            .bg(if active {
+                tokens.button_on
+            } else {
+                tokens.surface
+            })
+            .child(ReleaseActionButton {
+                id,
+                label,
+                ink: tokens.fg,
+                on_activate: Box::new(move |_, cx| {
+                    state.update(cx, |s, cx| {
+                        if crate::inspector::edit_edge(s, &edge_id, edit) {
+                            cx.notify();
+                        }
+                    });
+                }),
+            })
+    };
 
     div()
         .flex()
@@ -374,117 +493,62 @@ pub fn render_edge_toolbar(
         .rounded(px(6.0))
         .bg(tokens.surface)
         .border_1()
-        .border_color(rgb(ACCENT_BLUE))
+        .border_color(tokens.line)
         .shadow_md()
-        .child(
-            div()
-                .id("edge-tb-anim")
-                .cursor_pointer()
-                .px(px(6.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if edge.animated {
-                    rgb(ACCENT_BLUE).into()
-                } else {
-                    tokens.fg_strong
-                })
-                .hover(|s| s.bg(tokens.button_hover))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    state_anim.update(cx, |s, cx| {
-                        if let Some(e) = s.get_edge_mut(&edge_id_anim) {
-                            e.animated = !e.animated;
-                        }
-                        cx.notify();
-                    });
-                })
-                .child("Anim"),
-        )
-        .child(div().w(px(1.0)).h(px(12.0)).bg(tokens.line))
-        .child(
-            div()
-                .id("edge-tb-pulse")
-                .cursor_pointer()
-                .px(px(6.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if edge.particle {
-                    rgb(ACCENT_CYAN).into()
-                } else {
-                    tokens.fg_strong
-                })
-                .hover(|s| s.bg(tokens.button_hover))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    state_pulse.update(cx, |s, cx| {
-                        if let Some(e) = s.get_edge_mut(&edge_id_pulse) {
-                            e.particle = !e.particle;
-                        }
-                        cx.notify();
-                    });
-                })
-                .child("Pulse"),
-        )
+        .child(toggle("edge-tb-anim", "Animate", edge.animated, |e| {
+            e.animated = !e.animated
+        }))
+        .child(toggle("edge-tb-pulse", "Pulse", edge.particle, |e| {
+            e.particle = !e.particle
+        }))
         .child(div().w(px(1.0)).h(px(12.0)).bg(tokens.line))
         .child({
             let edge_id_wp = edge.id.clone();
             let state_wp = state.clone();
             let has_wp = !edge.waypoints.is_empty();
-            div()
-                .id("edge-tb-waypoint")
-                .cursor_pointer()
-                .px(px(6.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(ACCENT_AMBER))
-                .hover(|s| s.bg(tokens.button_hover))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            ReleaseActionButton {
+                id: "edge-tb-waypoint",
+                label: if has_wp { "Clear Bend" } else { "+ Bend" },
+                ink: tokens.fg,
+                on_activate: Box::new(move |_, cx| {
                     state_wp.update(cx, |s, cx| {
+                        if !s.interactive {
+                            return;
+                        }
                         if has_wp {
                             s.clear_edge_waypoints(&edge_id_wp);
                         } else if let Some(e) = s.edges.iter().find(|e| e.id == edge_id_wp)
-                            && let (Some(src), Some(dst)) =
-                                (s.get_node(&e.source), s.get_node(&e.target))
+                            && let Some((x, y)) =
+                                gpui_flow::edges::compute_edge_label_position(s, e)
                         {
-                            let mid = FlowPoint::new(
-                                (src.position.x + dst.position.x) * 0.5 + 80.0,
-                                (src.position.y + dst.position.y) * 0.5 - 24.0,
-                            );
+                            let mid = s.viewport.screen_to_flow(x, y - 24.);
                             s.add_edge_waypoint(&edge_id_wp, mid);
                         }
                         cx.notify();
                     });
-                })
-                .child(if has_wp { "Clear Bend" } else { "+ Bend" })
+                }),
+            }
         })
-        .child(div().w(px(1.0)).h(px(12.0)).bg(tokens.line))
-        .child(
-            div()
-                .id("edge-tb-delete")
-                .cursor_pointer()
-                .px(px(6.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(ACCENT_ROSE))
-                .hover(|s| s.bg(tokens.button_hover))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    state_del.update(cx, |s, cx| {
-                        if !s.interactive || !s.edges.iter().any(|edge| edge.id == edge_id_del && edge.deletable) {
-                            return;
-                        }
-                        s.push_undo();
-                        s.edges.retain(|e| e.id != edge_id_del);
-                        cx.notify();
-                    });
-                })
-                .child("Delete"),
-        )
+        .children(edge.deletable.then(|| ReleaseActionButton {
+            id: "edge-tb-delete",
+            label: "Delete",
+            ink: tokens.fg,
+            on_activate: Box::new(move |_, cx| {
+                state_del.update(cx, |s, cx| {
+                    if !s.interactive
+                        || !s
+                            .edges
+                            .iter()
+                            .any(|edge| edge.id == edge_id_del && edge.deletable)
+                    {
+                        return;
+                    }
+                    s.push_undo();
+                    s.edges.retain(|e| e.id != edge_id_del);
+                    cx.notify();
+                });
+            }),
+        }))
         .into_any_element()
 }
 
@@ -496,7 +560,7 @@ pub fn render_context_menu(
     state: &Entity<FlowState>,
     cx: &mut App,
 ) -> AnyElement {
-    let tokens = Tokens::current(cx);
+    let tokens = flow_tokens(cx);
     let mut panel = div()
         .flex()
         .flex_col()
@@ -640,7 +704,6 @@ pub fn render_context_menu(
     panel.into_any_element()
 }
 
-
 fn menu_row(
     id: &'static str,
     label: &'static str,
@@ -663,8 +726,10 @@ fn menu_row(
         .font_weight(FontWeight::MEDIUM)
         .text_color(text_color)
         .hover(|s| s.bg(tokens.button_hover))
-        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, _, cx| {
             on_press(cx);
+            cx.stop_propagation();
         })
         .child(label)
         .child(div().text_xs().text_color(tokens.muted).child(shortcut))
@@ -676,10 +741,16 @@ mod tests {
     use gpui_flow::{FlowEdge, FlowNode, FlowState};
 
     fn sample_state() -> FlowState {
-        let mut a = FlowNode::new("a", 0.0, 0.0).label("Alpha").size(140.0, 50.0);
+        let mut a = FlowNode::new("a", 0.0, 0.0)
+            .label("Alpha")
+            .size(140.0, 50.0);
         a.selected = true;
-        let b = FlowNode::new("b", 220.0, 40.0).label("Beta").size(140.0, 50.0);
-        let c = FlowNode::new("c", 500.0, 80.0).label("Gamma").size(140.0, 50.0);
+        let b = FlowNode::new("b", 220.0, 40.0)
+            .label("Beta")
+            .size(140.0, 50.0);
+        let c = FlowNode::new("c", 500.0, 80.0)
+            .label("Gamma")
+            .size(140.0, 50.0);
         let e1 = FlowEdge::new("e1", "a", "b");
         let e2 = FlowEdge::new("e2", "b", "c");
         FlowState::new(vec![a, b, c], vec![e1, e2])
@@ -762,7 +833,9 @@ mod tests {
         s.get_node_mut(&"c".into()).unwrap().selected = true;
         assert!(s.fit_selection(40.0, 800.0, 600.0));
         // Node "c" is at (500, 80) with size (140, 50) -> center (570, 105)
-        let center_screen = s.viewport.flow_to_screen(gpui_flow::FlowPoint::new(570.0, 105.0));
+        let center_screen = s
+            .viewport
+            .flow_to_screen(gpui_flow::FlowPoint::new(570.0, 105.0));
         assert!((center_screen.0 - 400.0).abs() < 0.5);
         assert!((center_screen.1 - 300.0).abs() < 0.5);
     }
@@ -794,7 +867,10 @@ mod tests {
         };
         assert!(s.is_valid_connection(&conn1));
         s.add_edge_from_connection(&conn1, "e-ab");
-        assert_eq!(s.handle_connection_count(&"b".into(), &Some("in".into())), 1);
+        assert_eq!(
+            s.handle_connection_count(&"b".into(), &Some("in".into())),
+            1
+        );
 
         // Second connection into b's max_connections(1) handle must be rejected
         let conn2 = Connection {
@@ -857,15 +933,36 @@ mod tests {
 
         let mut s = sample_state();
         // 3 nodes (a, b, c) + 2 edges (e1, e2) = 5 focusable items
-        assert_eq!(s.focus_next_element(false), Some(FocusedElement::Node("a".into())));
-        assert_eq!(s.focus_next_element(false), Some(FocusedElement::Node("b".into())));
-        assert_eq!(s.focus_next_element(false), Some(FocusedElement::Node("c".into())));
-        assert_eq!(s.focus_next_element(false), Some(FocusedElement::Edge("e1".into())));
-        assert_eq!(s.focus_next_element(false), Some(FocusedElement::Edge("e2".into())));
+        assert_eq!(
+            s.focus_next_element(false),
+            Some(FocusedElement::Node("a".into()))
+        );
+        assert_eq!(
+            s.focus_next_element(false),
+            Some(FocusedElement::Node("b".into()))
+        );
+        assert_eq!(
+            s.focus_next_element(false),
+            Some(FocusedElement::Node("c".into()))
+        );
+        assert_eq!(
+            s.focus_next_element(false),
+            Some(FocusedElement::Edge("e1".into()))
+        );
+        assert_eq!(
+            s.focus_next_element(false),
+            Some(FocusedElement::Edge("e2".into()))
+        );
         // Wraps back to first node
-        assert_eq!(s.focus_next_element(false), Some(FocusedElement::Node("a".into())));
+        assert_eq!(
+            s.focus_next_element(false),
+            Some(FocusedElement::Node("a".into()))
+        );
         // Reverse wraps back to last edge
-        assert_eq!(s.focus_next_element(true), Some(FocusedElement::Edge("e2".into())));
+        assert_eq!(
+            s.focus_next_element(true),
+            Some(FocusedElement::Edge("e2".into()))
+        );
         // Enter/Space toggles selection on focused edge
         assert!(s.toggle_focused_selection());
         assert!(!s.edges[1].selected);
@@ -892,13 +989,15 @@ mod tests {
         );
         let started = s.viewport_transition.unwrap().started_at;
         // Midpoint at 100ms (t = 0.5, ease = 1 - 0.5^3 = 0.875)
-        let still_going = s.step_viewport_transition(started + std::time::Duration::from_millis(100));
+        let still_going =
+            s.step_viewport_transition(started + std::time::Duration::from_millis(100));
         assert!(still_going);
         assert!((s.viewport.x - 175.0).abs() < 1.0);
         assert!((s.viewport.zoom - 1.4375).abs() < 0.01);
 
         // Completion at 250ms
-        let still_going = s.step_viewport_transition(started + std::time::Duration::from_millis(250));
+        let still_going =
+            s.step_viewport_transition(started + std::time::Duration::from_millis(250));
         assert!(!still_going);
         assert!(s.viewport_transition.is_none());
         assert_eq!(s.viewport.x, 200.0);
@@ -939,7 +1038,8 @@ mod tests {
         assert_eq!(hits, vec![gpui_flow::NodeId::from("b")]);
 
         // Temporary edges can be added and cleared cleanly
-        s.edges.push(FlowEdge::new("tmp-1", "a", "c").temporary(true));
+        s.edges
+            .push(FlowEdge::new("tmp-1", "a", "c").temporary(true));
         assert_eq!(s.clear_temporary_edges(), 1);
         assert!(s.edges.iter().all(|e| !e.temporary));
 

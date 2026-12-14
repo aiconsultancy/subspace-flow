@@ -12,7 +12,7 @@ Native macOS graph editor demos built on **Subspace Framework** and **[gpui-flow
 |---|---|---|---|
 | 1 | **Overview** (`overview`) | Overview, Background, Controls, MiniMap, NodeToolbar, Context Menu | Mixed nodes, animated/dashed edges, pattern switcher, properties inspector, floating `NodeToolbar`, right-click `Context Menu` |
 | 2 | **Custom Nodes** (`custom-nodes`) | Custom Node, Color Selector, Turbo Flow | Bespoke GPUI node renderers, live accent propagation across nodes & edges |
-| 3 | **Edge Types** (`edge-types`) | Edge Types, Markers, Floating Edges, Reconnectable Edges, Edge with Button | Bezier / SmoothStep / Straight, start/end markers (`ArrowClosed`, `ArrowOpen`, `Diamond`), draggable reconnect rings, floating perimeter edges, inline `×` delete button |
+| 3 | **Edge Types** (`edge-types`) | Edge Types, Markers, Floating Edges, Reconnectable Edges, Edge with Button | Bezier / SmoothStep / Straight, start/end markers (`ArrowClosed`, `ArrowOpen`, `Diamond`), draggable reconnect rings, floating perimeter edges and undoable inspector edits |
 | 4 | **Auto Layout** (`layout`) | Hierarchical Layout | Re-layout the edited graph in four directions, including graphs with cycles |
 | 5 | **Force Layout** (`force`) | d3-force, Node Collisions | Live force-directed spring/repulsion physics + AABB collision avoidance + floating edges |
 | 6 | **Subflows** (`subflows`) | Sub Flows, Node Resizer | Parent-child group dragging (`FlowNode::parent`), background group z-ordering, interactive corner/grip node resizer |
@@ -24,6 +24,14 @@ Native macOS graph editor demos built on **Subspace Framework** and **[gpui-flow
 | 12 | **Connection Rules** (`validation`) | Validation | Strongly-typed ports (`JSON`, `NUMBER`, `STRING`, `BOOLEAN`), DAG cycle guard, live validation log |
 | 13 | **Whiteboard** (`whiteboard`) | Diagramming | Drag, resize, and connect shapes; open and export Excalidraw files or Mermaid flowcharts; preview conversion losses before applying an import |
 | 14 | **Max Patcher** (`max-patcher`) | Patch-cord Editor | Live control-message and audio-signal visualization that follows supported patch cords |
+
+## Editing shortcuts
+
+- **Hold T** on a selected node to trace dependencies. Use **← / →** to follow a link. Hold Shift for the last branch.
+- Hold **Option** while moving nodes to suspend snapping and proximity connections. **Escape** cancels a drag, resize, bend or connection.
+- **Shift+H** reveals the last offscreen undo or redo. **Shift+M** toggles reduced motion.
+- In Whiteboard, select a conversion warning, choose an affected object and hold **Space** to see the original at the same zoom and position.
+- In Workflows, **Simulate copy** runs locally. Live statuses stay read-only. Reveal a failed job and return to your previous view without stopping polling.
 
 ## Quickstart
 

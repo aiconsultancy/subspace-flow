@@ -190,8 +190,8 @@ impl ValidationSpace {
             target_handle: None,
         };
         let mut entry: Option<LogEntry> = None;
-        self.state.update(cx, |state, cx| {
-            match Self::validate(&conn, state) {
+        self.state
+            .update(cx, |state, cx| match Self::validate(&conn, state) {
                 Ok(port_type) => {
                     let already = state
                         .edges
@@ -229,8 +229,7 @@ impl ValidationSpace {
                         message: format!("Rejected {src} → {dst}: {reason}"),
                     });
                 }
-            }
-        });
+            });
         if let Some(ev) = entry {
             let mut log = self.log.borrow_mut();
             log.insert(0, ev);
@@ -285,12 +284,7 @@ impl ValidationSpace {
                             .text_color(rgb(color))
                             .child(glyph),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(tokens.fg)
-                            .child(item.message),
-                    ),
+                    .child(div().text_xs().text_color(tokens.fg).child(item.message)),
             );
         }
 
@@ -431,8 +425,7 @@ impl Render for ValidationSpace {
 impl Dashboard for ValidationSpace {
     const ID: &'static str = ID;
     const TITLE: &'static str = "Connection Rules";
-    const DESCRIPTION: &'static str =
-        "Typed port connection validation and cycle detection inspired by React Flow's Validation example";
+    const DESCRIPTION: &'static str = "Typed port connection validation and cycle detection inspired by React Flow's Validation example";
 
     fn settings() -> BoardSettings {
         BoardSettings {
@@ -464,7 +457,8 @@ impl Dashboard for ValidationSpace {
             FlowGraph::new(state.clone(), cx)
                 .no_node_chrome()
                 .bg_pattern(BackgroundPattern::Dots)
-                .validate_connection(move |conn, state| {
+                .validate_connection(|conn, state| ValidationSpace::validate(conn, state).is_ok())
+                .on_connection_attempt(move |conn, state| {
                     let ok = ValidationSpace::validate(conn, state);
                     let entry = match ok {
                         Ok(pt) => LogEntry {
@@ -487,7 +481,6 @@ impl Dashboard for ValidationSpace {
                     let mut entries = log_for_val.borrow_mut();
                     entries.insert(0, entry);
                     entries.truncate(8);
-                    ok.is_ok()
                 })
                 .node_renderer("port_json", |node, _w, cx| {
                     render_typed_port_node(node, PortType::Json, cx)

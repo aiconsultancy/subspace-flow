@@ -787,7 +787,10 @@ impl MaxPatcherSpace {
             s.push_undo();
             s.set_nodes(nodes);
             s.set_edges(edges);
-            s.fit_view(48.0, DEFAULT_FIT_WIDTH - 220.0, DEFAULT_FIT_HEIGHT);
+            let (width, height) = s
+                .canvas_size()
+                .unwrap_or((DEFAULT_FIT_WIDTH - 220.0, DEFAULT_FIT_HEIGHT));
+            s.fit_view(48.0, width, height);
             cx.notify();
         });
         self.toast_message = "Reset Max/MSP patcher".into();
@@ -1207,7 +1210,7 @@ impl Render for MaxPatcherSpace {
         let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
         let banner = info_banner(
             "Cycling '74 Max / MSP Patcher",
-            "Wire-driven simulation, no audio. Hot bangs/numbers and audio/gain cords are live. Fixed 450ms clock; other cold control rewiring and unsupported objects are not simulated. Feedback stops at repeated nodes on each message path.",
+            "Simulation · no audio · 450 ms clock. Hot control and audio/gain cords are live; other cold inlets are not simulated.",
             &tokens,
         );
 
@@ -1298,7 +1301,9 @@ impl Dashboard for MaxPatcherSpace {
         });
 
         let controls = cx.new(|_| {
-            Controls::new(state.clone()).container_size(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
+            Controls::new(state.clone())
+                .container_size(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
+                .fit_on_mount(48.0)
         });
         let minimap = cx.new(|_| {
             Minimap::new(state.clone()).container_bounds(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
