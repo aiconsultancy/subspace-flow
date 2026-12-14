@@ -171,7 +171,7 @@ impl ValidationSpace {
         let dst_type = PortType::from_node_type(dst.node_type.as_deref());
         if src_type != dst_type {
             return Err(format!(
-                "Type mismatch: {} → {} blocked",
+                "Cannot connect {} to {}",
                 src_type.label(),
                 dst_type.label()
             ));
@@ -226,7 +226,7 @@ impl ValidationSpace {
                 Err(reason) => {
                     entry = Some(LogEntry {
                         allowed: false,
-                        message: format!("Rejected {src} → {dst}: {reason}"),
+                        message: reason,
                     });
                 }
             });
@@ -284,7 +284,14 @@ impl ValidationSpace {
                             .text_color(rgb(color))
                             .child(glyph),
                     )
-                    .child(div().text_xs().text_color(tokens.fg).child(item.message)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(tokens.fg)
+                            .child(item.message),
+                    ),
             );
         }
 
@@ -355,7 +362,7 @@ fn creates_cycle(state: &FlowState, src: &gpui_flow::NodeId, dst: &gpui_flow::No
 }
 
 fn render_typed_port_node(node: &FlowNode, port_type: PortType, cx: &App) -> AnyElement {
-    let tokens = Tokens::current(cx);
+    let tokens = crate::flow_space::flow_tokens(cx);
     let accent = port_type.accent();
     v_flex()
         .size_full()
@@ -376,7 +383,7 @@ fn render_typed_port_node(node: &FlowNode, port_type: PortType, cx: &App) -> Any
             div()
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(accent))
+                .text_color(tokens.fg)
                 .child(port_type.label()),
         )
         .child(
@@ -470,12 +477,9 @@ impl Dashboard for ValidationSpace {
                                 pt.label()
                             ),
                         },
-                        Err(ref reason) => LogEntry {
+                        Err(reason) => LogEntry {
                             allowed: false,
-                            message: format!(
-                                "Rejected {} → {}: {reason}",
-                                conn.source, conn.target
-                            ),
+                            message: reason,
                         },
                     };
                     let mut entries = log_for_val.borrow_mut();
