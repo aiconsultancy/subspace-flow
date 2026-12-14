@@ -765,67 +765,47 @@ impl Dashboard for ComputingSpace {
             flow_state
         });
 
-        let ch_r = channels.clone();
-        let ch_g = channels.clone();
-        let ch_b = channels.clone();
-        let values_mix = values.clone();
-        let values_pri = values.clone();
-        let values_comp = values.clone();
+        let inputs = channels.clone();
+        let outputs = values.clone();
+        let graph = state.clone();
 
         let flow = cx.new(|cx| {
             FlowGraph::new(state.clone(), cx)
+                .no_node_chrome()
                 .bg_pattern(BackgroundPattern::Dots)
-                .node_renderer("chan_r", move |node, _w, cx| {
-                    render_channel_node(
-                        "Red Channel",
-                        ch_r.borrow().r,
-                        ACCENT_ROSE,
-                        node.selected,
-                        cx,
-                    )
-                })
-                .node_renderer("chan_g", move |node, _w, cx| {
-                    render_channel_node(
-                        "Green Channel",
-                        ch_g.borrow().g,
-                        ACCENT_EMERALD,
-                        node.selected,
-                        cx,
-                    )
-                })
-                .node_renderer("chan_b", move |node, _w, cx| {
-                    render_channel_node(
-                        "Blue Channel",
-                        ch_b.borrow().b,
-                        ACCENT_BLUE,
-                        node.selected,
-                        cx,
-                    )
-                })
-                .node_renderer("mixer", move |node, _w, cx| {
-                    render_computed_node(
-                        node,
-                        values_mix.borrow().get(node.id.as_ref()).copied().flatten(),
-                        cx,
-                    )
-                })
-                .node_renderer("swatch_primary", move |node, _w, cx| {
-                    render_computed_node(
-                        node,
-                        values_pri.borrow().get(node.id.as_ref()).copied().flatten(),
-                        cx,
-                    )
-                })
-                .node_renderer("swatch_complement", move |node, _w, cx| {
-                    render_computed_node(
-                        node,
-                        values_comp
-                            .borrow()
-                            .get(node.id.as_ref())
-                            .copied()
-                            .flatten(),
-                        cx,
-                    )
+                .default_renderer(move |node, _w, cx| {
+                    let inputs = inputs.borrow();
+                    let channel = match node.node_type.as_deref() {
+                        Some("chan_r") => Some(("R", inputs.r, ACCENT_ROSE)),
+                        Some("chan_g") => Some(("G", inputs.g, ACCENT_EMERALD)),
+                        Some("chan_b") => Some(("B", inputs.b, ACCENT_BLUE)),
+                        _ => None,
+                    };
+                    let output = outputs.borrow().get(node.id.as_ref()).copied().flatten();
+                    let zoom = graph.read(cx).viewport.zoom;
+                    if zoom < 0.9 {
+                        let (fill, label) = match (channel, output) {
+                            (Some((name, value, color)), _) => (color, format!("{name} {value}")),
+                            (None, Some(color)) => (color.hex_u32(), color.hex_string()),
+                            (None, None) => (0x555555, "Offline".to_owned()),
+                        };
+                        return h_flex()
+                            .size_full()
+                            .rounded_md()
+                            .overflow_hidden()
+                            .items_center()
+                            .justify_center()
+                            .bg(rgb(fill))
+                            .text_xs()
+                            .text_color(rgb(gpui_flow::readable_ink(fill)))
+                            .children((zoom >= 0.46).then_some(label))
+                            .into_any_element();
+                    }
+                    if let Some((_, value, color)) = channel {
+                        render_channel_node(&node.label, value, color, node.selected, cx)
+                    } else {
+                        render_computed_node(node, output, cx)
+                    }
                 })
         });
 
