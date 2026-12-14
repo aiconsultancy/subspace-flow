@@ -345,6 +345,17 @@ fn order_candidate_runs(runs: &[GhWorkflowRun]) -> Vec<&GhWorkflowRun> {
     active
 }
 
+fn map_gh_conclusion(conclusion: Option<&str>) -> JobStatus {
+    match conclusion {
+        Some("success") => JobStatus::Passed,
+        Some("neutral") => JobStatus::Neutral,
+        Some("skipped") => JobStatus::Skipped,
+        Some("failure" | "timed_out" | "cancelled" | "action_required") => JobStatus::Failed,
+        // GitHub may add new conclusion values.
+        Some(_) | None => JobStatus::Unknown,
+    }
+}
+
 fn map_gh_job_status(job: &GhJob) -> JobStatus {
     match job.status.as_str() {
         "queued" | "requested" | "pending" => JobStatus::Queued,
@@ -357,14 +368,7 @@ fn map_gh_job_status(job: &GhJob) -> JobStatus {
                 .unwrap_or(35);
             JobStatus::Running { progress: pct }
         }
-        "completed" => match job.conclusion.as_deref() {
-            Some("success") => JobStatus::Passed,
-            Some("neutral") => JobStatus::Neutral,
-            Some("skipped") => JobStatus::Skipped,
-            Some("failure" | "timed_out" | "cancelled" | "action_required") => JobStatus::Failed,
-            // GitHub may add new conclusion values.
-            Some(_) | None => JobStatus::Unknown,
-        },
+        "completed" => map_gh_conclusion(job.conclusion.as_deref()),
         // GitHub may add new states.
         _ => JobStatus::Unknown,
     }
@@ -387,19 +391,23 @@ fn format_step_badge(step: &GhStep) -> String {
 
 fn map_gh_step_status(step: &GhStep) -> JobStatus {
     match step.status.as_str() {
-        "completed" => match step.conclusion.as_deref() {
-            Some("success") => JobStatus::Passed,
-            Some("neutral") => JobStatus::Neutral,
-            Some("skipped") => JobStatus::Skipped,
-            Some("failure" | "timed_out" | "cancelled" | "action_required") => JobStatus::Failed,
-            // GitHub may add new conclusion values.
-            Some(_) | None => JobStatus::Unknown,
-        },
+        "completed" => map_gh_conclusion(step.conclusion.as_deref()),
         "in_progress" => JobStatus::Running { progress: 50 },
         "queued" | "pending" => JobStatus::Queued,
         // GitHub may add new states.
         _ => JobStatus::Unknown,
     }
+}
+
+fn map_gh_steps(steps: &[GhStep]) -> Vec<StepDoc> {
+    steps
+        .iter()
+        .map(|s| StepDoc {
+            name: s.name.clone(),
+            duration: format_step_badge(s),
+            status: Some(map_gh_step_status(s)),
+        })
+        .collect()
 }
 
 fn format_job_duration(job: &GhJob) -> String {
@@ -557,15 +565,7 @@ fn overlay_live_onto_revision(
             if let Some(label) = gj.labels.first() {
                 job.runner = label.clone();
             }
-            job.steps = gj
-                .steps
-                .iter()
-                .map(|s| StepDoc {
-                    name: s.name.clone(),
-                    duration: format_step_badge(s),
-                    status: Some(map_gh_step_status(s)),
-                })
-                .collect();
+            job.steps = map_gh_steps(&gj.steps);
         } else {
             statuses.insert(job.id.clone(), JobStatus::Unknown);
             job.initial_status = JobStatus::Unknown;
@@ -627,14 +627,7 @@ fn synthesize_live_doc(
                 status: Some(status),
             }]
         } else {
-            gj.steps
-                .iter()
-                .map(|s| StepDoc {
-                    name: s.name.clone(),
-                    duration: format_step_badge(s),
-                    status: Some(map_gh_step_status(s)),
-                })
-                .collect()
+            map_gh_steps(&gj.steps)
         };
 
         jobs.push(JobDoc {

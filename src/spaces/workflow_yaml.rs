@@ -18,41 +18,29 @@ pub enum JobStatus {
 }
 
 impl JobStatus {
-    pub fn label(self) -> &'static str {
+    fn meta(self) -> (&'static str, u32, &'static str) {
         match self {
-            JobStatus::Queued => "QUEUED",
-            JobStatus::Running { .. } => "RUNNING",
-            JobStatus::WaitingApproval => "APPROVAL",
-            JobStatus::Passed => "PASSED",
-            JobStatus::Failed => "FAILED",
-            JobStatus::Unknown => "UNKNOWN",
-            JobStatus::Neutral => "NEUTRAL",
-            JobStatus::Skipped => "SKIPPED",
+            JobStatus::Queued => ("QUEUED", 0x64748b, "○"),
+            JobStatus::Running { .. } => ("RUNNING", 0x3b82f6, "●"),
+            JobStatus::WaitingApproval => ("APPROVAL", 0xf59e0b, "⏸"),
+            JobStatus::Passed => ("PASSED", 0x10b981, "✓"),
+            JobStatus::Failed => ("FAILED", 0xf43f5e, "✗"),
+            JobStatus::Unknown => ("UNKNOWN", 0x64748b, "?"),
+            JobStatus::Neutral => ("NEUTRAL", 0x64748b, "−"),
+            JobStatus::Skipped => ("SKIPPED", 0x64748b, "⊘"),
         }
+    }
+
+    pub fn label(self) -> &'static str {
+        self.meta().0
     }
 
     pub fn accent(self) -> u32 {
-        match self {
-            JobStatus::Queued => 0x64748b,
-            JobStatus::Running { .. } => 0x3b82f6,
-            JobStatus::WaitingApproval => 0xf59e0b,
-            JobStatus::Passed => 0x10b981,
-            JobStatus::Failed => 0xf43f5e,
-            JobStatus::Unknown | JobStatus::Neutral | JobStatus::Skipped => 0x64748b,
-        }
+        self.meta().1
     }
 
     pub fn glyph(self) -> &'static str {
-        match self {
-            JobStatus::Queued => "○",
-            JobStatus::Running { .. } => "●",
-            JobStatus::WaitingApproval => "⏸",
-            JobStatus::Passed => "✓",
-            JobStatus::Failed => "✗",
-            JobStatus::Unknown => "?",
-            JobStatus::Neutral => "−",
-            JobStatus::Skipped => "⊘",
-        }
+        self.meta().2
     }
 }
 
@@ -227,17 +215,15 @@ pub fn parse_github_workflow_yaml(file_label: &str, yaml: &str) -> Option<Workfl
         match section {
             Section::Top => {}
             Section::On => {
-                if indent == 2 {
-                    if let Some((key, _)) = trimmed.split_once(':') {
-                        let ev = strip_yaml_quotes(key);
-                        if !ev.is_empty() && !triggers.contains(&ev) {
-                            triggers.push(ev);
-                        }
-                    } else if let Some(rest) = trimmed.strip_prefix("- ") {
-                        let ev = strip_yaml_quotes(rest);
-                        if !ev.is_empty() && !triggers.contains(&ev) {
-                            triggers.push(ev);
-                        }
+                if indent == 2
+                    && let Some(raw) = trimmed
+                        .split_once(':')
+                        .map(|(k, _)| k)
+                        .or_else(|| trimmed.strip_prefix("- "))
+                {
+                    let ev = strip_yaml_quotes(raw);
+                    if !ev.is_empty() && !triggers.contains(&ev) {
+                        triggers.push(ev);
                     }
                 }
             }
@@ -304,7 +290,11 @@ pub fn parse_github_workflow_yaml(file_label: &str, yaml: &str) -> Option<Workfl
                         if trimmed.ends_with('|') || trimmed.ends_with('>') {
                             in_block_scalar_indent = Some(indent);
                         }
-                        if let Some(rest) = trimmed.strip_prefix("- name:") {
+                        if let Some(rest) = trimmed.strip_prefix("- name:").or_else(|| {
+                            (indent == 8)
+                                .then(|| trimmed.strip_prefix("name:"))
+                                .flatten()
+                        }) {
                             let step_name = strip_yaml_quotes(rest);
                             if !step_name.is_empty() {
                                 job.steps.push(step_name);
@@ -314,13 +304,6 @@ pub fn parse_github_workflow_yaml(file_label: &str, yaml: &str) -> Option<Workfl
                             let short = action.split('@').next().unwrap_or(&action).trim();
                             if !short.is_empty() {
                                 job.steps.push(format!("uses: {short}"));
-                            }
-                        } else if let Some(rest) = trimmed.strip_prefix("name:")
-                            && indent == 8
-                        {
-                            let step_name = strip_yaml_quotes(rest);
-                            if !step_name.is_empty() {
-                                job.steps.push(step_name);
                             }
                         }
                     }
@@ -355,14 +338,13 @@ pub fn parse_github_workflow_yaml(file_label: &str, yaml: &str) -> Option<Workfl
     let mut depths: HashMap<String, usize> = HashMap::new();
     for _ in 0..=raw_jobs.len() {
         for job in &raw_jobs {
-            let dep_depth = job
+            let next_depth = job
                 .needs
                 .iter()
-                .filter(|d| job_ids.contains(*d))
                 .filter_map(|d| depths.get(d).copied())
                 .max()
-                .unwrap_or(0);
-            let next_depth = dep_depth + 1;
+                .unwrap_or(0)
+                + 1;
             depths
                 .entry(job.id.clone())
                 .and_modify(|d| *d = (*d).max(next_depth))
