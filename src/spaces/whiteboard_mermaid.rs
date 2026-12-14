@@ -5,14 +5,35 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 
-use gpui_flow::{EdgeType, FlowEdge, FlowNode, HandleDef, HandlePosition, MarkerType, NodeShape};
+use gpui_flow::{EdgeType, FlowEdge, FlowNode, MarkerType, NodeShape};
 
 use crate::flow_space::{ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_VIOLET};
+use crate::spaces::whiteboard::WhiteboardSpace;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LossItem {
     pub category: &'static str,
     pub message: String,
+}
+
+impl LossItem {
+    pub(super) fn new(category: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            category,
+            message: message.into(),
+        }
+    }
+}
+
+pub(super) fn unique_sanitized_id(raw: &str, used: &mut HashSet<String>) -> String {
+    let base = sanitize_id(raw);
+    let mut id = base.clone();
+    let mut suffix = 2;
+    while !used.insert(id.clone()) {
+        id = format!("{base}_{suffix}");
+        suffix += 1;
+    }
+    id
 }
 
 #[derive(Clone, Debug)]
@@ -55,16 +76,17 @@ pub fn export_to_mermaid(nodes: &[FlowNode], edges: &[FlowEdge]) -> MermaidExpor
     let mut losses = Vec::new();
     let mut id_map: HashMap<String, String> = HashMap::new();
 
+    let mut used_ids: HashSet<String> = HashSet::new();
     let mut dropped_text = Vec::new();
     let mut colored_nodes = 0usize;
     let mut resized_nodes = 0usize;
 
     for node in nodes {
         if node.hidden {
-            losses.push(LossItem {
-                category: "Visibility",
-                message: format!("Hidden node \"{}\" omitted from Mermaid", node.label),
-            });
+            losses.push(LossItem::new(
+                "Visibility",
+                format!("Hidden node \"{}\" omitted from Mermaid", node.label),
+            ));
             continue;
         }
         let shape = node.shape.unwrap_or(NodeShape::RoundedRect);
@@ -78,13 +100,7 @@ pub fn export_to_mermaid(nodes: &[FlowNode], edges: &[FlowEdge]) -> MermaidExpor
             continue;
         }
 
-        let base = sanitize_id(node.id.as_ref());
-        let mut mid = base.clone();
-        let mut suffix = 2;
-        while id_map.values().any(|id| id == &mid) {
-            mid = format!("{base}_{suffix}");
-            suffix += 1;
-        }
+        let mid = unique_sanitized_id(node.id.as_ref(), &mut used_ids);
         id_map.insert(node.id.to_string(), mid.clone());
         let label = escape_label(node.label.as_ref());
         let decl = match shape {
@@ -373,23 +389,13 @@ fn split_edge_line(line: &str) -> Option<(&str, &str, Option<String>, bool)> {
     None
 }
 
-fn shape_color(shape: NodeShape) -> u32 {
+fn shape_defaults(shape: NodeShape) -> (u32, (f32, f32)) {
     match shape {
-        NodeShape::Rectangle => ACCENT_EMERALD,
-        NodeShape::RoundedRect => ACCENT_VIOLET,
-        NodeShape::Ellipse => ACCENT_BLUE,
-        NodeShape::Diamond => ACCENT_AMBER,
-        NodeShape::Text => ACCENT_CYAN,
-    }
-}
-
-fn shape_default_size(shape: NodeShape) -> (f32, f32) {
-    match shape {
-        NodeShape::Rectangle => (150.0, 62.0),
-        NodeShape::RoundedRect => (156.0, 62.0),
-        NodeShape::Ellipse => (148.0, 66.0),
-        NodeShape::Diamond => (146.0, 88.0),
-        NodeShape::Text => (200.0, 36.0),
+        NodeShape::Rectangle => (ACCENT_EMERALD, (150.0, 62.0)),
+        NodeShape::RoundedRect => (ACCENT_VIOLET, (156.0, 62.0)),
+        NodeShape::Ellipse => (ACCENT_BLUE, (148.0, 66.0)),
+        NodeShape::Diamond => (ACCENT_AMBER, (146.0, 88.0)),
+        NodeShape::Text => (ACCENT_CYAN, (200.0, 36.0)),
     }
 }
 
@@ -561,8 +567,7 @@ pub fn import_from_mermaid(source: &str) -> MermaidImport {
                     70.0 + (*l_idx as f32) * 145.0,
                 )
             };
-            let (w, h) = shape_default_size(parsed.shape);
-            let color = shape_color(parsed.shape);
+            let (color, (w, h)) = shape_defaults(parsed.shape);
             let node = FlowNode::new(parsed.id.clone(), x, y)
                 .label(parsed.label.clone())
                 .node_type("shape")
@@ -573,12 +578,7 @@ pub fn import_from_mermaid(source: &str) -> MermaidImport {
                 .min_size(84.0, 36.0)
                 .max_size(420.0, 260.0)
                 .resizable(true)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Left).id("in-left"),
-                    HandleDef::source(HandlePosition::Right).id("out-right"),
-                    HandleDef::target(HandlePosition::Top).id("in-top"),
-                    HandleDef::source(HandlePosition::Bottom).id("out-bottom"),
-                ]);
+                .handles(WhiteboardSpace::shape_handles(parsed.shape));
             flow_nodes.push(node);
         }
     }

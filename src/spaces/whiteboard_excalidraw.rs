@@ -4,10 +4,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use gpui_flow::{EdgeType, FlowEdge, FlowNode, HandleDef, HandlePosition, MarkerType, NodeShape};
+use gpui_flow::{EdgeType, FlowEdge, FlowNode, MarkerType, NodeShape};
 use serde::{Deserialize, Serialize};
 
 use crate::flow_space::ACCENT_BLUE;
+use crate::spaces::whiteboard::WhiteboardSpace;
 use crate::spaces::whiteboard_mermaid::LossItem;
 
 #[derive(Clone, Debug)]
@@ -23,7 +24,18 @@ pub struct ExcalidrawImport {
     pub losses: Vec<LossItem>,
 }
 
+impl ExcalidrawImport {
+    fn parse_error(message: impl Into<String>) -> Self {
+        Self {
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            losses: vec![LossItem::new("Parse", message)],
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ExcalidrawFile {
     #[serde(rename = "type")]
     file_type: String,
@@ -31,15 +43,15 @@ struct ExcalidrawFile {
     #[serde(default)]
     source: String,
     elements: Vec<ExcalidrawElement>,
-    #[serde(rename = "appState", default)]
+    #[serde(default)]
     app_state: ExcalidrawAppState,
     #[serde(default)]
     files: HashMap<String, serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
 struct ExcalidrawAppState {
-    #[serde(rename = "viewBackgroundColor", default)]
     view_background_color: Option<String>,
 }
 
@@ -49,13 +61,11 @@ struct ExcalidrawRoundness {
     kind: u32,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase", default)]
 struct ExcalidrawBinding {
-    #[serde(rename = "elementId")]
     element_id: String,
-    #[serde(default)]
     focus: f32,
-    #[serde(default)]
     gap: f32,
 }
 
@@ -66,76 +76,45 @@ struct ExcalidrawBoundRef {
     kind: String,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase", default)]
 struct ExcalidrawElement {
     id: String,
     #[serde(rename = "type")]
     kind: String,
-    #[serde(default)]
     x: f32,
-    #[serde(default)]
     y: f32,
-    #[serde(default)]
     width: f32,
-    #[serde(default)]
     height: f32,
-    #[serde(default)]
     angle: f32,
-    #[serde(rename = "strokeColor", default)]
     stroke_color: Option<String>,
-    #[serde(rename = "backgroundColor", default)]
     background_color: Option<String>,
-    #[serde(rename = "fillStyle", default)]
     fill_style: Option<String>,
-    #[serde(rename = "strokeWidth", default)]
     stroke_width: Option<u32>,
-    #[serde(rename = "strokeStyle", default)]
     stroke_style: Option<String>,
-    #[serde(default)]
     roughness: Option<u32>,
-    #[serde(default)]
     opacity: Option<u32>,
-    #[serde(rename = "groupIds", default)]
     group_ids: Vec<String>,
-    #[serde(default)]
     roundness: Option<ExcalidrawRoundness>,
-    #[serde(default)]
     seed: Option<u32>,
-    #[serde(default)]
     version: Option<u32>,
-    #[serde(rename = "versionNonce", default)]
     version_nonce: Option<u32>,
-    #[serde(rename = "isDeleted", default)]
     is_deleted: bool,
-    #[serde(rename = "boundElements", default, deserialize_with = "null_default")]
+    #[serde(deserialize_with = "null_default")]
     bound_elements: Vec<ExcalidrawBoundRef>,
-    #[serde(default)]
     text: Option<String>,
-    #[serde(rename = "originalText", default)]
     original_text: Option<String>,
-    #[serde(rename = "fontSize", default)]
     font_size: Option<u32>,
-    #[serde(rename = "fontFamily", default)]
     font_family: Option<u32>,
-    #[serde(rename = "textAlign", default)]
     text_align: Option<String>,
-    #[serde(rename = "verticalAlign", default)]
     vertical_align: Option<String>,
-    #[serde(rename = "lineHeight", default)]
     line_height: Option<f32>,
-    #[serde(rename = "autoResize", default)]
     auto_resize: Option<bool>,
-    #[serde(rename = "containerId", default)]
     container_id: Option<String>,
-    #[serde(rename = "startBinding", default)]
     start_binding: Option<ExcalidrawBinding>,
-    #[serde(rename = "endBinding", default)]
     end_binding: Option<ExcalidrawBinding>,
-    #[serde(rename = "startArrowhead", default)]
     start_arrowhead: Option<String>,
-    #[serde(rename = "endArrowhead", default)]
     end_arrowhead: Option<String>,
-    #[serde(default)]
     points: Option<Vec<[f32; 2]>>,
 }
 
@@ -156,36 +135,42 @@ impl ExcalidrawElement {
             y,
             width,
             height,
-            angle: 0.0,
-            stroke_color: None,
-            background_color: None,
             fill_style: Some("hachure".to_string()),
             stroke_width: Some(2),
             stroke_style: Some("solid".to_string()),
             roughness: Some(1),
             opacity: Some(100),
-            group_ids: Vec::new(),
-            roundness: None,
             seed: Some(seed),
             version: Some(1),
             version_nonce: Some(seed.wrapping_mul(31).wrapping_add(7)),
-            is_deleted: false,
-            bound_elements: Vec::new(),
-            text: None,
-            original_text: None,
-            font_size: None,
-            font_family: None,
-            text_align: None,
-            vertical_align: None,
-            line_height: None,
-            auto_resize: None,
-            container_id: None,
-            start_binding: None,
-            end_binding: None,
-            start_arrowhead: None,
-            end_arrowhead: None,
-            points: None,
+            ..Default::default()
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text_el(
+        id: String,
+        rect: (f32, f32, f32, f32),
+        seed: u32,
+        color_hex: String,
+        text: &str,
+        font_size: u32,
+        centered: bool,
+        container_id: Option<String>,
+    ) -> Self {
+        let mut el = Self::base(id, "text", rect.0, rect.1, rect.2, rect.3, seed);
+        el.stroke_color = Some(color_hex);
+        el.background_color = Some("transparent".to_string());
+        el.text = Some(text.to_string());
+        el.original_text = Some(text.to_string());
+        el.font_size = Some(font_size);
+        el.font_family = Some(1);
+        el.text_align = Some(if centered { "center" } else { "left" }.to_string());
+        el.vertical_align = Some(if centered { "middle" } else { "top" }.to_string());
+        el.line_height = Some(1.25);
+        el.auto_resize = container_id.is_none().then_some(true).or(Some(true));
+        el.container_id = container_id;
+        el
     }
 }
 
@@ -284,26 +269,16 @@ pub fn export_to_excalidraw(nodes: &[FlowNode], edges: &[FlowEdge]) -> Excalidra
         let seed = (elements.len() as u32 + 1).wrapping_mul(104729);
         if shape == NodeShape::Text {
             let est_w = (node.label.chars().count() as f32 * 10.5).max(w);
-            let mut el = ExcalidrawElement::base(
+            elements.push(ExcalidrawElement::text_el(
                 node.id.to_string(),
-                "text",
-                node.position.x,
-                node.position.y,
-                est_w,
-                h.max(24.0),
+                (node.position.x, node.position.y, est_w, h.max(24.0)),
                 seed,
-            );
-            el.stroke_color = Some(color_hex);
-            el.background_color = Some("transparent".to_string());
-            el.text = Some(node.label.to_string());
-            el.original_text = Some(node.label.to_string());
-            el.font_size = Some(16);
-            el.font_family = Some(1);
-            el.text_align = Some("left".to_string());
-            el.vertical_align = Some("top".to_string());
-            el.line_height = Some(1.25);
-            el.auto_resize = Some(true);
-            elements.push(el);
+                color_hex,
+                &node.label,
+                16,
+                false,
+                None,
+            ));
             continue;
         }
 
@@ -344,27 +319,21 @@ pub fn export_to_excalidraw(nodes: &[FlowNode], edges: &[FlowEdge]) -> Excalidra
         elements.push(shape_el);
 
         if !node.label.is_empty() {
-            let mut lbl_el = ExcalidrawElement::base(
+            elements.push(ExcalidrawElement::text_el(
                 label_id,
-                "text",
-                node.position.x + 8.0,
-                node.position.y + (h - 20.0) * 0.5,
-                (w - 16.0).max(20.0),
-                20.0,
+                (
+                    node.position.x + 8.0,
+                    node.position.y + (h - 20.0) * 0.5,
+                    (w - 16.0).max(20.0),
+                    20.0,
+                ),
                 seed.wrapping_add(17),
-            );
-            lbl_el.stroke_color = Some(color_hex);
-            lbl_el.background_color = Some("transparent".to_string());
-            lbl_el.text = Some(node.label.to_string());
-            lbl_el.original_text = Some(node.label.to_string());
-            lbl_el.font_size = Some(16);
-            lbl_el.font_family = Some(1);
-            lbl_el.text_align = Some("center".to_string());
-            lbl_el.vertical_align = Some("middle".to_string());
-            lbl_el.line_height = Some(1.25);
-            lbl_el.auto_resize = Some(true);
-            lbl_el.container_id = Some(node.id.to_string());
-            elements.push(lbl_el);
+                color_hex,
+                &node.label,
+                16,
+                true,
+                Some(node.id.to_string()),
+            ));
         }
     }
 
@@ -440,25 +409,17 @@ pub fn export_to_excalidraw(nodes: &[FlowNode], edges: &[FlowEdge]) -> Excalidra
             });
             elements.push(arrow_el);
 
-            let mut lbl_el = ExcalidrawElement::base(
+            let mut lbl_el = ExcalidrawElement::text_el(
                 lbl_id,
-                "text",
-                (sx + tx) * 0.5,
-                (sy + ty) * 0.5,
-                80.0,
-                18.0,
+                ((sx + tx) * 0.5, (sy + ty) * 0.5, 80.0, 18.0),
                 seed.wrapping_add(19),
+                color_hex,
+                lbl,
+                14,
+                true,
+                Some(edge.id.to_string()),
             );
-            lbl_el.stroke_color = Some(color_hex);
-            lbl_el.background_color = Some("transparent".to_string());
-            lbl_el.text = Some(lbl.to_string());
-            lbl_el.original_text = Some(lbl.to_string());
-            lbl_el.font_size = Some(14);
-            lbl_el.font_family = Some(1);
-            lbl_el.text_align = Some("center".to_string());
-            lbl_el.vertical_align = Some("middle".to_string());
-            lbl_el.line_height = Some(1.25);
-            lbl_el.container_id = Some(edge.id.to_string());
+            lbl_el.auto_resize = None;
             elements.push(lbl_el);
         } else {
             elements.push(arrow_el);
@@ -536,39 +497,16 @@ pub fn import_from_excalidraw(raw_json: &str) -> ExcalidrawImport {
     let parsed: ExcalidrawFile = match serde_json::from_str(raw_json) {
         Ok(file) => file,
         Err(err) => {
-            losses.push(LossItem {
-                category: "Parse",
-                message: format!("Invalid .excalidraw JSON: {err}"),
-            });
-            return ExcalidrawImport {
-                nodes: Vec::new(),
-                edges: Vec::new(),
-                losses,
-            };
+            return ExcalidrawImport::parse_error(format!("Invalid .excalidraw JSON: {err}"));
         }
     };
-
     if parsed.file_type != "excalidraw" || parsed.version != 2 {
-        return ExcalidrawImport {
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            losses: vec![LossItem {
-                category: "Parse",
-                message: "Expected an Excalidraw v2 document".to_string(),
-            }],
-        };
+        return ExcalidrawImport::parse_error("Expected an Excalidraw v2 document");
     }
     let elements: Vec<_> = parsed.elements.iter().filter(|el| !el.is_deleted).collect();
-    let mut ids = std::collections::HashSet::new();
+    let mut ids = HashSet::new();
     if elements.iter().any(|el| !ids.insert(&el.id)) {
-        return ExcalidrawImport {
-            nodes: Vec::new(),
-            edges: Vec::new(),
-            losses: vec![LossItem {
-                category: "Parse",
-                message: "Duplicate Excalidraw element IDs".to_string(),
-            }],
-        };
+        return ExcalidrawImport::parse_error("Duplicate Excalidraw element IDs");
     }
     // Deleted labels must not replace surviving container text.
     let mut container_labels: HashMap<String, String> = HashMap::new();
@@ -621,12 +559,7 @@ pub fn import_from_excalidraw(raw_json: &str) -> ExcalidrawImport {
                     .min_size(84.0, 36.0)
                     .max_size(420.0, 260.0)
                     .resizable(true)
-                    .handles(vec![
-                        HandleDef::target(HandlePosition::Left).id("in-left"),
-                        HandleDef::source(HandlePosition::Right).id("out-right"),
-                        HandleDef::target(HandlePosition::Top).id("in-top"),
-                        HandleDef::source(HandlePosition::Bottom).id("out-bottom"),
-                    ]);
+                    .handles(WhiteboardSpace::shape_handles(shape));
                 node.fill_color = parse_hex(el.background_color.as_deref());
                 nodes.push(node);
             }

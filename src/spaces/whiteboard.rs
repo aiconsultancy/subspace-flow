@@ -4,25 +4,25 @@
 //! drag-to-connect arrows.
 
 use gpui_flow::{
-    BackgroundPattern, Controls, EdgeType, FlowEdge, FlowGraph, FlowNode, FlowState, HandleDef,
-    HandlePosition, HandleType, MarkerType, Minimap, NodeShape,
+    BackgroundPattern, EdgeType, FlowEdge, FlowNode, FlowState, HandleDef, HandlePosition,
+    HandleType, MarkerType, NodeShape,
 };
 use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    PathBuilder, PathPromptOptions, Point, Render, SharedString, StatefulInteractiveElement as _,
+    AnyElement, App, AppContext as _, Bounds, Context, Div, EventEmitter, FocusHandle, Focusable,
+    FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, PathBuilder,
+    PathPromptOptions, Point, Render, SharedString, Stateful, StatefulInteractiveElement as _,
     Styled as _, Window, canvas, div, px, rgb, rgba,
 };
-use subspace_framework::dashboard::action::{self, Intent};
 use subspace_framework::dashboard::settings::BoardSettings;
 use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp, Tokens};
 use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
-    DEFAULT_FIT_HEIGHT, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell, dashboard_key_context,
-    flow_status, info_banner, render_context_menu, render_node_toolbar, sync_flow_theme,
+    DEFAULT_FIT_HEIGHT, DEFAULT_FIT_WIDTH, FlowSpaceCore, STANDARD_KEYS, canvas_shell,
+    dashboard_key_context, flow_status, info_banner, render_context_menu, render_node_toolbar, tb,
 };
 
 use crate::spaces::whiteboard_excalidraw::{export_to_excalidraw, import_from_excalidraw};
@@ -237,15 +237,8 @@ impl ConnectorStyle {
 }
 
 pub struct WhiteboardSpace {
-    focus: FocusHandle,
-    state: Entity<FlowState>,
-    flow: Entity<FlowGraph>,
-    controls: Entity<Controls>,
-    minimap: Entity<Minimap>,
-    preview_state: Entity<FlowState>,
-    preview_flow: Entity<FlowGraph>,
-    preview_controls: Entity<Controls>,
-    preview_minimap: Entity<Minimap>,
+    core: FlowSpaceCore,
+    preview: FlowSpaceCore,
     preview_mode: PreviewMode,
     conversion: Option<Conversion>,
     selected_loss: Option<usize>,
@@ -264,7 +257,7 @@ pub struct WhiteboardSpace {
 }
 
 impl WhiteboardSpace {
-    fn shape_handles(shape: NodeShape) -> Vec<HandleDef> {
+    pub(super) fn shape_handles(shape: NodeShape) -> Vec<HandleDef> {
         if shape == NodeShape::Text {
             return Vec::new();
         }
@@ -309,140 +302,159 @@ impl WhiteboardSpace {
     }
 
     pub(crate) fn initial_graph() -> (Vec<FlowNode>, Vec<FlowEdge>) {
-        let title = Self::make_shape_node(
-            "wb-title",
-            "Auth & Request Flow — Freeform Whiteboard",
-            NodeShape::Text,
-            60.0,
-            24.0,
-            ACCENT_BLUE,
-        )
-        .size(420.0, 36.0);
-
-        let client = Self::make_shape_node(
-            "wb-client",
-            "Client App",
-            NodeShape::Ellipse,
-            40.0,
-            152.0,
-            ACCENT_BLUE,
-        )
-        .size(140.0, 64.0);
-
-        let gateway = Self::make_shape_node(
-            "wb-gateway",
-            "API Gateway",
-            NodeShape::RoundedRect,
-            270.0,
-            154.0,
-            ACCENT_VIOLET,
-        )
-        .size(150.0, 62.0);
-
-        let mut decision = Self::make_shape_node(
-            "wb-auth",
-            "Valid JWT?",
-            NodeShape::Diamond,
-            510.0,
-            140.0,
-            ACCENT_AMBER,
-        )
-        .size(144.0, 88.0);
-        decision.selected = true;
-
-        let service = Self::make_shape_node(
-            "wb-service",
-            "Core Service",
-            NodeShape::Rectangle,
-            745.0,
-            88.0,
-            ACCENT_EMERALD,
-        )
-        .size(146.0, 60.0);
-
-        let reject = Self::make_shape_node(
-            "wb-reject",
-            "401 Reject",
-            NodeShape::Rectangle,
-            745.0,
-            222.0,
-            ACCENT_ROSE,
-        )
-        .size(146.0, 60.0);
-
-        let db = Self::make_shape_node(
-            "wb-db",
-            "Postgres DB",
-            NodeShape::Ellipse,
-            975.0,
-            86.0,
-            ACCENT_CYAN,
-        )
-        .size(140.0, 64.0);
-
-        let note = Self::make_shape_node(
-            "wb-note",
-            "Drag the lower-right grip to resize",
-            NodeShape::Text,
-            460.0,
-            310.0,
-            ACCENT_AMBER,
-        )
-        .size(380.0, 36.0);
-
-        let nodes = vec![title, client, gateway, decision, service, reject, db, note];
-
-        let edges = vec![
-            FlowEdge::new("wb-e1", "wb-client", "wb-gateway")
-                .edge_type(EdgeType::SmoothStep {
-                    border_radius: 10.0,
-                    offset: 20.0,
-                })
-                .label("HTTPS")
-                .color(ACCENT_BLUE)
-                .stroke_width(2.2)
-                .marker_end(MarkerType::ArrowClosed),
-            FlowEdge::new("wb-e2", "wb-gateway", "wb-auth")
-                .edge_type(EdgeType::SmoothStep {
-                    border_radius: 10.0,
-                    offset: 20.0,
-                })
-                .label("verify")
-                .color(ACCENT_VIOLET)
-                .stroke_width(2.2)
-                .marker_end(MarkerType::ArrowClosed),
-            FlowEdge::new("wb-e3", "wb-auth", "wb-service")
-                .edge_type(EdgeType::SmoothStep {
-                    border_radius: 10.0,
-                    offset: 20.0,
-                })
-                .label("yes")
-                .color(ACCENT_EMERALD)
-                .stroke_width(2.2)
-                .animated(true)
-                .marker_end(MarkerType::ArrowClosed),
-            FlowEdge::new("wb-e4", "wb-auth", "wb-reject")
-                .edge_type(EdgeType::SmoothStep {
-                    border_radius: 10.0,
-                    offset: 20.0,
-                })
-                .label("no")
-                .color(ACCENT_ROSE)
-                .dashed(true)
-                .stroke_width(2.0)
-                .marker_end(MarkerType::ArrowClosed),
-            FlowEdge::new("wb-e5", "wb-service", "wb-db")
-                .edge_type(EdgeType::SmoothStep {
-                    border_radius: 10.0,
-                    offset: 20.0,
-                })
-                .label("query")
-                .color(ACCENT_CYAN)
-                .stroke_width(2.2)
-                .marker_end(MarkerType::ArrowClosed),
+        use NodeShape as S;
+        let specs: &[(&str, &str, NodeShape, [f32; 4], u32)] = &[
+            (
+                "title",
+                "Auth & Request Flow — Freeform Whiteboard",
+                S::Text,
+                [60., 24., 420., 36.],
+                ACCENT_BLUE,
+            ),
+            (
+                "client",
+                "Client App",
+                S::Ellipse,
+                [40., 152., 140., 64.],
+                ACCENT_BLUE,
+            ),
+            (
+                "gateway",
+                "API Gateway",
+                S::RoundedRect,
+                [270., 154., 150., 62.],
+                ACCENT_VIOLET,
+            ),
+            (
+                "auth",
+                "Valid JWT?",
+                S::Diamond,
+                [510., 140., 144., 88.],
+                ACCENT_AMBER,
+            ),
+            (
+                "service",
+                "Core Service",
+                S::Rectangle,
+                [745., 88., 146., 60.],
+                ACCENT_EMERALD,
+            ),
+            (
+                "reject",
+                "401 Reject",
+                S::Rectangle,
+                [745., 222., 146., 60.],
+                ACCENT_ROSE,
+            ),
+            (
+                "db",
+                "Postgres DB",
+                S::Ellipse,
+                [975., 86., 140., 64.],
+                ACCENT_CYAN,
+            ),
+            (
+                "note",
+                "Drag the lower-right grip to resize",
+                S::Text,
+                [460., 310., 380., 36.],
+                ACCENT_AMBER,
+            ),
         ];
+        let mut nodes: Vec<FlowNode> = specs
+            .iter()
+            .map(|&(id, label, shape, [x, y, w, h], color)| {
+                Self::make_shape_node(format!("wb-{id}"), label, shape, x, y, color).size(w, h)
+            })
+            .collect();
+        nodes[3].selected = true;
+
+        let step = EdgeType::SmoothStep {
+            border_radius: 10.0,
+            offset: 20.0,
+        };
+        let edge_specs: &[(&str, &str, &str, &str, u32, f32, bool, bool)] = &[
+            (
+                "e1",
+                "client",
+                "gateway",
+                "HTTPS",
+                ACCENT_BLUE,
+                2.2,
+                false,
+                false,
+            ),
+            (
+                "e2",
+                "gateway",
+                "auth",
+                "verify",
+                ACCENT_VIOLET,
+                2.2,
+                false,
+                false,
+            ),
+            (
+                "e3",
+                "auth",
+                "service",
+                "yes",
+                ACCENT_EMERALD,
+                2.2,
+                true,
+                false,
+            ),
+            ("e4", "auth", "reject", "no", ACCENT_ROSE, 2.0, false, true),
+            (
+                "e5",
+                "service",
+                "db",
+                "query",
+                ACCENT_CYAN,
+                2.2,
+                false,
+                false,
+            ),
+        ];
+        let edges = edge_specs
+            .iter()
+            .map(|&(id, src, dst, lbl, color, w, anim, dashed)| {
+                FlowEdge::new(format!("wb-{id}"), format!("wb-{src}"), format!("wb-{dst}"))
+                    .edge_type(step)
+                    .label(lbl)
+                    .color(color)
+                    .stroke_width(w)
+                    .animated(anim)
+                    .dashed(dashed)
+                    .marker_end(MarkerType::ArrowClosed)
+            })
+            .collect();
 
         (nodes, edges)
+    }
+
+    fn clear_comparison_selection(&mut self) {
+        self.holding_original = false;
+        self.selected_loss = None;
+        self.selected_object = None;
+    }
+
+    fn select_loss(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.core.focus, cx);
+        if self.conversion.is_none() {
+            let conversion = Conversion::export(self.export_format, self.core.state.read(cx));
+            self.show_conversion(conversion, cx);
+        }
+        self.selected_loss = Some(index);
+        self.selected_object = None;
+        self.holding_original = false;
+        self.refresh_comparison(cx);
+    }
+
+    fn select_object(&mut self, object: Object, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.core.focus, cx);
+        self.selected_object = Some(object);
+        self.refresh_comparison(cx);
     }
 
     fn spawn_shape(&mut self, shape: NodeShape, cx: &mut Context<Self>) {
@@ -473,7 +485,7 @@ impl WhiteboardSpace {
         let offset_x = 180.0 + ((id_num % 4) as f32) * 195.0;
         let offset_y = 330.0 + (((id_num / 4) % 3) as f32) * 105.0;
 
-        let id = self.state.read(cx).unique_id("wb");
+        let id = self.core.state.read(cx).unique_id("wb");
         let (offset_x, offset_y) = position.unwrap_or((offset_x, offset_y));
         let mut node = Self::make_shape_node(
             id,
@@ -485,7 +497,7 @@ impl WhiteboardSpace {
         );
         node.selected = true;
 
-        self.state.update(cx, |state, cx| {
+        self.core.state.update(cx, |state, cx| {
             state.push_undo();
             for existing in &mut state.nodes {
                 existing.selected = false;
@@ -505,7 +517,7 @@ impl WhiteboardSpace {
             cx.notify();
             return;
         }
-        let updated = self.state.update(cx, |state, cx| {
+        let updated = self.core.state.update(cx, |state, cx| {
             if state.nodes.iter().any(|node| node.selected) {
                 state.push_undo();
             }
@@ -534,9 +546,7 @@ impl WhiteboardSpace {
         self.source_request.advance();
         let format = match mode {
             PreviewMode::Canvas => {
-                self.holding_original = false;
-                self.selected_loss = None;
-                self.selected_object = None;
+                self.clear_comparison_selection();
                 self.preview_mode = mode;
                 self.conversion = None;
                 self.toast_message = "Editing live Whiteboard canvas".into();
@@ -546,7 +556,7 @@ impl WhiteboardSpace {
             PreviewMode::ViewAsMermaid => ExportFormat::Mermaid,
             PreviewMode::ViewAsExcalidraw => ExportFormat::Excalidraw,
         };
-        let conversion = Conversion::export(format, self.state.read(cx));
+        let conversion = Conversion::export(format, self.core.state.read(cx));
         self.show_conversion(conversion, cx);
     }
 
@@ -562,13 +572,11 @@ impl WhiteboardSpace {
             return;
         }
         self.export_format = conversion.format;
-        self.holding_original = false;
-        self.selected_loss = None;
-        self.selected_object = None;
+        self.clear_comparison_selection();
         let active = if self.preview_mode == PreviewMode::Canvas {
-            &self.state
+            &self.core.state
         } else {
-            &self.preview_state
+            &self.preview.state
         };
         let size = active
             .read(cx)
@@ -587,7 +595,7 @@ impl WhiteboardSpace {
             ExportFormat::Excalidraw => PreviewMode::ViewAsExcalidraw,
         };
         self.show_export_panel = true;
-        self.preview_state.update(cx, |state, cx| {
+        self.preview.state.update(cx, |state, cx| {
             state.set_nodes(conversion.nodes.clone());
             state.set_edges(conversion.edges.clone());
             state.interactive = false;
@@ -615,7 +623,7 @@ impl WhiteboardSpace {
                 .map(|loss| comparison.affected(loss))
                 .unwrap_or_default(),
         };
-        self.preview_state.update(cx, |state, cx| {
+        self.preview.state.update(cx, |state, cx| {
             // Keep the exact displayed transform, including during a camera transition.
             comparison.show(
                 state,
@@ -693,12 +701,10 @@ impl WhiteboardSpace {
         self.source_request.advance();
         self.preview_mode = PreviewMode::Canvas;
         self.conversion = None;
-        self.holding_original = false;
-        self.selected_loss = None;
-        self.selected_object = None;
+        self.clear_comparison_selection();
         let (nodes, edges) = Self::initial_graph();
         self.next_id = 1;
-        self.state.update(cx, |state, cx| {
+        self.core.state.update(cx, |state, cx| {
             state.push_undo();
             state.set_nodes(nodes);
             state.set_edges(edges);
@@ -782,10 +788,14 @@ impl WhiteboardSpace {
             },
         ));
 
-        let selected_info = {
-            let snapshot = self.state.read(cx);
-            snapshot.nodes.iter().find(|n| n.selected).cloned()
-        };
+        let selected_info = self
+            .core
+            .state
+            .read(cx)
+            .nodes
+            .iter()
+            .find(|n| n.selected)
+            .cloned();
 
         let selected_card: AnyElement = if let Some(node) = selected_info {
             let nid = node.id.clone();
@@ -806,7 +816,7 @@ impl WhiteboardSpace {
                 Some(NodeShape::Text) => "Text Note",
                 None => "Node",
             };
-            let state_ar = self.state.clone();
+            let state_ar = self.core.state.clone();
             v_flex()
                 .gap_1p5()
                 .p(px(8.0))
@@ -935,7 +945,7 @@ impl WhiteboardSpace {
         let conversion = self
             .conversion
             .clone()
-            .unwrap_or_else(|| Conversion::export(self.export_format, self.state.read(cx)));
+            .unwrap_or_else(|| Conversion::export(self.export_format, self.core.state.read(cx)));
         let (title, ext, file_name) = match conversion.format {
             ExportFormat::Mermaid => ("MERMAID SOURCE / LOSS", ".mmd", "whiteboard.mmd"),
             ExportFormat::Excalidraw => (
@@ -951,55 +961,46 @@ impl WhiteboardSpace {
         let source_for_save = source_text.clone();
         let preview_text: String = source_text.lines().take(24).collect::<Vec<_>>().join("\n");
 
-        let tab_mmd = div()
-            .id("wb-tab-mmd")
-            .cursor_pointer()
-            .px(px(8.0))
-            .py(px(3.0))
-            .rounded(px(5.0))
-            .bg(if format == ExportFormat::Mermaid {
-                tokens.button_on
-            } else {
-                tokens.pane
-            })
-            .border_1()
-            .border_color(if format == ExportFormat::Mermaid {
-                rgb(ACCENT_BLUE).into()
-            } else {
-                tokens.line
-            })
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(tokens.fg_strong)
-            .child("Mermaid")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.set_preview_mode(PreviewMode::ViewAsMermaid, cx);
-            }));
-
-        let tab_exc = div()
-            .id("wb-tab-exc")
-            .cursor_pointer()
-            .px(px(8.0))
-            .py(px(3.0))
-            .rounded(px(5.0))
-            .bg(if format == ExportFormat::Excalidraw {
-                tokens.button_on
-            } else {
-                tokens.pane
-            })
-            .border_1()
-            .border_color(if format == ExportFormat::Excalidraw {
-                rgb(ACCENT_BLUE).into()
-            } else {
-                tokens.line
-            })
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(tokens.fg_strong)
-            .child("Excalidraw")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.set_preview_mode(PreviewMode::ViewAsExcalidraw, cx);
-            }));
+        let tabs = [
+            (
+                "wb-tab-mmd",
+                "Mermaid",
+                ExportFormat::Mermaid,
+                PreviewMode::ViewAsMermaid,
+            ),
+            (
+                "wb-tab-exc",
+                "Excalidraw",
+                ExportFormat::Excalidraw,
+                PreviewMode::ViewAsExcalidraw,
+            ),
+        ]
+        .into_iter()
+        .map(|(id, label, tab_fmt, mode)| {
+            let active = format == tab_fmt;
+            div()
+                .id(id)
+                .cursor_pointer()
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(5.0))
+                .bg(if active {
+                    tokens.button_on
+                } else {
+                    tokens.pane
+                })
+                .border_1()
+                .border_color(if active {
+                    rgb(ACCENT_BLUE).into()
+                } else {
+                    tokens.line
+                })
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tokens.fg_strong)
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_preview_mode(mode, cx)))
+        });
 
         let loss_rows = losses.iter().enumerate().map(|(index, loss)| {
             h_flex()
@@ -1022,32 +1023,14 @@ impl WhiteboardSpace {
                 })
                 .hover(|s| s.bg(tokens.button_hover))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    window.focus(&this.focus, cx);
-                    if this.conversion.is_none() {
-                        let conversion =
-                            Conversion::export(this.export_format, this.state.read(cx));
-                        this.show_conversion(conversion, cx);
-                    }
-                    this.selected_loss = Some(index);
-                    this.selected_object = None;
-                    this.holding_original = false;
-                    this.refresh_comparison(cx);
+                    this.select_loss(index, window, cx);
                 }))
                 .on_key_down(cx.listener(
                     move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                        if event.keystroke.key != "enter" {
-                            return;
+                        if event.keystroke.key == "enter" {
+                            this.select_loss(index, window, cx);
+                            cx.stop_propagation();
                         }
-                        window.focus(&this.focus, cx);
-                        if this.conversion.is_none() {
-                            let conversion =
-                                Conversion::export(this.export_format, this.state.read(cx));
-                            this.show_conversion(conversion, cx);
-                        }
-                        this.selected_loss = Some(index);
-                        this.selected_object = None;
-                        this.refresh_comparison(cx);
-                        cx.stop_propagation();
                     },
                 ))
                 .items_start()
@@ -1115,7 +1098,7 @@ impl WhiteboardSpace {
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                window.focus(&this.focus, cx);
+                                window.focus(&this.core.focus, cx);
                                 this.holding_original = true;
                                 this.refresh_comparison(cx);
                             }),
@@ -1166,19 +1149,14 @@ impl WhiteboardSpace {
                         .text_color(tokens.fg_strong)
                         .child(label)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            window.focus(&this.focus, cx);
-                            this.selected_object = Some(object.clone());
-                            this.refresh_comparison(cx);
+                            this.select_object(object.clone(), window, cx);
                         }))
                         .on_key_down(cx.listener(
                             move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                                if event.keystroke.key != "enter" {
-                                    return;
+                                if event.keystroke.key == "enter" {
+                                    this.select_object(key_object.clone(), window, cx);
+                                    cx.stop_propagation();
                                 }
-                                window.focus(&this.focus, cx);
-                                this.selected_object = Some(key_object.clone());
-                                this.refresh_comparison(cx);
-                                cx.stop_propagation();
                             },
                         )),
                 );
@@ -1190,76 +1168,53 @@ impl WhiteboardSpace {
                 ));
         }
 
-        let save_btn = div()
-            .id("wb-save-export")
-            .cursor_pointer()
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(px(5.0))
-            .bg(tokens.pane)
-            .border_1()
-            .border_color(rgb(ACCENT_BLUE))
-            .hover(|s| s.bg(tokens.button_hover))
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(tokens.fg_strong)
-            .child(format!("Save {ext}"))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.save_source(source_for_save.clone(), file_name, cx);
-            }));
+        let save_btn =
+            panel_action_btn("wb-save-export", ACCENT_BLUE, format!("Save {ext}"), tokens)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.save_source(source_for_save.clone(), file_name, cx);
+                }));
 
-        let import_btn = div()
-            .id("wb-import-export")
-            .cursor_pointer()
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(px(5.0))
-            .bg(tokens.pane)
-            .border_1()
-            .border_color(rgb(ACCENT_AMBER))
-            .hover(|s| s.bg(tokens.button_hover))
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(tokens.fg_strong)
-            .child(if self.conversion.is_some() {
+        let import_btn = panel_action_btn(
+            "wb-import-export",
+            ACCENT_AMBER,
+            if self.conversion.is_some() {
                 "Apply Import"
             } else {
                 "Preview Import"
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.source_request.advance();
-                let Some(conversion) = this.conversion.take() else {
-                    this.set_preview_mode(
-                        match format {
-                            ExportFormat::Mermaid => PreviewMode::ViewAsMermaid,
-                            ExportFormat::Excalidraw => PreviewMode::ViewAsExcalidraw,
-                        },
-                        cx,
-                    );
-                    return;
-                };
-                let Conversion { nodes, edges, .. } = conversion;
-                let n = nodes.len();
-                let e = edges.len();
-                this.state.update(cx, |state, cx| {
-                    state.push_document_undo();
-                    state.clear_interactions();
-                    state.set_nodes(nodes);
-                    state.set_edges(edges);
-                    let (width, height) = state
-                        .canvas_size()
-                        .unwrap_or((DEFAULT_FIT_WIDTH - 340.0, DEFAULT_FIT_HEIGHT));
-                    state.fit_view(48.0, width, height);
-                    cx.notify();
-                });
-                this.preview_mode = PreviewMode::Canvas;
-                this.holding_original = false;
-                this.selected_loss = None;
-                this.selected_object = None;
-                this.toast_message =
-                    format!("Imported {n} shapes, {e} edges — Cmd+Z to restore").into();
+            },
+            tokens,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.source_request.advance();
+            let Some(conversion) = this.conversion.take() else {
+                this.set_preview_mode(
+                    match format {
+                        ExportFormat::Mermaid => PreviewMode::ViewAsMermaid,
+                        ExportFormat::Excalidraw => PreviewMode::ViewAsExcalidraw,
+                    },
+                    cx,
+                );
+                return;
+            };
+            let Conversion { nodes, edges, .. } = conversion;
+            let (n, e) = (nodes.len(), edges.len());
+            this.core.state.update(cx, |state, cx| {
+                state.push_document_undo();
+                state.clear_interactions();
+                state.set_nodes(nodes);
+                state.set_edges(edges);
+                let (width, height) = state
+                    .canvas_size()
+                    .unwrap_or((DEFAULT_FIT_WIDTH - 340.0, DEFAULT_FIT_HEIGHT));
+                state.fit_view(48.0, width, height);
                 cx.notify();
-            }));
+            });
+            this.preview_mode = PreviewMode::Canvas;
+            this.clear_comparison_selection();
+            this.toast_message =
+                format!("Imported {n} shapes, {e} edges — Cmd+Z to restore").into();
+            cx.notify();
+        }));
 
         v_flex()
             .w(px(EXPORT_PANEL_WIDTH))
@@ -1292,7 +1247,7 @@ impl WhiteboardSpace {
                             .child(format!("{loss_count} changes on import")),
                     ),
             )
-            .child(h_flex().gap_1().child(tab_mmd).child(tab_exc))
+            .child(h_flex().gap_1().children(tabs))
             .child(h_flex().gap_1p5().child(save_btn).child(import_btn))
             .child(
                 div()
@@ -1357,33 +1312,43 @@ impl WhiteboardSpace {
     }
 }
 
+fn panel_action_btn(
+    id: &'static str,
+    border: u32,
+    label: impl Into<SharedString>,
+    tokens: &Tokens,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .px(px(8.0))
+        .py(px(4.0))
+        .rounded(px(5.0))
+        .bg(tokens.pane)
+        .border_1()
+        .border_color(rgb(border))
+        .hover(|s| s.bg(tokens.button_hover))
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(tokens.fg_strong)
+        .child(label.into())
+}
+
 fn shape_glyph(shape: NodeShape, color: u32) -> AnyElement {
     let tint = rgba((color << 8) | 0x2c);
     let border = rgb(color);
+    let box_glyph = || {
+        div()
+            .w(px(18.0))
+            .h(px(14.0))
+            .bg(tint)
+            .border_1()
+            .border_color(border)
+    };
     match shape {
-        NodeShape::Rectangle => div()
-            .w(px(18.0))
-            .h(px(14.0))
-            .bg(tint)
-            .border_1()
-            .border_color(border)
-            .into_any_element(),
-        NodeShape::RoundedRect => div()
-            .w(px(18.0))
-            .h(px(14.0))
-            .rounded(px(4.0))
-            .bg(tint)
-            .border_1()
-            .border_color(border)
-            .into_any_element(),
-        NodeShape::Ellipse => div()
-            .w(px(18.0))
-            .h(px(14.0))
-            .rounded_full()
-            .bg(tint)
-            .border_1()
-            .border_color(border)
-            .into_any_element(),
+        NodeShape::Rectangle => box_glyph().into_any_element(),
+        NodeShape::RoundedRect => box_glyph().rounded(px(4.0)).into_any_element(),
+        NodeShape::Ellipse => box_glyph().rounded_full().into_any_element(),
         NodeShape::Diamond => div()
             .w(px(18.0))
             .h(px(16.0))
@@ -1459,13 +1424,19 @@ pub fn render_shape_node(node: &FlowNode, cx: &App) -> AnyElement {
         .map(|color| rgba((color << 8) | 0x24))
         .unwrap_or(rgba(0));
     let selected = node.selected;
-    let border_color = if selected {
-        rgb(ACCENT_BLUE)
-    } else {
-        rgb(color)
-    };
+    let border_color = rgb(if selected { ACCENT_BLUE } else { color });
     let border_w = if selected { 2.5 } else { 1.75 };
     let diamond_color = if selected { ACCENT_BLUE } else { color };
+
+    let label = |el: Div| {
+        el.child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tokens.fg_strong)
+                .child(node.label.clone()),
+        )
+    };
 
     match shape {
         NodeShape::Text => div()
@@ -1518,140 +1489,79 @@ pub fn render_shape_node(node: &FlowNode, cx: &App) -> AnyElement {
                     .child(node.label.clone()),
             )
             .into_any_element(),
-        NodeShape::Ellipse => div()
-            .size_full()
-            .overflow_hidden()
-            .rounded_full()
-            .bg(fill_bg)
-            .border_2()
-            .border_color(border_color)
-            .flex()
-            .items_center()
-            .justify_center()
-            .px(px(14.0))
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tokens.fg_strong)
-                    .child(node.label.clone()),
-            )
-            .into_any_element(),
-        NodeShape::Rectangle => div()
-            .size_full()
-            .overflow_hidden()
-            .bg(fill_bg)
-            .border_2()
-            .border_color(border_color)
-            .flex()
-            .items_center()
-            .justify_center()
-            .px(px(12.0))
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tokens.fg_strong)
-                    .child(node.label.clone()),
-            )
-            .into_any_element(),
-        NodeShape::RoundedRect => div()
-            .size_full()
-            .overflow_hidden()
-            .rounded(px(12.0))
-            .bg(fill_bg)
-            .border_2()
-            .border_color(border_color)
-            .flex()
-            .items_center()
-            .justify_center()
-            .px(px(12.0))
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tokens.fg_strong)
-                    .child(node.label.clone()),
-            )
-            .into_any_element(),
+        NodeShape::Ellipse | NodeShape::Rectangle | NodeShape::RoundedRect => {
+            let mut el = div()
+                .size_full()
+                .overflow_hidden()
+                .bg(fill_bg)
+                .border_2()
+                .border_color(border_color)
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(px(if shape == NodeShape::Ellipse {
+                    14.0
+                } else {
+                    12.0
+                }));
+            if shape == NodeShape::Ellipse {
+                el = el.rounded_full();
+            } else if shape == NodeShape::RoundedRect {
+                el = el.rounded(px(12.0));
+            }
+            label(el).into_any_element()
+        }
     }
 }
-
-trait WhenExt: Sized {
-    fn when(self, cond: bool, f: impl FnOnce(Self) -> Self) -> Self {
-        if cond { f(self) } else { self }
-    }
-}
-
-impl<T> WhenExt for T {}
 
 impl EventEmitter<DashboardEvent> for WhiteboardSpace {}
 
 impl Focusable for WhiteboardSpace {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus.clone()
+        self.core.focus.clone()
     }
 }
 
 impl Render for WhiteboardSpace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
-        let _ = sync_flow_theme(
-            &self.preview_flow,
-            &self.preview_controls,
-            &self.preview_minimap,
-            cx,
-        );
+        let tokens = self.core.sync_theme(cx);
+        let _ = self.preview.sync_theme(cx);
 
-        let (active_flow, active_controls, active_minimap, banner) = match self.preview_mode {
+        let (active_core, title, subtitle) = match self.preview_mode {
             PreviewMode::Canvas => (
-                self.flow.clone(),
-                self.controls.clone(),
-                self.minimap.clone(),
-                info_banner(
-                    "Whiteboard — Freeform Shapes, Resize & Connect",
-                    "Add rectangles, rounded boxes, ellipses, diamonds, or free-standing text; use View as Mermaid / View as Excalidraw to inspect lossy round-trips before exporting.",
-                    &tokens,
-                ),
+                &self.core,
+                "Whiteboard — Freeform Shapes, Resize & Connect",
+                "Add rectangles, rounded boxes, ellipses, diamonds, or free-standing text; use View as Mermaid / View as Excalidraw to inspect lossy round-trips before exporting.",
             ),
             PreviewMode::ViewAsMermaid => (
-                self.preview_flow.clone(),
-                self.preview_controls.clone(),
-                self.preview_minimap.clone(),
-                info_banner(
-                    "NATIVE ROUND-TRIP PREVIEW — Mermaid (differs from Mermaid.js renderer)",
-                    "Native subset preview, not Mermaid.js. Source and combined loss report are shown alongside. Live canvas is unchanged until Apply Import.",
-                    &tokens,
-                ),
+                &self.preview,
+                "NATIVE ROUND-TRIP PREVIEW — Mermaid (differs from Mermaid.js renderer)",
+                "Native subset preview, not Mermaid.js. Source and combined loss report are shown alongside. Live canvas is unchanged until Apply Import.",
             ),
             PreviewMode::ViewAsExcalidraw => (
-                self.preview_flow.clone(),
-                self.preview_controls.clone(),
-                self.preview_minimap.clone(),
-                info_banner(
-                    "NATIVE ROUND-TRIP PREVIEW — Excalidraw v2 (differs from Excalidraw.com renderer)",
-                    "Native subset preview, not Excalidraw.com. Source and combined loss report are shown alongside. Live canvas is unchanged until Apply Import.",
-                    &tokens,
-                ),
+                &self.preview,
+                "NATIVE ROUND-TRIP PREVIEW — Excalidraw v2 (differs from Excalidraw.com renderer)",
+                "Native subset preview, not Excalidraw.com. Source and combined loss report are shown alongside. Live canvas is unchanged until Apply Import.",
             ),
         };
+        let banner = info_banner(title, subtitle, &tokens);
 
         let canvas = canvas_shell(
-            active_flow,
-            active_controls,
-            active_minimap,
+            active_core.flow.clone(),
+            active_core.controls.clone(),
+            active_core.minimap.clone(),
             Some(banner),
             &tokens,
         )
         .id("wb-canvas-drop")
         .on_drop(cx.listener(|this, drag: &ShapeDrag, window, cx| {
             let mouse = window.mouse_position();
-            let origin = this.flow.read(cx).canvas_origin();
+            let origin = this.core.flow.read(cx).canvas_origin();
             if mouse.y.as_f32() < origin.1 {
                 return;
             }
             let position = palette_position(
-                this.state.read(cx),
+                this.core.state.read(cx),
                 (mouse.x.as_f32(), mouse.y.as_f32()),
                 origin,
                 Self::default_size(drag.0),
@@ -1660,7 +1570,7 @@ impl Render for WhiteboardSpace {
         }));
         let mut layout = h_flex()
             .key_context(dashboard_key_context(cx.platform_info().os, Self::ID))
-            .track_focus(&self.focus)
+            .track_focus(&self.core.focus)
             .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "space"
                     && !event.is_held
@@ -1713,113 +1623,93 @@ impl Dashboard for WhiteboardSpace {
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (nodes, edges) = Self::initial_graph();
-        let state = cx.new(|_| {
-            let mut flow_state = FlowState::new(nodes, edges);
-            flow_state.min_zoom = 0.25;
-            flow_state.snap_grid = (20.0, 20.0);
-            flow_state.snap_helper_lines = true;
-            let size = window.viewport_size();
-            flow_state.fit_view(
-                48.0,
-                (size.width.as_f32() - PALETTE_WIDTH - EXPORT_PANEL_WIDTH).max(240.0),
-                (size.height.as_f32() - 100.0).max(240.0),
-            );
-            flow_state
-        });
-
-        let flow = cx.new(|cx| {
-            FlowGraph::new(state.clone(), cx)
-                .bg_pattern(BackgroundPattern::Dots)
-                .no_node_chrome()
-                .node_renderer("shape", |node, _w, cx| render_shape_node(node, cx))
-                .default_renderer(|node, _w, cx| render_shape_node(node, cx))
-                .node_toolbar(|node, state, _w, cx| render_node_toolbar(node, state, cx))
-                .context_menu(|menu, state, _w, cx| render_context_menu(menu, state, cx))
-                .on_connect_end_on_pane(|drop, flow_state| {
-                    flow_state.push_undo();
-                    let new_id = flow_state.unique_id("wb-drop");
-                    let edge_id = flow_state.unique_id("wb-e-drop");
-                    for n in &mut flow_state.nodes {
-                        n.selected = false;
-                    }
-                    let mut node = Self::make_shape_node(
-                        new_id.clone(),
-                        "Step",
-                        NodeShape::RoundedRect,
-                        drop.flow_position.x - 85.0,
-                        drop.flow_position.y - 34.0,
-                        ACCENT_BLUE,
-                    );
-                    node.selected = true;
-                    flow_state.nodes.push(node);
-                    flow_state.rebuild_lookup();
-
-                    let (source, target) = match drop.from_type {
-                        HandleType::Source => (drop.from_node.clone(), new_id.clone()),
-                        HandleType::Target => (new_id.clone(), drop.from_node.clone()),
-                    };
-                    let mut edge = FlowEdge::new(edge_id, source, target)
-                        .edge_type(EdgeType::SmoothStep {
-                            border_radius: 10.0,
-                            offset: 20.0,
-                        })
-                        .color(ACCENT_BLUE)
-                        .stroke_width(2.2)
-                        .marker_end(MarkerType::ArrowClosed);
-                    match drop.from_type {
-                        HandleType::Source => {
-                            edge.source_handle = drop.from_handle.clone();
-                            edge.target_handle = Some("in-left".into());
+        let viewport_size = window.viewport_size();
+        let core = FlowSpaceCore::new(
+            nodes,
+            edges,
+            |s| {
+                s.snap_grid = (20.0, 20.0);
+                s.snap_helper_lines = true;
+                s.fit_view(
+                    48.0,
+                    (viewport_size.width.as_f32() - PALETTE_WIDTH - EXPORT_PANEL_WIDTH).max(240.0),
+                    (viewport_size.height.as_f32() - 100.0).max(240.0),
+                );
+            },
+            |graph, _| {
+                graph
+                    .bg_pattern(BackgroundPattern::Dots)
+                    .no_node_chrome()
+                    .node_renderer("shape", |node, _w, cx| render_shape_node(node, cx))
+                    .default_renderer(|node, _w, cx| render_shape_node(node, cx))
+                    .node_toolbar(|node, state, _w, cx| render_node_toolbar(node, state, cx))
+                    .context_menu(|menu, state, _w, cx| render_context_menu(menu, state, cx))
+                    .on_connect_end_on_pane(|drop, flow_state| {
+                        flow_state.push_undo();
+                        let new_id = flow_state.unique_id("wb-drop");
+                        let edge_id = flow_state.unique_id("wb-e-drop");
+                        for n in &mut flow_state.nodes {
+                            n.selected = false;
                         }
-                        HandleType::Target => {
-                            edge.source_handle = Some("out-right".into());
-                            edge.target_handle = drop.from_handle.clone();
-                        }
-                    }
-                    flow_state.edges.push(edge);
-                })
-        });
+                        let mut node = Self::make_shape_node(
+                            new_id.clone(),
+                            "Step",
+                            NodeShape::RoundedRect,
+                            drop.flow_position.x - 85.0,
+                            drop.flow_position.y - 34.0,
+                            ACCENT_BLUE,
+                        );
+                        node.selected = true;
+                        flow_state.nodes.push(node);
+                        flow_state.rebuild_lookup();
 
-        let controls = cx.new(|_| {
-            Controls::new(state.clone()).container_size(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
-        });
-        let minimap = cx.new(|_| {
-            Minimap::new(state.clone()).container_bounds(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
-        });
-
-        let preview_state = cx.new(|_| {
-            let mut ps = FlowState::new(Vec::new(), Vec::new());
-            ps.min_zoom = 0.25;
-            ps.interactive = false;
-            ps
-        });
-        let preview_flow = cx.new(|cx| {
-            FlowGraph::new(preview_state.clone(), cx)
-                .bg_pattern(BackgroundPattern::Cross)
-                .no_node_chrome()
-                .node_renderer("shape", |node, _w, cx| render_shape_node(node, cx))
-                .default_renderer(|node, _w, cx| render_shape_node(node, cx))
-        });
-        let preview_controls = cx.new(|_| {
-            Controls::new(preview_state.clone())
-                .container_size(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
-        });
-        let preview_minimap = cx.new(|_| {
-            Minimap::new(preview_state.clone())
-                .container_bounds(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
-        });
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+                        let (source, target, src_h, dst_h) = match drop.from_type {
+                            HandleType::Source => (
+                                drop.from_node.clone(),
+                                new_id,
+                                drop.from_handle.clone(),
+                                Some("in-left".into()),
+                            ),
+                            HandleType::Target => (
+                                new_id,
+                                drop.from_node.clone(),
+                                Some("out-right".into()),
+                                drop.from_handle.clone(),
+                            ),
+                        };
+                        let mut edge = FlowEdge::new(edge_id, source, target)
+                            .edge_type(EdgeType::SmoothStep {
+                                border_radius: 10.0,
+                                offset: 20.0,
+                            })
+                            .color(ACCENT_BLUE)
+                            .stroke_width(2.2)
+                            .marker_end(MarkerType::ArrowClosed);
+                        edge.source_handle = src_h;
+                        edge.target_handle = dst_h;
+                        flow_state.edges.push(edge);
+                    })
+            },
+            cx,
+        );
+        let preview = FlowSpaceCore::new(
+            Vec::new(),
+            Vec::new(),
+            |s| s.interactive = false,
+            |graph, _| {
+                graph
+                    .bg_pattern(BackgroundPattern::Cross)
+                    .no_node_chrome()
+                    .node_renderer("shape", |node, _w, cx| render_shape_node(node, cx))
+                    .default_renderer(|node, _w, cx| render_shape_node(node, cx))
+            },
+            cx,
+        );
+        cx.observe(&core.state, |_, _, cx| cx.notify()).detach();
 
         let mut space = Self {
-            focus: cx.focus_handle(),
-            state,
-            flow,
-            controls,
-            minimap,
-            preview_state,
-            preview_flow,
-            preview_controls,
-            preview_minimap,
+            core,
+            preview,
             preview_mode: PreviewMode::Canvas,
             conversion: None,
             selected_loss: None,
@@ -1853,175 +1743,144 @@ impl Dashboard for WhiteboardSpace {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let view_canvas_btn = action::toolbar_button(
-            "wb-view-canvas",
-            IconName::LayoutGrid,
-            "Edit the live native Whiteboard canvas",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Canvas")
-        .latched(self.preview_mode == PreviewMode::Canvas)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.set_preview_mode(PreviewMode::Canvas, cx);
-        }));
-
-        let view_mmd_btn = action::toolbar_button(
-            "wb-view-mermaid",
-            IconName::FileText,
-            "Preview what this diagram looks like after a lossy round-trip through Mermaid",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("View as Mermaid")
-        .latched(self.preview_mode == PreviewMode::ViewAsMermaid)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.set_preview_mode(PreviewMode::ViewAsMermaid, cx);
-        }));
-
-        let view_exc_btn = action::toolbar_button(
-            "wb-view-excalidraw",
-            IconName::Copy,
-            "Preview what this diagram looks like after a lossy round-trip through Excalidraw",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("View as Excalidraw")
-        .latched(self.preview_mode == PreviewMode::ViewAsExcalidraw)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.set_preview_mode(PreviewMode::ViewAsExcalidraw, cx);
-        }));
-
-        let style_btn = action::toolbar_button(
-            "wb-edge-style",
-            IconName::GitBranch,
-            "Cycle connector arrow style (Step / Curve / Straight)",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label(self.connector_style.label())
-        .on_click(cx.listener(|this, _, _, cx| {
-            if this.preview_mode != PreviewMode::Canvas {
-                return;
-            }
-            this.connector_style = this.connector_style.next();
-            let edge_type = this.connector_style.edge_type();
-            this.state.update(cx, |state, cx| {
-                state.push_undo();
-                for edge in &mut state.edges {
-                    edge.edge_type = edge_type;
-                }
-                cx.notify();
-            });
-            this.toast_message =
-                format!("Switched connectors to {}", this.connector_style.label()).into();
-            cx.notify();
-        }));
-
-        let snap_btn = action::toolbar_button(
-            "wb-snap",
-            IconName::LayoutGrid,
-            "Toggle 20px snap-to-grid for shapes",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Snap Grid")
-        .latched(self.snap_to_grid)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.snap_to_grid = !this.snap_to_grid;
-            let enabled = this.snap_to_grid;
-            this.state.update(cx, |s, cx| {
-                s.snap_to_grid = enabled;
-                cx.notify();
-            });
-            cx.notify();
-        }));
-
-        let guides_btn = action::toolbar_button(
-            "wb-guides",
-            IconName::Crosshair,
-            "Toggle smart alignment helper lines",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Guides")
-        .latched(self.helper_lines_enabled)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.helper_lines_enabled = !this.helper_lines_enabled;
-            let enabled = this.helper_lines_enabled;
-            this.state.update(cx, |s, cx| {
-                s.snap_helper_lines = enabled;
-                cx.notify();
-            });
-            cx.notify();
-        }));
-
-        let export_panel_btn = action::toolbar_button(
-            "wb-export-panel",
-            IconName::FileText,
-            "Toggle live Mermaid / Excalidraw export & loss report drawer",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Export / Loss")
-        .latched(self.show_export_panel)
-        .on_click(cx.listener(|this, _, _, cx| {
-            if this.holding_original {
-                this.holding_original = false;
-                this.refresh_comparison(cx);
-            }
-            this.show_export_panel = !this.show_export_panel;
-            cx.notify();
-        }));
-
-        let export_svg_btn = action::toolbar_button(
-            "wb-export-svg",
-            IconName::Download,
-            "Export whiteboard shapes & connectors to SVG",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Export SVG")
-        .on_click(cx.listener(|this, _, _, cx| {
-            let svg = match this.preview_mode {
-                PreviewMode::Canvas => this.state.read(cx).export_svg(true),
-                PreviewMode::ViewAsMermaid | PreviewMode::ViewAsExcalidraw => {
-                    this.preview_state.read(cx).export_svg(true)
-                }
-            };
-            this.save_source(svg, "whiteboard.svg", cx);
-        }));
-
-        let reset_btn = action::toolbar_button(
-            "wb-reset",
-            IconName::RotateCcw,
-            "Reset whiteboard to starter diagram",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Reset")
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.reset(cx);
-        }));
-
         Some(
             h_flex()
                 .gap_1()
-                .child(view_canvas_btn)
-                .child(view_mmd_btn)
-                .child(view_exc_btn)
-                .child(style_btn)
-                .child(snap_btn)
-                .child(guides_btn)
-                .child(export_panel_btn)
-                .child(export_svg_btn)
-                .child(reset_btn)
+                .child(tb(
+                    "wb-view-canvas",
+                    IconName::LayoutGrid,
+                    "Canvas",
+                    "Edit the live native Whiteboard canvas",
+                    self.preview_mode == PreviewMode::Canvas,
+                    |this: &mut Self, cx| this.set_preview_mode(PreviewMode::Canvas, cx),
+                    cx,
+                ))
+                .child(tb(
+                    "wb-view-mermaid",
+                    IconName::FileText,
+                    "View as Mermaid",
+                    "Preview what this diagram looks like after a lossy round-trip through Mermaid",
+                    self.preview_mode == PreviewMode::ViewAsMermaid,
+                    |this: &mut Self, cx| this.set_preview_mode(PreviewMode::ViewAsMermaid, cx),
+                    cx,
+                ))
+                .child(tb(
+                    "wb-view-excalidraw",
+                    IconName::Copy,
+                    "View as Excalidraw",
+                    "Preview what this diagram looks like after a lossy round-trip through Excalidraw",
+                    self.preview_mode == PreviewMode::ViewAsExcalidraw,
+                    |this: &mut Self, cx| this.set_preview_mode(PreviewMode::ViewAsExcalidraw, cx),
+                    cx,
+                ))
+                .child(tb(
+                    "wb-edge-style",
+                    IconName::GitBranch,
+                    self.connector_style.label(),
+                    "Cycle connector arrow style (Step / Curve / Straight)",
+                    false,
+                    |this: &mut Self, cx| {
+                        if this.preview_mode != PreviewMode::Canvas {
+                            return;
+                        }
+                        this.connector_style = this.connector_style.next();
+                        let edge_type = this.connector_style.edge_type();
+                        this.core.state.update(cx, |state, cx| {
+                            state.push_undo();
+                            for edge in &mut state.edges {
+                                edge.edge_type = edge_type;
+                            }
+                            cx.notify();
+                        });
+                        this.toast_message =
+                            format!("Switched connectors to {}", this.connector_style.label())
+                                .into();
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(tb(
+                    "wb-snap",
+                    IconName::LayoutGrid,
+                    "Snap Grid",
+                    "Toggle 20px snap-to-grid for shapes",
+                    self.snap_to_grid,
+                    |this: &mut Self, cx| {
+                        this.snap_to_grid = !this.snap_to_grid;
+                        let enabled = this.snap_to_grid;
+                        this.core.state.update(cx, |s, cx| {
+                            s.snap_to_grid = enabled;
+                            cx.notify();
+                        });
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(tb(
+                    "wb-guides",
+                    IconName::Crosshair,
+                    "Guides",
+                    "Toggle smart alignment helper lines",
+                    self.helper_lines_enabled,
+                    |this: &mut Self, cx| {
+                        this.helper_lines_enabled = !this.helper_lines_enabled;
+                        let enabled = this.helper_lines_enabled;
+                        this.core.state.update(cx, |s, cx| {
+                            s.snap_helper_lines = enabled;
+                            cx.notify();
+                        });
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(tb(
+                    "wb-export-panel",
+                    IconName::FileText,
+                    "Export / Loss",
+                    "Toggle live Mermaid / Excalidraw export & loss report drawer",
+                    self.show_export_panel,
+                    |this: &mut Self, cx| {
+                        if this.holding_original {
+                            this.holding_original = false;
+                            this.refresh_comparison(cx);
+                        }
+                        this.show_export_panel = !this.show_export_panel;
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(tb(
+                    "wb-export-svg",
+                    IconName::Download,
+                    "Export SVG",
+                    "Export whiteboard shapes & connectors to SVG",
+                    false,
+                    |this: &mut Self, cx| {
+                        let svg = match this.preview_mode {
+                            PreviewMode::Canvas => this.core.state.read(cx).export_svg(true),
+                            PreviewMode::ViewAsMermaid | PreviewMode::ViewAsExcalidraw => {
+                                this.preview.state.read(cx).export_svg(true)
+                            }
+                        };
+                        this.save_source(svg, "whiteboard.svg", cx);
+                    },
+                    cx,
+                ))
+                .child(tb(
+                    "wb-reset",
+                    IconName::RotateCcw,
+                    "Reset",
+                    "Reset whiteboard to starter diagram",
+                    false,
+                    |this: &mut Self, cx| this.reset(cx),
+                    cx,
+                ))
                 .into_any_element(),
         )
     }
 
     fn status(&self, cx: &App) -> Option<SharedString> {
-        Some(flow_status(&self.state, cx))
+        Some(flow_status(&self.core.state, cx))
     }
 
     fn keys(&self) -> &'static [KeyHelp] {

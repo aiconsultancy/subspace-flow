@@ -56,15 +56,7 @@ impl Comparison {
                     if node.shape == Some(NodeShape::Text) {
                         continue;
                     }
-                    let base = super::super::whiteboard_mermaid::sanitize_id(&node.id);
-                    let mut id = base.clone();
-                    let mut suffix = 2;
-                    while ids.contains(&id) {
-                        id = format!("{base}_{suffix}");
-                        suffix += 1;
-                    }
-                    ids.insert(id.clone());
-                    id.into()
+                    super::super::whiteboard_mermaid::unique_sanitized_id(&node.id, &mut ids).into()
                 }
             };
             counterparts.push((Object::Node(node.id.clone()), Object::Node(id)));
