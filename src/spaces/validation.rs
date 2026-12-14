@@ -6,27 +6,29 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_flow::{
-    BackgroundPattern, Connection, Controls, EdgeType, FlowEdge, FlowGraph, FlowNode, FlowState,
-    HandleDef, HandlePosition, MarkerType, Minimap, Viewport,
+    BackgroundPattern, Connection, EdgeType, FlowEdge, FlowNode, FlowState, MarkerType, Viewport,
 };
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Window, div, px, rgb,
+    AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Window, div, px, rgb,
 };
-use subspace_framework::dashboard::action::{self, Intent};
 use subspace_framework::dashboard::settings::BoardSettings;
 use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp, Tokens};
 use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
-    DEFAULT_FIT_HEIGHT, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell, dashboard_key_context,
-    flow_status, info_banner, node_display_label, sync_flow_theme,
+    FlowSpaceCore, SRC_R, STANDARD_KEYS, TGT_L, build_nodes, node_display_label, tb,
 };
 
 pub const ID: &str = "validation";
+
+const INITIAL_VP: Viewport = Viewport {
+    x: 40.0,
+    y: 80.0,
+    zoom: 0.92,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PortType {
@@ -72,90 +74,117 @@ struct LogEntry {
 }
 
 pub struct ValidationSpace {
-    focus: FocusHandle,
-    state: Entity<FlowState>,
-    flow: Entity<FlowGraph>,
-    controls: Entity<Controls>,
-    minimap: Entity<Minimap>,
+    core: FlowSpaceCore,
     log: Rc<RefCell<Vec<LogEntry>>>,
 }
 
 impl ValidationSpace {
+    fn validated_edge(
+        id: String,
+        src: impl Into<SharedString>,
+        dst: impl Into<SharedString>,
+        port_type: PortType,
+    ) -> FlowEdge {
+        FlowEdge::new(id, src, dst)
+            .edge_type(EdgeType::SmoothStep {
+                border_radius: 12.0,
+                offset: 24.0,
+            })
+            .color(port_type.accent())
+            .stroke_width(2.2)
+            .animated(true)
+            .particle(true)
+            .label(format!("{} ✓", port_type.label()))
+            .marker_end(MarkerType::ArrowClosed)
+    }
+
     fn initial_graph() -> (Vec<FlowNode>, Vec<FlowEdge>) {
-        let nodes = vec![
-            FlowNode::new("src-json", 40.0, 45.0)
-                .label("API Payload")
-                .node_type("port_json")
-                .size(190.0, 74.0)
-                .handles(vec![HandleDef::source(HandlePosition::Right)]),
-            FlowNode::new("src-num", 40.0, 175.0)
-                .label("Latency Metric")
-                .node_type("port_number")
-                .size(190.0, 74.0)
-                .handles(vec![HandleDef::source(HandlePosition::Right)]),
-            FlowNode::new("src-text", 40.0, 305.0)
-                .label("Log Message")
-                .node_type("port_text")
-                .size(190.0, 74.0)
-                .handles(vec![HandleDef::source(HandlePosition::Right)]),
-            FlowNode::new("src-bool", 40.0, 435.0)
-                .label("Feature Flag")
-                .node_type("port_bool")
-                .size(190.0, 74.0)
-                .handles(vec![HandleDef::source(HandlePosition::Right)]),
-            FlowNode::new("dst-json", 430.0, 45.0)
-                .label("Schema Validator")
-                .node_type("port_json")
-                .size(205.0, 74.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Left),
-                    HandleDef::source(HandlePosition::Right),
-                ]),
-            FlowNode::new("dst-num", 430.0, 175.0)
-                .label("P99 Aggregator")
-                .node_type("port_number")
-                .size(205.0, 74.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Left),
-                    HandleDef::source(HandlePosition::Right),
-                ]),
-            FlowNode::new("dst-text", 430.0, 305.0)
-                .label("Regex Redactor")
-                .node_type("port_text")
-                .size(205.0, 74.0)
-                .handles(vec![HandleDef::target(HandlePosition::Left)]),
-            FlowNode::new("dst-bool", 430.0, 435.0)
-                .label("Circuit Breaker")
-                .node_type("port_bool")
-                .size(205.0, 74.0)
-                .handles(vec![HandleDef::target(HandlePosition::Left)]),
-        ];
-
+        let nodes = build_nodes(&[
+            (
+                "src-json",
+                40.,
+                45.,
+                190.,
+                74.,
+                "API Payload",
+                "port_json",
+                &[SRC_R],
+            ),
+            (
+                "src-num",
+                40.,
+                175.,
+                190.,
+                74.,
+                "Latency Metric",
+                "port_number",
+                &[SRC_R],
+            ),
+            (
+                "src-text",
+                40.,
+                305.,
+                190.,
+                74.,
+                "Log Message",
+                "port_text",
+                &[SRC_R],
+            ),
+            (
+                "src-bool",
+                40.,
+                435.,
+                190.,
+                74.,
+                "Feature Flag",
+                "port_bool",
+                &[SRC_R],
+            ),
+            (
+                "dst-json",
+                430.,
+                45.,
+                205.,
+                74.,
+                "Schema Validator",
+                "port_json",
+                &[TGT_L, SRC_R],
+            ),
+            (
+                "dst-num",
+                430.,
+                175.,
+                205.,
+                74.,
+                "P99 Aggregator",
+                "port_number",
+                &[TGT_L, SRC_R],
+            ),
+            (
+                "dst-text",
+                430.,
+                305.,
+                205.,
+                74.,
+                "Regex Redactor",
+                "port_text",
+                &[TGT_L],
+            ),
+            (
+                "dst-bool",
+                430.,
+                435.,
+                205.,
+                74.,
+                "Circuit Breaker",
+                "port_bool",
+                &[TGT_L],
+            ),
+        ]);
         let edges = vec![
-            FlowEdge::new("v-json", "src-json", "dst-json")
-                .edge_type(EdgeType::SmoothStep {
-                    border_radius: 12.0,
-                    offset: 24.0,
-                })
-                .color(ACCENT_VIOLET)
-                .stroke_width(2.2)
-                .animated(true)
-                .particle(true)
-                .label("JSON ✓")
-                .marker_end(MarkerType::ArrowClosed),
-            FlowEdge::new("v-num", "src-num", "dst-num")
-                .edge_type(EdgeType::SmoothStep {
-                    border_radius: 12.0,
-                    offset: 24.0,
-                })
-                .color(ACCENT_BLUE)
-                .stroke_width(2.2)
-                .animated(true)
-                .particle(true)
-                .label("NUMBER ✓")
-                .marker_end(MarkerType::ArrowClosed),
+            Self::validated_edge("v-json".into(), "src-json", "dst-json", PortType::Json),
+            Self::validated_edge("v-num".into(), "src-num", "dst-num", PortType::Number),
         ];
-
         (nodes, edges)
     }
 
@@ -182,6 +211,12 @@ impl ValidationSpace {
         Ok(src_type)
     }
 
+    fn push_log(log: &RefCell<Vec<LogEntry>>, entry: LogEntry) {
+        let mut entries = log.borrow_mut();
+        entries.insert(0, entry);
+        entries.truncate(8);
+    }
+
     fn test_connection(&mut self, src: &str, dst: &str, cx: &mut Context<Self>) {
         let conn = Connection {
             source: src.to_string().into(),
@@ -189,33 +224,23 @@ impl ValidationSpace {
             source_handle: None,
             target_handle: None,
         };
-        let mut entry: Option<LogEntry> = None;
-        self.state
+        let mut entry = None;
+        self.core
+            .state
             .update(cx, |state, cx| match Self::validate(&conn, state) {
                 Ok(port_type) => {
-                    let already = state
+                    if !state
                         .edges
                         .iter()
-                        .any(|e| e.source == conn.source && e.target == conn.target);
-                    if !already {
+                        .any(|e| e.source == conn.source && e.target == conn.target)
+                    {
                         state.push_undo();
-                        state.edges.push(
-                            FlowEdge::new(
-                                format!("v-{src}-{dst}"),
-                                conn.source.clone(),
-                                conn.target.clone(),
-                            )
-                            .edge_type(EdgeType::SmoothStep {
-                                border_radius: 12.0,
-                                offset: 24.0,
-                            })
-                            .color(port_type.accent())
-                            .stroke_width(2.2)
-                            .animated(true)
-                            .particle(true)
-                            .label(format!("{} ✓", port_type.label()))
-                            .marker_end(MarkerType::ArrowClosed),
-                        );
+                        state.edges.push(Self::validated_edge(
+                            format!("v-{src}-{dst}"),
+                            conn.source.clone(),
+                            conn.target.clone(),
+                            port_type,
+                        ));
                         cx.notify();
                     }
                     entry = Some(LogEntry {
@@ -227,33 +252,27 @@ impl ValidationSpace {
                     entry = Some(LogEntry {
                         allowed: false,
                         message: reason,
-                    });
+                    })
                 }
             });
         if let Some(ev) = entry {
-            let mut log = self.log.borrow_mut();
-            log.insert(0, ev);
-            log.truncate(8);
+            Self::push_log(&self.log, ev);
         }
         cx.notify();
     }
 
     fn reset(&mut self, cx: &mut Context<Self>) {
         let (nodes, edges) = Self::initial_graph();
-        self.log.borrow_mut().clear();
-        self.log.borrow_mut().push(LogEntry {
+        let mut log = self.log.borrow_mut();
+        log.clear();
+        log.push(LogEntry {
             allowed: true,
             message: "Strict port typing & cycle guard active".to_string(),
         });
-        self.state.update(cx, |state, cx| {
-            state.push_undo();
-            state.set_nodes(nodes);
-            state.set_edges(edges);
-            state.set_viewport(Viewport {
-                x: 40.0,
-                y: 80.0,
-                zoom: 0.92,
-            });
+        drop(log);
+        self.core.reset_graph(nodes, edges, false, cx);
+        self.core.state.update(cx, |s, cx| {
+            s.set_viewport(INITIAL_VP);
             cx.notify();
         });
         cx.notify();
@@ -261,39 +280,35 @@ impl ValidationSpace {
 
     fn render_rules_panel(&self, tokens: &Tokens) -> AnyElement {
         let entries = self.log.borrow().clone();
-        let mut log_col = v_flex().gap_1p5();
-        for item in entries {
-            let color = if item.allowed {
-                ACCENT_EMERALD
+        let log_col = v_flex().gap_1p5().children(entries.into_iter().map(|item| {
+            let (color, glyph) = if item.allowed {
+                (ACCENT_EMERALD, "✓")
             } else {
-                ACCENT_ROSE
+                (ACCENT_ROSE, "✗")
             };
-            let glyph = if item.allowed { "✓" } else { "✗" };
-            log_col = log_col.child(
-                h_flex()
-                    .items_start()
-                    .gap_1p5()
-                    .px_2()
-                    .py_1p5()
-                    .rounded_md()
-                    .bg(tokens.bg)
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(color))
-                            .child(glyph),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(tokens.fg)
-                            .child(item.message),
-                    ),
-            );
-        }
+            h_flex()
+                .items_start()
+                .gap_1p5()
+                .px_2()
+                .py_1p5()
+                .rounded_md()
+                .bg(tokens.bg)
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(color))
+                        .child(glyph),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(tokens.fg)
+                        .child(item.message),
+                )
+        }));
 
         v_flex()
             .w(px(292.0))
@@ -306,36 +321,14 @@ impl ValidationSpace {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(tokens.muted)
-                            .child("VALIDATION RULES"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(tokens.fg)
-                            .child("1. Matching port types only (JSON↔JSON, NUMBER↔NUMBER, STRING↔STRING, BOOLEAN↔BOOLEAN)"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(tokens.fg)
-                            .child("2. No self-loops or cycles (strict DAG)"),
-                    ),
+                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(tokens.muted).child("VALIDATION RULES"))
+                    .child(div().text_xs().text_color(tokens.fg).child("1. Matching port types only (JSON↔JSON, NUMBER↔NUMBER, STRING↔STRING, BOOLEAN↔BOOLEAN)"))
+                    .child(div().text_xs().text_color(tokens.fg).child("2. No self-loops or cycles (strict DAG)")),
             )
             .child(
                 v_flex()
                     .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(tokens.muted)
-                            .child("LIVE VALIDATION LOG"),
-                    )
+                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(tokens.muted).child("LIVE VALIDATION LOG"))
                     .child(log_col),
             )
             .into_any_element()
@@ -363,7 +356,6 @@ fn creates_cycle(state: &FlowState, src: &gpui_flow::NodeId, dst: &gpui_flow::No
 
 fn render_typed_port_node(node: &FlowNode, port_type: PortType, cx: &App) -> AnyElement {
     let tokens = crate::flow_space::flow_tokens(cx);
-    let accent = port_type.accent();
     v_flex()
         .size_full()
         .px_3()
@@ -373,11 +365,11 @@ fn render_typed_port_node(node: &FlowNode, port_type: PortType, cx: &App) -> Any
         .bg(tokens.pane)
         .border_1()
         .border_l_4()
-        .border_color(if node.selected {
-            rgb(ACCENT_CYAN)
+        .border_color(rgb(if node.selected {
+            ACCENT_CYAN
         } else {
-            rgb(accent)
-        })
+            port_type.accent()
+        }))
         .shadow_sm()
         .child(
             div()
@@ -400,32 +392,19 @@ impl EventEmitter<DashboardEvent> for ValidationSpace {}
 
 impl Focusable for ValidationSpace {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus.clone()
+        self.core.focus.clone()
     }
 }
 
 impl Render for ValidationSpace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
-        let banner = info_banner(
+        self.core.render_canvas(
+            Self::ID,
             "Connection Validation · Strict Typed Ports",
             "Drag between handles of matching types to connect, or click Test Valid / Test Invalid in the toolbar.",
-            &tokens,
-        );
-        let canvas = canvas_shell(
-            self.flow.clone(),
-            self.controls.clone(),
-            self.minimap.clone(),
-            Some(banner),
-            &tokens,
-        );
-
-        h_flex()
-            .size_full()
-            .child(div().flex_1().h_full().child(canvas))
-            .child(self.render_rules_panel(&tokens))
-            .key_context(dashboard_key_context(cx.platform_info().os, Self::ID))
-            .track_focus(&self.focus)
+            |tokens, _| Some(self.render_rules_panel(tokens)),
+            cx,
+        )
     }
 }
 
@@ -447,74 +426,51 @@ impl Dashboard for ValidationSpace {
             allowed: true,
             message: "Strict port typing & cycle guard active".to_string(),
         }]));
-
-        let state = cx.new(|_| {
-            let mut flow_state = FlowState::new(nodes, edges);
-            flow_state.min_zoom = 0.25;
-            flow_state.set_viewport(Viewport {
-                x: 40.0,
-                y: 80.0,
-                zoom: 0.92,
-            });
-            flow_state
-        });
-
         let log_for_val = log.clone();
-        let flow = cx.new(|cx| {
-            FlowGraph::new(state.clone(), cx)
-                .no_node_chrome()
-                .bg_pattern(BackgroundPattern::Dots)
-                .validate_connection(|conn, state| ValidationSpace::validate(conn, state).is_ok())
-                .on_connection_attempt(move |conn, state| {
-                    let ok = ValidationSpace::validate(conn, state);
-                    let entry = match ok {
-                        Ok(pt) => LogEntry {
-                            allowed: true,
-                            message: format!(
-                                "Allowed: {} → {} ({})",
-                                conn.source,
-                                conn.target,
-                                pt.label()
-                            ),
-                        },
-                        Err(reason) => LogEntry {
-                            allowed: false,
-                            message: reason,
-                        },
-                    };
-                    let mut entries = log_for_val.borrow_mut();
-                    entries.insert(0, entry);
-                    entries.truncate(8);
-                })
-                .node_renderer("port_json", |node, _w, cx| {
-                    render_typed_port_node(node, PortType::Json, cx)
-                })
-                .node_renderer("port_number", |node, _w, cx| {
-                    render_typed_port_node(node, PortType::Number, cx)
-                })
-                .node_renderer("port_text", |node, _w, cx| {
-                    render_typed_port_node(node, PortType::Text, cx)
-                })
-                .node_renderer("port_bool", |node, _w, cx| {
-                    render_typed_port_node(node, PortType::Bool, cx)
-                })
-        });
-
-        let controls = cx.new(|_| {
-            Controls::new(state.clone()).container_size(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
-        });
-        let minimap = cx.new(|_| {
-            Minimap::new(state.clone()).container_bounds(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
-        });
-
-        Self {
-            focus: cx.focus_handle(),
-            state,
-            flow,
-            controls,
-            minimap,
-            log,
-        }
+        let core = FlowSpaceCore::new(
+            nodes,
+            edges,
+            |s| s.set_viewport(INITIAL_VP),
+            |mut graph, _| {
+                graph = graph
+                    .no_node_chrome()
+                    .bg_pattern(BackgroundPattern::Dots)
+                    .validate_connection(|conn, state| {
+                        ValidationSpace::validate(conn, state).is_ok()
+                    })
+                    .on_connection_attempt(move |conn, state| {
+                        let entry = match ValidationSpace::validate(conn, state) {
+                            Ok(pt) => LogEntry {
+                                allowed: true,
+                                message: format!(
+                                    "Allowed: {} → {} ({})",
+                                    conn.source,
+                                    conn.target,
+                                    pt.label()
+                                ),
+                            },
+                            Err(reason) => LogEntry {
+                                allowed: false,
+                                message: reason,
+                            },
+                        };
+                        Self::push_log(&log_for_val, entry);
+                    });
+                for (kind, pt) in [
+                    ("port_json", PortType::Json),
+                    ("port_number", PortType::Number),
+                    ("port_text", PortType::Text),
+                    ("port_bool", PortType::Bool),
+                ] {
+                    graph = graph.node_renderer(kind, move |node, _w, cx| {
+                        render_typed_port_node(node, pt, cx)
+                    });
+                }
+                graph
+            },
+            cx,
+        );
+        Self { core, log }
     }
 
     fn render_toolbar(
@@ -522,54 +478,42 @@ impl Dashboard for ValidationSpace {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let valid_btn = action::toolbar_button(
-            "val-test-ok",
-            IconName::Check,
-            "Test a valid STRING → STRING connection",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Test Valid (STRING)")
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.test_connection("src-text", "dst-text", cx);
-        }));
-
-        let invalid_btn = action::toolbar_button(
-            "val-test-bad",
-            IconName::X,
-            "Test an invalid BOOLEAN → JSON mismatch",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Test Invalid (BOOL→JSON)")
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.test_connection("src-bool", "dst-json", cx);
-        }));
-
-        let reset_btn = action::toolbar_button(
-            "val-reset",
-            IconName::RotateCcw,
-            "Reset validation demo",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Reset")
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.reset(cx);
-        }));
-
         Some(
             h_flex()
                 .gap_1()
-                .child(valid_btn)
-                .child(invalid_btn)
-                .child(reset_btn)
+                .child(tb(
+                    "val-test-ok",
+                    IconName::Check,
+                    "Test Valid (STRING)",
+                    "Test a valid STRING → STRING connection",
+                    false,
+                    |this, cx| this.test_connection("src-text", "dst-text", cx),
+                    cx,
+                ))
+                .child(tb(
+                    "val-test-bad",
+                    IconName::X,
+                    "Test Invalid (BOOL→JSON)",
+                    "Test an invalid BOOLEAN → JSON mismatch",
+                    false,
+                    |this, cx| this.test_connection("src-bool", "dst-json", cx),
+                    cx,
+                ))
+                .child(tb(
+                    "val-reset",
+                    IconName::RotateCcw,
+                    "Reset",
+                    "Reset validation demo",
+                    false,
+                    Self::reset,
+                    cx,
+                ))
                 .into_any_element(),
         )
     }
 
     fn status(&self, cx: &App) -> Option<SharedString> {
-        Some(flow_status(&self.state, cx))
+        self.core.status(cx)
     }
 
     fn keys(&self) -> &'static [KeyHelp] {

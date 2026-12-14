@@ -2,15 +2,18 @@
 //! node cards, status summaries, canvas overlays, and standard keyboard help.
 
 use gpui_flow::{
-    BackgroundPattern, ContextMenuState, Controls, FlowGraph, FlowNode, FlowPoint, FlowState,
-    Minimap,
+    BackgroundPattern, ContextMenuState, Controls, FlowEdge, FlowGraph, FlowNode, FlowPoint,
+    FlowState, HandleDef, HandlePosition, HandleType, Minimap,
 };
+use gpui_kit::component::h_flex;
 use gpui_kit::{
-    AnyElement, App, Div, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
-    KeyContext, MouseButton, OperatingSystem, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, div, px, rgb,
+    AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement as _, KeyContext, MouseButton, OperatingSystem,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, px, rgb,
 };
+use subspace_framework::dashboard::action::{self, Intent};
 use subspace_framework::dashboard::{DASHBOARD_CONTEXT, KeyHelp, Tokens};
+use subspace_framework::lucide::IconName;
 
 pub const DEFAULT_FIT_WIDTH: f32 = 1100.0;
 pub const DEFAULT_FIT_HEIGHT: f32 = 700.0;
@@ -109,6 +112,214 @@ pub fn dashboard_key_context(os: OperatingSystem, id: &'static str) -> KeyContex
     context.add(DASHBOARD_CONTEXT);
     context.add(id);
     context
+}
+
+/// Shared GPUI entity bundle for a flow-backed Space: focus handle, state,
+/// graph view, zoom controls, and minimap.
+pub struct FlowSpaceCore {
+    pub focus: FocusHandle,
+    pub state: Entity<FlowState>,
+    pub flow: Entity<FlowGraph>,
+    pub controls: Entity<Controls>,
+    pub minimap: Entity<Minimap>,
+}
+
+impl FlowSpaceCore {
+    pub fn new<V: 'static>(
+        nodes: Vec<FlowNode>,
+        edges: Vec<FlowEdge>,
+        init_state: impl FnOnce(&mut FlowState),
+        build_graph: impl FnOnce(FlowGraph, &Entity<FlowState>) -> FlowGraph,
+        cx: &mut Context<V>,
+    ) -> Self {
+        let state = cx.new(|_| {
+            let mut flow_state = FlowState::new(nodes, edges);
+            flow_state.min_zoom = 0.25;
+            init_state(&mut flow_state);
+            flow_state
+        });
+        let flow = cx.new(|cx| build_graph(FlowGraph::new(state.clone(), cx), &state));
+        let controls = cx.new(|_| {
+            Controls::new(state.clone()).container_size(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
+        });
+        let minimap = cx.new(|_| {
+            Minimap::new(state.clone()).container_bounds(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
+        });
+        Self {
+            focus: cx.focus_handle(),
+            state,
+            flow,
+            controls,
+            minimap,
+        }
+    }
+
+    pub fn new_fit<V: 'static>(
+        nodes: Vec<FlowNode>,
+        edges: Vec<FlowEdge>,
+        build_graph: impl FnOnce(FlowGraph, &Entity<FlowState>) -> FlowGraph,
+        cx: &mut Context<V>,
+    ) -> Self {
+        Self::new(
+            nodes,
+            edges,
+            |s| s.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT),
+            build_graph,
+            cx,
+        )
+    }
+
+    pub fn sync_theme(&self, cx: &mut App) -> Tokens {
+        sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx)
+    }
+
+    pub fn render_canvas<V: 'static>(
+        &self,
+        id: &'static str,
+        title: &str,
+        detail: &str,
+        right_panel: impl FnOnce(&Tokens, &mut Context<V>) -> Option<AnyElement>,
+        cx: &mut Context<V>,
+    ) -> Div {
+        let tokens = self.sync_theme(cx);
+        let banner = info_banner(title, detail, &tokens);
+        let mut layout = h_flex()
+            .key_context(dashboard_key_context(cx.platform_info().os, id))
+            .track_focus(&self.focus)
+            .size_full()
+            .min_h_0()
+            .bg(tokens.bg)
+            .child(canvas_shell(
+                self.flow.clone(),
+                self.controls.clone(),
+                self.minimap.clone(),
+                Some(banner),
+                &tokens,
+            ));
+        if let Some(panel) = right_panel(&tokens, cx) {
+            layout = layout.child(panel);
+        }
+        layout
+    }
+
+    pub fn render_with_inspector<V: 'static>(
+        &self,
+        id: &'static str,
+        title: &str,
+        detail: &str,
+        show_inspector: bool,
+        cx: &mut Context<V>,
+    ) -> Div {
+        self.render_canvas(
+            id,
+            title,
+            detail,
+            |tokens, cx| {
+                show_inspector.then(|| crate::inspector::render_inspector(&self.state, tokens, cx))
+            },
+            cx,
+        )
+    }
+
+    pub fn reset_graph(&self, nodes: Vec<FlowNode>, edges: Vec<FlowEdge>, fit: bool, cx: &mut App) {
+        self.state.update(cx, |state, cx| {
+            state.push_undo();
+            state.set_nodes(nodes);
+            state.set_edges(edges);
+            if fit {
+                state.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
+            }
+            cx.notify();
+        });
+    }
+
+    pub fn status(&self, cx: &App) -> Option<SharedString> {
+        Some(flow_status(&self.state, cx))
+    }
+}
+
+/// Register a table of standard accent-card node renderers on a `FlowGraph`.
+pub fn register_accent_renderers(
+    mut graph: FlowGraph,
+    specs: &[(&'static str, u32, &'static str, Option<&'static str>)],
+) -> FlowGraph {
+    for &(kind, accent, badge, subtitle) in specs {
+        graph = graph.node_renderer(kind, move |node, _w, cx| {
+            render_accent_node(node, accent, badge, subtitle, cx)
+        });
+    }
+    graph
+}
+
+/// Declarative neutral toolbar button bound to a view listener.
+pub fn tb<V: 'static>(
+    id: &'static str,
+    icon: IconName,
+    label: impl Into<SharedString>,
+    tip: &'static str,
+    latched: bool,
+    on_click: impl Fn(&mut V, &mut Context<V>) + 'static,
+    cx: &mut Context<V>,
+) -> AnyElement {
+    action::toolbar_button(id, icon, tip, (Intent::Neutral, false), cx)
+        .label(label)
+        .latched(latched)
+        .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
+        .into_any_element()
+}
+
+/// Declarative handle specification: `(type, position, optional id, optional max_connections)`.
+pub type HandleSpec = (
+    HandleType,
+    HandlePosition,
+    Option<&'static str>,
+    Option<usize>,
+);
+
+pub const SRC_R: HandleSpec = (HandleType::Source, HandlePosition::Right, None, None);
+pub const SRC_B: HandleSpec = (HandleType::Source, HandlePosition::Bottom, None, None);
+pub const TGT_T: HandleSpec = (HandleType::Target, HandlePosition::Top, None, None);
+pub const TGT_L: HandleSpec = (HandleType::Target, HandlePosition::Left, None, None);
+
+/// Declarative node specification: `(id, x, y, w, h, label, node_type, handles)`.
+pub type NodeSpec = (
+    &'static str,
+    f32,
+    f32,
+    f32,
+    f32,
+    &'static str,
+    &'static str,
+    &'static [HandleSpec],
+);
+
+pub fn build_nodes(specs: &[NodeSpec]) -> Vec<FlowNode> {
+    specs
+        .iter()
+        .map(|&(id, x, y, w, h, label, kind, handles)| {
+            let defs = handles
+                .iter()
+                .map(|&(ht, pos, hid, max)| {
+                    let mut h = match ht {
+                        HandleType::Source => HandleDef::source(pos),
+                        HandleType::Target => HandleDef::target(pos),
+                    };
+                    if let Some(hid) = hid {
+                        h = h.id(hid);
+                    }
+                    if let Some(max) = max {
+                        h = h.max_connections(max);
+                    }
+                    h
+                })
+                .collect();
+            FlowNode::new(id, x, y)
+                .label(label)
+                .node_type(kind)
+                .size(w, h)
+                .handles(defs)
+        })
+        .collect()
 }
 
 pub fn flow_status(state: &Entity<FlowState>, cx: &App) -> SharedString {
@@ -547,6 +758,25 @@ pub fn render_context_menu(
     cx: &mut App,
 ) -> AnyElement {
     let tokens = flow_tokens(cx);
+    let item = |id, label, shortcut, color, action: Box<dyn Fn(&mut FlowState)>| {
+        let st = state.clone();
+        menu_row(id, label, shortcut, color, &tokens, move |cx| {
+            st.update(cx, |s, cx| {
+                action(s);
+                s.context_menu = None;
+                cx.notify();
+            });
+        })
+    };
+    let header = |text: String| {
+        div()
+            .px(px(8.0))
+            .py(px(4.0))
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(tokens.muted)
+            .child(text)
+    };
     let mut panel = div()
         .flex()
         .flex_col()
@@ -565,129 +795,69 @@ pub fn render_context_menu(
             .get_node(target_id)
             .map(node_display_label)
             .unwrap_or_else(|| target_id.to_string());
-        panel = panel.child(
-            div()
-                .px(px(8.0))
-                .py(px(4.0))
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(tokens.muted)
-                .child(format!("NODE · {label}")),
-        );
-
-        let st_dup = state.clone();
-        panel = panel.child(menu_row(
-            "ctx-dup",
-            "Duplicate Node",
-            "⌘D",
-            tokens.fg_strong,
-            &tokens,
-            move |cx| {
-                st_dup.update(cx, |s, cx| {
+        let del_id = target_id.clone();
+        panel = panel
+            .child(header(format!("NODE · {label}")))
+            .child(item(
+                "ctx-dup",
+                "Duplicate Node",
+                "⌘D",
+                tokens.fg_strong,
+                Box::new(|s| {
                     if s.copy_selected() > 0 {
                         s.paste_clipboard();
                     }
-                    s.context_menu = None;
-                    cx.notify();
-                });
-            },
-        ));
-
-        let st_copy = state.clone();
-        panel = panel.child(menu_row(
-            "ctx-copy",
-            "Copy Node",
-            "⌘C",
-            tokens.fg_strong,
-            &tokens,
-            move |cx| {
-                st_copy.update(cx, |s, cx| {
+                }),
+            ))
+            .child(item(
+                "ctx-copy",
+                "Copy Node",
+                "⌘C",
+                tokens.fg_strong,
+                Box::new(|s| {
                     s.copy_selected();
-                    s.context_menu = None;
-                    cx.notify();
-                });
-            },
-        ));
-
-        let st_del = state.clone();
-        let del_id = target_id.clone();
-        panel = panel.child(menu_row(
-            "ctx-del",
-            "Delete Node",
-            "⌫",
-            rgb(ACCENT_ROSE).into(),
-            &tokens,
-            move |cx| {
-                st_del.update(cx, |s, cx| {
+                }),
+            ))
+            .child(item(
+                "ctx-del",
+                "Delete Node",
+                "⌫",
+                rgb(ACCENT_ROSE).into(),
+                Box::new(move |s| {
                     s.delete_node(&del_id);
-                    s.context_menu = None;
-                    cx.notify();
-                });
-            },
-        ));
+                }),
+            ));
     } else {
-        panel = panel.child(
-            div()
-                .px(px(8.0))
-                .py(px(4.0))
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(tokens.muted)
-                .child("CANVAS"),
-        );
-
-        let st_paste = state.clone();
-        panel = panel.child(menu_row(
-            "ctx-paste",
-            "Paste",
-            "⌘V",
-            tokens.fg_strong,
-            &tokens,
-            move |cx| {
-                st_paste.update(cx, |s, cx| {
+        panel = panel
+            .child(header("CANVAS".into()))
+            .child(item(
+                "ctx-paste",
+                "Paste",
+                "⌘V",
+                tokens.fg_strong,
+                Box::new(|s| {
                     s.paste_clipboard();
-                    s.context_menu = None;
-                    cx.notify();
-                });
-            },
-        ));
-
-        let st_all = state.clone();
-        panel = panel.child(menu_row(
-            "ctx-all",
-            "Select All",
-            "⌘A",
-            tokens.fg_strong,
-            &tokens,
-            move |cx| {
-                st_all.update(cx, |s, cx| {
-                    s.select_all();
-                    s.context_menu = None;
-                    cx.notify();
-                });
-            },
-        ));
+                }),
+            ))
+            .child(item(
+                "ctx-all",
+                "Select All",
+                "⌘A",
+                tokens.fg_strong,
+                Box::new(|s| s.select_all()),
+            ));
     }
 
-    let st_fit = state.clone();
-    panel = panel
+    panel
         .child(div().h(px(1.0)).w_full().my(px(2.0)).bg(tokens.line))
-        .child(menu_row(
+        .child(item(
             "ctx-fit",
             "Fit View",
             "",
             tokens.fg_strong,
-            &tokens,
-            move |cx| {
-                st_fit.update(cx, |s, cx| {
-                    s.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
-                    s.context_menu = None;
-                    cx.notify();
-                });
-            },
-        ));
-
-    panel.into_any_element()
+            Box::new(|s| s.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)),
+        ))
+        .into_any_element()
 }
 
 fn menu_row(

@@ -3,14 +3,13 @@
 use std::collections::{HashMap, VecDeque};
 
 use gpui_flow::{
-    BackgroundPattern, Controls, EdgeType, FlowEdge, FlowGraph, FlowNode, FlowPoint, FlowState,
-    HandleDef, HandlePosition, HandleType, Minimap,
+    BackgroundPattern, EdgeType, FlowEdge, FlowNode, FlowPoint, HandleDef, HandlePosition,
+    HandleType,
 };
 use gpui_kit::component::h_flex;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Window,
+    AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Window,
 };
 use subspace_framework::dashboard::action::{self, Intent};
 use subspace_framework::dashboard::settings::BoardSettings;
@@ -19,10 +18,9 @@ use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET, DEFAULT_FIT_HEIGHT,
-    DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell, dashboard_key_context,
-    flow_status, info_banner, render_accent_node, sync_flow_theme,
+    DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, FlowSpaceCore, STANDARD_KEYS,
+    register_accent_renderers, tb,
 };
-use crate::inspector::render_inspector;
 
 pub const ID: &str = "layout";
 
@@ -34,71 +32,15 @@ enum LayoutDirection {
     RightLeft,
 }
 
-struct NodeSpec {
-    id: &'static str,
-    label: &'static str,
-    kind: &'static str,
-    is_root: bool,
-    is_leaf: bool,
-}
-
-const DAG_NODES: &[NodeSpec] = &[
-    NodeSpec {
-        id: "1",
-        label: "API Request",
-        kind: "input",
-        is_root: true,
-        is_leaf: false,
-    },
-    NodeSpec {
-        id: "2",
-        label: "Auth Check",
-        kind: "stage",
-        is_root: false,
-        is_leaf: false,
-    },
-    NodeSpec {
-        id: "3",
-        label: "Rate Limiter",
-        kind: "stage",
-        is_root: false,
-        is_leaf: false,
-    },
-    NodeSpec {
-        id: "4",
-        label: "Load Profile",
-        kind: "worker",
-        is_root: false,
-        is_leaf: false,
-    },
-    NodeSpec {
-        id: "5",
-        label: "Query Cache",
-        kind: "worker",
-        is_root: false,
-        is_leaf: false,
-    },
-    NodeSpec {
-        id: "6",
-        label: "Audit Log",
-        kind: "sink",
-        is_root: false,
-        is_leaf: true,
-    },
-    NodeSpec {
-        id: "7",
-        label: "Aggregate",
-        kind: "merge",
-        is_root: false,
-        is_leaf: false,
-    },
-    NodeSpec {
-        id: "8",
-        label: "JSON Response",
-        kind: "output",
-        is_root: false,
-        is_leaf: true,
-    },
+const DAG_NODES: &[(&str, &str, &str, bool, bool)] = &[
+    ("1", "API Request", "input", true, false),
+    ("2", "Auth Check", "stage", false, false),
+    ("3", "Rate Limiter", "stage", false, false),
+    ("4", "Load Profile", "worker", false, false),
+    ("5", "Query Cache", "worker", false, false),
+    ("6", "Audit Log", "sink", false, true),
+    ("7", "Aggregate", "merge", false, false),
+    ("8", "JSON Response", "output", false, true),
 ];
 
 const DAG_EDGES: &[(&str, &str, &str)] = &[
@@ -114,11 +56,7 @@ const DAG_EDGES: &[(&str, &str, &str)] = &[
 ];
 
 pub struct LayoutSpace {
-    focus: FocusHandle,
-    state: Entity<FlowState>,
-    flow: Entity<FlowGraph>,
-    controls: Entity<Controls>,
-    minimap: Entity<Minimap>,
+    core: FlowSpaceCore,
     direction: LayoutDirection,
     animated: bool,
     show_inspector: bool,
@@ -281,7 +219,7 @@ fn layout_nodes(nodes: &mut [FlowNode], edges: &[FlowEdge], direction: LayoutDir
 }
 
 impl LayoutSpace {
-    fn handles_for(spec: &NodeSpec, direction: LayoutDirection) -> Vec<HandleDef> {
+    fn handles_for(is_root: bool, is_leaf: bool, direction: LayoutDirection) -> Vec<HandleDef> {
         let (target_pos, source_pos) = match direction {
             LayoutDirection::TopBottom => (HandlePosition::Top, HandlePosition::Bottom),
             LayoutDirection::LeftRight => (HandlePosition::Left, HandlePosition::Right),
@@ -289,10 +227,10 @@ impl LayoutSpace {
             LayoutDirection::RightLeft => (HandlePosition::Right, HandlePosition::Left),
         };
         let mut handles = Vec::new();
-        if !spec.is_root {
+        if !is_root {
             handles.push(HandleDef::target(target_pos));
         }
-        if !spec.is_leaf {
+        if !is_leaf {
             handles.push(HandleDef::source(source_pos));
         }
         handles
@@ -301,12 +239,12 @@ impl LayoutSpace {
     fn build_graph(direction: LayoutDirection, animated: bool) -> (Vec<FlowNode>, Vec<FlowEdge>) {
         let mut nodes = DAG_NODES
             .iter()
-            .map(|spec| {
-                FlowNode::new(spec.id, 0.0, 0.0)
-                    .label(spec.label)
-                    .node_type(spec.kind)
+            .map(|&(id, label, kind, is_root, is_leaf)| {
+                FlowNode::new(id, 0.0, 0.0)
+                    .label(label)
+                    .node_type(kind)
                     .size(165.0, 56.0)
-                    .handles(Self::handles_for(spec, direction))
+                    .handles(Self::handles_for(is_root, is_leaf, direction))
             })
             .collect::<Vec<_>>();
 
@@ -330,7 +268,7 @@ impl LayoutSpace {
 
     fn apply_direction(&mut self, direction: LayoutDirection, cx: &mut Context<Self>) {
         self.direction = direction;
-        self.state.update(cx, |state, cx| {
+        self.core.state.update(cx, |state, cx| {
             state.push_undo();
             layout_nodes(&mut state.nodes, &state.edges, direction);
             state.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
@@ -344,44 +282,27 @@ impl EventEmitter<DashboardEvent> for LayoutSpace {}
 
 impl Focusable for LayoutSpace {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus.clone()
+        self.core.focus.clone()
     }
 }
 
 impl Render for LayoutSpace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
         let dir_text = match self.direction {
             LayoutDirection::TopBottom => "Top to bottom",
             LayoutDirection::LeftRight => "Left to right",
             LayoutDirection::BottomTop => "Bottom to top",
             LayoutDirection::RightLeft => "Right to left",
         };
-        let banner = info_banner(
+        let detail =
+            format!("{dir_text} · follows connections · cycles share a rank · edits preserved");
+        self.core.render_with_inspector(
+            Self::ID,
             "Hierarchical Auto-Layout",
-            &format!("{dir_text} · follows connections · cycles share a rank · edits preserved"),
-            &tokens,
-        );
-
-        let mut root = h_flex()
-            .key_context(dashboard_key_context(cx.platform_info().os, Self::ID))
-            .track_focus(&self.focus)
-            .size_full()
-            .min_h_0()
-            .bg(tokens.bg)
-            .child(canvas_shell(
-                self.flow.clone(),
-                self.controls.clone(),
-                self.minimap.clone(),
-                Some(banner),
-                &tokens,
-            ));
-
-        if self.show_inspector {
-            root = root.child(render_inspector(&self.state, &tokens, cx));
-        }
-
-        root
+            &detail,
+            self.show_inspector,
+            cx,
+        )
     }
 }
 
@@ -401,51 +322,26 @@ impl Dashboard for LayoutSpace {
         let direction = LayoutDirection::LeftRight;
         let animated = true;
         let (nodes, edges) = Self::build_graph(direction, animated);
-
-        let state = cx.new(|_| {
-            let mut flow_state = FlowState::new(nodes, edges);
-            flow_state.min_zoom = 0.25;
-            flow_state.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
-            flow_state
-        });
-
-        let flow = cx.new(|cx| {
-            FlowGraph::new(state.clone(), cx)
-                .card_nodes()
-                .bg_pattern(BackgroundPattern::Dots)
-                .node_renderer("input", |node, _w, cx| {
-                    render_accent_node(node, ACCENT_EMERALD, "ENTRY", None, cx)
-                })
-                .node_renderer("stage", |node, _w, cx| {
-                    render_accent_node(node, ACCENT_BLUE, "MIDDLEWARE", None, cx)
-                })
-                .node_renderer("worker", |node, _w, cx| {
-                    render_accent_node(node, ACCENT_VIOLET, "WORKER", None, cx)
-                })
-                .node_renderer("merge", |node, _w, cx| {
-                    render_accent_node(node, ACCENT_AMBER, "JOIN", None, cx)
-                })
-                .node_renderer("sink", |node, _w, cx| {
-                    render_accent_node(node, ACCENT_ROSE, "AUDIT", None, cx)
-                })
-                .node_renderer("output", |node, _w, cx| {
-                    render_accent_node(node, ACCENT_EMERALD, "OUTPUT", None, cx)
-                })
-        });
-
-        let controls = cx.new(|_| {
-            Controls::new(state.clone()).container_size(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
-        });
-        let minimap = cx.new(|_| {
-            Minimap::new(state.clone()).container_bounds(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
-        });
-
+        let core = FlowSpaceCore::new_fit(
+            nodes,
+            edges,
+            |graph, _| {
+                register_accent_renderers(
+                    graph.card_nodes().bg_pattern(BackgroundPattern::Dots),
+                    &[
+                        ("input", ACCENT_EMERALD, "ENTRY", None),
+                        ("stage", ACCENT_BLUE, "MIDDLEWARE", None),
+                        ("worker", ACCENT_VIOLET, "WORKER", None),
+                        ("merge", ACCENT_AMBER, "JOIN", None),
+                        ("sink", ACCENT_ROSE, "AUDIT", None),
+                        ("output", ACCENT_EMERALD, "OUTPUT", None),
+                    ],
+                )
+            },
+            cx,
+        );
         Self {
-            focus: cx.focus_handle(),
-            state,
-            flow,
-            controls,
-            minimap,
+            core,
             direction,
             animated,
             show_inspector: false,
@@ -457,105 +353,78 @@ impl Dashboard for LayoutSpace {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let is_tb = self.direction == LayoutDirection::TopBottom;
-
-        let tb_btn = action::toolbar_button(
-            "layout-tb",
-            IconName::ArrowDown,
-            "Top to Bottom vertical layout",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .latched(is_tb)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.apply_direction(LayoutDirection::TopBottom, cx);
-        }));
-
-        let lr_btn = action::toolbar_button(
-            "layout-lr",
-            IconName::ArrowRight,
-            "Left to Right horizontal layout",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .latched(self.direction == LayoutDirection::LeftRight)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.apply_direction(LayoutDirection::LeftRight, cx);
-        }));
-
-        let bt_btn = action::toolbar_button(
-            "layout-bt",
-            IconName::ArrowUp,
-            "Bottom to Top layout",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .latched(self.direction == LayoutDirection::BottomTop)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.apply_direction(LayoutDirection::BottomTop, cx);
-        }));
-        let rl_btn = action::toolbar_button(
-            "layout-rl",
-            IconName::ArrowLeft,
-            "Right to Left layout",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .latched(self.direction == LayoutDirection::RightLeft)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.apply_direction(LayoutDirection::RightLeft, cx);
-        }));
-
-        let animate_btn = action::toolbar_button(
-            "layout-animate",
-            IconName::Play,
-            "Toggle animated data flow along edges",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Animate")
-        .latched(self.animated)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.animated = !this.animated;
-            let animated = this.animated;
-            this.state.update(cx, |state, cx| {
-                for edge in &mut state.edges {
-                    edge.animated = animated;
-                }
-                cx.notify();
-            });
-            cx.notify();
-        }));
-
-        let inspector_btn = action::toolbar_button(
-            "layout-inspector",
-            IconName::PanelRight,
-            "Toggle edge & node properties inspector",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Inspector")
-        .latched(self.show_inspector)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.show_inspector = !this.show_inspector;
-            cx.notify();
-        }));
+        let mut bar = h_flex().gap_1();
+        for (dir, id, icon, tip) in [
+            (
+                LayoutDirection::TopBottom,
+                "layout-tb",
+                IconName::ArrowDown,
+                "Top to Bottom vertical layout",
+            ),
+            (
+                LayoutDirection::LeftRight,
+                "layout-lr",
+                IconName::ArrowRight,
+                "Left to Right horizontal layout",
+            ),
+            (
+                LayoutDirection::BottomTop,
+                "layout-bt",
+                IconName::ArrowUp,
+                "Bottom to Top layout",
+            ),
+            (
+                LayoutDirection::RightLeft,
+                "layout-rl",
+                IconName::ArrowLeft,
+                "Right to Left layout",
+            ),
+        ] {
+            bar = bar.child(
+                action::toolbar_button(id, icon, tip, (Intent::Neutral, false), cx)
+                    .latched(self.direction == dir)
+                    .on_click(cx.listener(move |this, _, _, cx| this.apply_direction(dir, cx))),
+            );
+        }
 
         Some(
-            h_flex()
-                .gap_1()
-                .child(tb_btn)
-                .child(lr_btn)
-                .child(bt_btn)
-                .child(rl_btn)
-                .child(animate_btn)
-                .child(inspector_btn)
-                .into_any_element(),
+            bar.child(tb(
+                "layout-animate",
+                IconName::Play,
+                "Animate",
+                "Toggle animated data flow along edges",
+                self.animated,
+                |this, cx| {
+                    this.animated = !this.animated;
+                    let animated = this.animated;
+                    this.core.state.update(cx, |s, cx| {
+                        for e in &mut s.edges {
+                            e.animated = animated;
+                        }
+                        cx.notify();
+                    });
+                    cx.notify();
+                },
+                cx,
+            ))
+            .child(tb(
+                "layout-inspector",
+                IconName::PanelRight,
+                "Inspector",
+                "Toggle edge & node properties inspector",
+                self.show_inspector,
+                |this, cx| {
+                    this.show_inspector = !this.show_inspector;
+                    cx.notify();
+                },
+                cx,
+            ))
+            .into_any_element(),
         )
     }
 
     fn status(&self, cx: &App) -> Option<SharedString> {
-        Some(flow_status(&self.state, cx))
+        self.core.status(cx)
     }
 
     fn keys(&self) -> &'static [KeyHelp] {
