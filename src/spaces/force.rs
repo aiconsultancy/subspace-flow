@@ -14,8 +14,7 @@ use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
-    DEFAULT_FIT_HEIGHT, DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, FlowSpaceCore, STANDARD_KEYS,
-    register_accent_renderers, render_accent_node, tb,
+    FlowSpaceCore, STANDARD_KEYS, register_accent_renderers, render_accent_node, tb,
 };
 
 pub const ID: &str = "force";
@@ -297,13 +296,7 @@ impl Dashboard for ForceSpace {
                     "Fit View",
                     "Fit settled graph in view",
                     false,
-                    |this, cx| {
-                        this.core.state.update(cx, |s, cx| {
-                            s.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
-                            cx.notify();
-                        });
-                        cx.notify();
-                    },
+                    |this, cx| this.core.fit_default(cx),
                     cx,
                 ))
                 .into_any_element(),

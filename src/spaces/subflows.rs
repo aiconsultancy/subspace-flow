@@ -14,7 +14,7 @@ use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_VIOLET, FlowSpaceCore, SRC_B,
-    SRC_R, STANDARD_KEYS, TGT_L, TGT_T, build_nodes, node_display_label, register_accent_renderers,
+    SRC_R, STANDARD_KEYS, TGT_L, TGT_T, node_card, node_display_label, register_accent_renderers,
     tb,
 };
 
@@ -40,8 +40,6 @@ impl SubflowsSpace {
             .size(w, h)
             .z_index(z)
             .resizable(true);
-        n.width = Some(w);
-        n.height = Some(h);
         n.connectable = false;
         if let Some(p) = parent {
             n = n.parent(p);
@@ -59,7 +57,7 @@ impl SubflowsSpace {
             None,
         );
         group_a.selected = true;
-        let mut nodes = vec![
+        let nodes = vec![
             group_a,
             Self::group_node(
                 "group-b",
@@ -77,84 +75,60 @@ impl SubflowsSpace {
                 -5,
                 Some("group-b"),
             ),
-        ];
-        let children = build_nodes(&[
-            (
+            node_card(
                 "a1",
-                72.,
-                96.,
-                165.,
-                56.,
                 "HTTP Ingest",
                 "child_blue",
+                [72., 96., 165., 56.],
                 &[SRC_B, SRC_R],
-            ),
-            (
+            )
+            .z_index(1)
+            .parent("group-a"),
+            node_card(
                 "a2",
-                72.,
-                220.,
-                185.,
-                56.,
                 "Schema Validator",
                 "child_blue",
+                [72., 220., 185., 56.],
                 &[TGT_T, SRC_R],
-            ),
-            (
+            )
+            .z_index(1)
+            .parent("group-a"),
+            node_card(
                 "b1",
-                490.,
-                92.,
-                160.,
-                56.,
                 "Dispatcher",
                 "child_violet",
+                [490., 92., 160., 56.],
                 &[TGT_L, SRC_B],
-            ),
-            (
+            )
+            .z_index(1)
+            .parent("group-b"),
+            node_card(
                 "b2",
-                490.,
-                232.,
-                150.,
-                56.,
                 "Worker Shard 1",
                 "child_emerald",
+                [490., 232., 150., 56.],
                 &[TGT_T, SRC_R],
-            ),
-            (
+            )
+            .z_index(2)
+            .parent("group-b-inner"),
+            node_card(
                 "b3",
-                665.,
-                232.,
-                150.,
-                56.,
                 "Worker Shard 2",
                 "child_emerald",
+                [665., 232., 150., 56.],
                 &[TGT_L, SRC_R],
-            ),
-            (
+            )
+            .z_index(2)
+            .parent("group-b-inner"),
+            node_card(
                 "ext-out",
-                880.,
-                180.,
-                185.,
-                58.,
                 "External Warehouse",
                 "external",
+                [880., 180., 185., 58.],
                 &[TGT_L],
-            ),
-        ]);
-        let meta = [
-            (1, Some("group-a")),
-            (1, Some("group-a")),
-            (1, Some("group-b")),
-            (2, Some("group-b-inner")),
-            (2, Some("group-b-inner")),
-            (1, None),
+            )
+            .z_index(1),
         ];
-        for (mut n, (z, parent)) in children.into_iter().zip(meta) {
-            n = n.z_index(z);
-            if let Some(p) = parent {
-                n = n.parent(p);
-            }
-            nodes.push(n);
-        }
 
         let edges = vec![
             FlowEdge::new("e-a1-a2", "a1", "a2")

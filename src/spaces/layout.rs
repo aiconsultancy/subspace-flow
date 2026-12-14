@@ -11,7 +11,6 @@ use gpui_kit::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Window,
 };
-use subspace_framework::dashboard::action::{self, Intent};
 use subspace_framework::dashboard::settings::BoardSettings;
 use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp};
 use subspace_framework::lucide::IconName;
@@ -30,6 +29,17 @@ enum LayoutDirection {
     LeftRight,
     BottomTop,
     RightLeft,
+}
+
+impl LayoutDirection {
+    fn port_sides(self) -> (HandlePosition, HandlePosition) {
+        match self {
+            Self::TopBottom => (HandlePosition::Top, HandlePosition::Bottom),
+            Self::BottomTop => (HandlePosition::Bottom, HandlePosition::Top),
+            Self::LeftRight => (HandlePosition::Left, HandlePosition::Right),
+            Self::RightLeft => (HandlePosition::Right, HandlePosition::Left),
+        }
+    }
 }
 
 const DAG_NODES: &[(&str, &str, &str, bool, bool)] = &[
@@ -156,14 +166,7 @@ fn layout_nodes(nodes: &mut [FlowNode], edges: &[FlowEdge], direction: LayoutDir
     };
     let max_rank = ranks.iter().copied().max().unwrap_or(0);
     let size = |node: &FlowNode| {
-        let width = node
-            .width
-            .or_else(|| node.measured_width.map(|value| value.as_f32()))
-            .unwrap_or(165.0);
-        let height = node
-            .height
-            .or_else(|| node.measured_height.map(|value| value.as_f32()))
-            .unwrap_or(56.0);
+        let (width, height) = node.dimensions_or(165.0, 56.0);
         if horizontal {
             (width, height)
         } else {
@@ -188,12 +191,7 @@ fn layout_nodes(nodes: &mut [FlowNode], edges: &[FlowEdge], direction: LayoutDir
         .iter()
         .map(|width| 40.0 + (max_width - width) / 2.0)
         .collect();
-    let (target, source) = match direction {
-        LayoutDirection::TopBottom => (HandlePosition::Top, HandlePosition::Bottom),
-        LayoutDirection::BottomTop => (HandlePosition::Bottom, HandlePosition::Top),
-        LayoutDirection::LeftRight => (HandlePosition::Left, HandlePosition::Right),
-        LayoutDirection::RightLeft => (HandlePosition::Right, HandlePosition::Left),
-    };
+    let (target, source) = direction.port_sides();
     for (index, node) in nodes.iter_mut().enumerate() {
         let rank = ranks[component[index]];
         let (depth, width) = size(node);
@@ -220,12 +218,7 @@ fn layout_nodes(nodes: &mut [FlowNode], edges: &[FlowEdge], direction: LayoutDir
 
 impl LayoutSpace {
     fn handles_for(is_root: bool, is_leaf: bool, direction: LayoutDirection) -> Vec<HandleDef> {
-        let (target_pos, source_pos) = match direction {
-            LayoutDirection::TopBottom => (HandlePosition::Top, HandlePosition::Bottom),
-            LayoutDirection::LeftRight => (HandlePosition::Left, HandlePosition::Right),
-            LayoutDirection::BottomTop => (HandlePosition::Bottom, HandlePosition::Top),
-            LayoutDirection::RightLeft => (HandlePosition::Right, HandlePosition::Left),
-        };
+        let (target_pos, source_pos) = direction.port_sides();
         let mut handles = Vec::new();
         if !is_root {
             handles.push(HandleDef::target(target_pos));
@@ -380,11 +373,15 @@ impl Dashboard for LayoutSpace {
                 "Right to Left layout",
             ),
         ] {
-            bar = bar.child(
-                action::toolbar_button(id, icon, tip, (Intent::Neutral, false), cx)
-                    .latched(self.direction == dir)
-                    .on_click(cx.listener(move |this, _, _, cx| this.apply_direction(dir, cx))),
-            );
+            bar = bar.child(tb(
+                id,
+                icon,
+                "",
+                tip,
+                self.direction == dir,
+                move |this, cx| this.apply_direction(dir, cx),
+                cx,
+            ));
         }
 
         Some(

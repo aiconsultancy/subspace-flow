@@ -17,7 +17,7 @@ use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
-    FlowSpaceCore, SRC_B, SRC_R, STANDARD_KEYS, TGT_L, TGT_T, build_nodes, node_display_label, tb,
+    FlowSpaceCore, SRC_B, SRC_R, STANDARD_KEYS, TGT_L, TGT_T, node_card, node_display_label, tb,
 };
 
 pub const ID: &str = "custom-nodes";
@@ -38,59 +38,44 @@ pub struct CustomNodesSpace {
 
 impl CustomNodesSpace {
     fn initial_graph(swatch_color: u32) -> (Vec<FlowNode>, Vec<FlowEdge>) {
-        let mut nodes = build_nodes(&[
-            (
+        let nodes = vec![
+            node_card(
                 "color-picker",
-                40.,
-                150.,
-                205.,
-                92.,
                 "Color Selector",
                 "color_selector",
+                [40., 150., 205., 92.],
                 &[SRC_R],
             ),
-            (
+            node_card(
                 "oscillator",
-                320.,
-                40.,
-                210.,
-                108.,
                 "Oscillator 440Hz",
                 "synth",
+                [320., 40., 210., 108.],
                 &[TGT_L, SRC_R],
-            ),
-            (
+            )
+            .drag_handle_height(30.0),
+            node_card(
                 "turbo-router",
-                320.,
-                220.,
-                215.,
-                92.,
                 "Turbo Pipeline",
                 "turbo",
+                [320., 220., 215., 92.],
                 &[TGT_L, SRC_R, SRC_B],
             ),
-            (
+            node_card(
                 "metric-out",
-                620.,
-                90.,
-                215.,
-                98.,
                 "Telemetry Monitor",
                 "metrics",
+                [620., 90., 215., 98.],
                 &[TGT_L],
             ),
-            (
+            node_card(
                 "preview-out",
-                620.,
-                260.,
-                200.,
-                86.,
                 "Theme Preview",
                 "preview",
+                [620., 260., 200., 86.],
                 &[TGT_L, TGT_T],
             ),
-        ]);
-        nodes[1] = nodes[1].clone().drag_handle_height(30.0);
+        ];
 
         let edges = vec![
             FlowEdge::new("e-color-osc", "color-picker", "oscillator")

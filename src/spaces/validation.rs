@@ -19,7 +19,7 @@ use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
-    FlowSpaceCore, SRC_R, STANDARD_KEYS, TGT_L, build_nodes, node_display_label, tb,
+    FlowSpaceCore, SRC_R, STANDARD_KEYS, TGT_L, node_card, node_display_label, tb,
 };
 
 pub const ID: &str = "validation";
@@ -48,22 +48,21 @@ impl PortType {
         }
     }
 
-    fn label(self) -> &'static str {
+    fn meta(self) -> (&'static str, &'static str, u32) {
         match self {
-            Self::Json => "JSON",
-            Self::Number => "NUMBER",
-            Self::Text => "STRING",
-            Self::Bool => "BOOLEAN",
+            Self::Json => ("port_json", "JSON", ACCENT_VIOLET),
+            Self::Number => ("port_number", "NUMBER", ACCENT_BLUE),
+            Self::Text => ("port_text", "STRING", ACCENT_EMERALD),
+            Self::Bool => ("port_bool", "BOOLEAN", ACCENT_AMBER),
         }
     }
 
+    fn label(self) -> &'static str {
+        self.meta().1
+    }
+
     fn accent(self) -> u32 {
-        match self {
-            Self::Json => ACCENT_VIOLET,
-            Self::Number => ACCENT_BLUE,
-            Self::Text => ACCENT_EMERALD,
-            Self::Bool => ACCENT_AMBER,
-        }
+        self.meta().2
     }
 }
 
@@ -99,88 +98,58 @@ impl ValidationSpace {
     }
 
     fn initial_graph() -> (Vec<FlowNode>, Vec<FlowEdge>) {
-        let nodes = build_nodes(&[
+        let rows = [
             (
-                "src-json",
-                40.,
-                45.,
-                190.,
-                74.,
+                PortType::Json,
+                "json",
                 "API Payload",
-                "port_json",
-                &[SRC_R],
-            ),
-            (
-                "src-num",
-                40.,
-                175.,
-                190.,
-                74.,
-                "Latency Metric",
-                "port_number",
-                &[SRC_R],
-            ),
-            (
-                "src-text",
-                40.,
-                305.,
-                190.,
-                74.,
-                "Log Message",
-                "port_text",
-                &[SRC_R],
-            ),
-            (
-                "src-bool",
-                40.,
-                435.,
-                190.,
-                74.,
-                "Feature Flag",
-                "port_bool",
-                &[SRC_R],
-            ),
-            (
-                "dst-json",
-                430.,
-                45.,
-                205.,
-                74.,
                 "Schema Validator",
-                "port_json",
-                &[TGT_L, SRC_R],
+                true,
             ),
             (
-                "dst-num",
-                430.,
-                175.,
-                205.,
-                74.,
+                PortType::Number,
+                "num",
+                "Latency Metric",
                 "P99 Aggregator",
-                "port_number",
-                &[TGT_L, SRC_R],
+                true,
             ),
             (
-                "dst-text",
-                430.,
-                305.,
-                205.,
-                74.,
+                PortType::Text,
+                "text",
+                "Log Message",
                 "Regex Redactor",
-                "port_text",
-                &[TGT_L],
+                false,
             ),
             (
-                "dst-bool",
-                430.,
-                435.,
-                205.,
-                74.,
+                PortType::Bool,
+                "bool",
+                "Feature Flag",
                 "Circuit Breaker",
-                "port_bool",
-                &[TGT_L],
+                false,
             ),
-        ]);
+        ];
+        let mut nodes = Vec::with_capacity(rows.len() * 2);
+        for (i, (port, slug, src_lbl, _, _)) in rows.iter().enumerate() {
+            let y = 45.0 + i as f32 * 130.0;
+            nodes.push(node_card(
+                format!("src-{slug}"),
+                *src_lbl,
+                port.meta().0,
+                [40.0, y, 190.0, 74.0],
+                &[SRC_R],
+            ));
+        }
+        for (i, (port, slug, _, dst_lbl, has_out)) in rows.iter().enumerate() {
+            let y = 45.0 + i as f32 * 130.0;
+            let handles: &[_] = if *has_out { &[TGT_L, SRC_R] } else { &[TGT_L] };
+            nodes.push(node_card(
+                format!("dst-{slug}"),
+                *dst_lbl,
+                port.meta().0,
+                [430.0, y, 205.0, 74.0],
+                handles,
+            ));
+        }
         let edges = vec![
             Self::validated_edge("v-json".into(), "src-json", "dst-json", PortType::Json),
             Self::validated_edge("v-num".into(), "src-num", "dst-num", PortType::Number),
