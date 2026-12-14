@@ -191,22 +191,8 @@ pub fn render_accent_node(
         );
     }
 
-    div()
-        .flex()
-        .flex_row()
-        .size_full()
-        .items_center()
-        .gap(px(8.0))
-        .overflow_hidden()
-        .child(
-            div()
-                .w(px(3.0))
-                .self_stretch()
-                .rounded(px(2.0))
-                .bg(rgb(accent))
-                .flex_shrink_0(),
-        )
-        .child(body)
+    node.card_style
+        .render(tokens.pane, tokens.line, rgb(accent).into(), body)
         .into_any_element()
 }
 

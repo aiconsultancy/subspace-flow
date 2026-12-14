@@ -216,6 +216,7 @@ impl Dashboard for OverviewSpace {
         let pattern = BackgroundPattern::Dots;
         let flow = cx.new(|cx| {
             FlowGraph::new(state.clone(), cx)
+                .card_nodes()
                 .bg_pattern(pattern)
                 .node_renderer("input", |node, _w, cx| {
                     render_accent_node(node, ACCENT_EMERALD, "INPUT", Some("Source handle"), cx)

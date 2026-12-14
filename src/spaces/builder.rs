@@ -135,6 +135,7 @@ pub struct BuilderSpace {
     chooser: Option<insertion::Chooser>,
     recent: PaletteTemplate,
     preview: Option<drop::Plan>,
+    show_style: bool,
     toast_message: SharedString,
 }
 
@@ -424,7 +425,11 @@ impl Render for BuilderSpace {
             .size_full()
             .min_h_0()
             .bg(tokens.bg)
-            .child(self.render_palette(&tokens, cx))
+            .child(if self.show_style {
+                crate::inspector::panel(&self.state, &tokens, cx, true)
+            } else {
+                self.render_palette(&tokens, cx)
+            })
             .child(
                 canvas_shell(
                     self.flow.clone(),
@@ -508,6 +513,7 @@ impl Dashboard for BuilderSpace {
         .detach();
         let flow = cx.new(|cx| {
             FlowGraph::new(state.clone(), cx)
+                .card_nodes()
                 .bg_pattern(BackgroundPattern::Cross)
                 .node_renderer("trigger", |node, _w, cx| {
                     render_accent_node(node, ACCENT_AMBER, "TRIGGER", None, cx)
@@ -553,6 +559,7 @@ impl Dashboard for BuilderSpace {
             chooser: None,
             recent: PaletteTemplate::Transform,
             preview: None,
+            show_style: false,
             toast_message: "Drop a wire on blank canvas to choose a compatible node.".into(),
         }
     }
@@ -562,7 +569,20 @@ impl Dashboard for BuilderSpace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let compact = f32::from(window.viewport_size().width) < 890.;
+        let compact = f32::from(window.viewport_size().width) < 980.;
+        let style = action::toolbar_button(
+            "builder-style",
+            IconName::Palette,
+            "Switch between the palette and selection styles",
+            (Intent::Neutral, false),
+            cx,
+        )
+        .label("Style")
+        .latched(self.show_style)
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.show_style = !this.show_style;
+            cx.notify();
+        }));
         let state = self.state.read(cx);
         let row_enabled = state.interactive
             && state.nodes_draggable
@@ -789,6 +809,7 @@ impl Dashboard for BuilderSpace {
                 .gap_1()
                 .child(undo_btn)
                 .child(redo_btn)
+                .child(style)
                 .child(snap_btn)
                 .child(guides_btn)
                 .child(proximity_btn)

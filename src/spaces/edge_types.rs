@@ -299,6 +299,7 @@ impl Dashboard for EdgeTypesSpace {
 
         let flow = cx.new(|cx| {
             FlowGraph::new(state.clone(), cx)
+                .card_nodes()
                 .bg_pattern(BackgroundPattern::Lines)
                 .validate_connection(|conn, flow_state| {
                     let Some(target) = flow_state.get_node(&conn.target) else {
