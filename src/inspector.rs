@@ -84,277 +84,193 @@ pub(crate) fn panel<V: 'static>(
         let can_delete = snapshot.interactive && edge.deletable;
         let delete_on_drop = can_delete && snapshot.delete_edge_on_drop;
         let edge_id = edge.id.clone();
-        let is_bezier = matches!(edge.edge_type, EdgeType::Bezier { .. });
-        let is_simple = matches!(edge.edge_type, EdgeType::SimpleBezier);
-        let is_smooth = matches!(edge.edge_type, EdgeType::SmoothStep { .. });
-        let is_step = matches!(edge.edge_type, EdgeType::Step { .. });
-        let is_straight = matches!(edge.edge_type, EdgeType::Straight);
         let current_width = edge.stroke_width.unwrap_or(2.0);
         let current_color = edge.color.unwrap_or(ACCENT_BLUE);
+        let current_label = edge.label.as_deref();
+
+        type SegItem = (&'static str, &'static str, bool, fn(&mut FlowEdge));
+        let mut seg_row = |items: &[SegItem]| {
+            h_flex()
+                .gap_1()
+                .children(items.iter().map(|&(id, lbl, active, edit)| {
+                    segment_button(
+                        id,
+                        lbl,
+                        active,
+                        tokens,
+                        state.clone(),
+                        edge_id.clone(),
+                        cx,
+                        edit,
+                    )
+                }))
+        };
 
         let curve_row = v_flex()
             .gap_1()
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(segment_button(
-                        "insp-bezier",
-                        "Bezier",
-                        is_bezier,
-                        tokens,
-                        state.clone(),
-                        edge_id.clone(),
-                        cx,
-                        |e| e.edge_type = EdgeType::Bezier { curvature: 0.3 },
-                    ))
-                    .child(segment_button(
-                        "insp-simple",
-                        "Simple",
-                        is_simple,
-                        tokens,
-                        state.clone(),
-                        edge_id.clone(),
-                        cx,
-                        |e| e.edge_type = EdgeType::SimpleBezier,
-                    ))
-                    .child(segment_button(
-                        "insp-straight",
-                        "Straight",
-                        is_straight,
-                        tokens,
-                        state.clone(),
-                        edge_id.clone(),
-                        cx,
-                        |e| e.edge_type = EdgeType::Straight,
-                    )),
-            )
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(segment_button(
-                        "insp-smooth",
-                        "Smooth",
-                        is_smooth,
-                        tokens,
-                        state.clone(),
-                        edge_id.clone(),
-                        cx,
-                        |e| {
-                            e.edge_type = EdgeType::SmoothStep {
-                                border_radius: 12.0,
-                                offset: 22.0,
-                            };
-                        },
-                    ))
-                    .child(segment_button(
-                        "insp-step",
-                        "Step 90°",
-                        is_step,
-                        tokens,
-                        state.clone(),
-                        edge_id.clone(),
-                        cx,
-                        |e| e.edge_type = EdgeType::Step { offset: 22.0 },
-                    )),
-            );
+            .child(seg_row(&[
+                (
+                    "insp-bezier",
+                    "Bezier",
+                    matches!(edge.edge_type, EdgeType::Bezier { .. }),
+                    |e| e.edge_type = EdgeType::Bezier { curvature: 0.3 },
+                ),
+                (
+                    "insp-simple",
+                    "Simple",
+                    matches!(edge.edge_type, EdgeType::SimpleBezier),
+                    |e| e.edge_type = EdgeType::SimpleBezier,
+                ),
+                (
+                    "insp-straight",
+                    "Straight",
+                    matches!(edge.edge_type, EdgeType::Straight),
+                    |e| e.edge_type = EdgeType::Straight,
+                ),
+            ]))
+            .child(seg_row(&[
+                (
+                    "insp-smooth",
+                    "Smooth",
+                    matches!(edge.edge_type, EdgeType::SmoothStep { .. }),
+                    |e| {
+                        e.edge_type = EdgeType::SmoothStep {
+                            border_radius: 12.0,
+                            offset: 22.0,
+                        }
+                    },
+                ),
+                (
+                    "insp-step",
+                    "Step 90°",
+                    matches!(edge.edge_type, EdgeType::Step { .. }),
+                    |e| e.edge_type = EdgeType::Step { offset: 22.0 },
+                ),
+            ]));
 
         let style_row = v_flex()
             .gap_1()
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(segment_button(
-                        "insp-animated",
-                        if edge.animated {
-                            "Anim: On"
-                        } else {
-                            "Anim: Off"
-                        },
-                        edge.animated,
-                        tokens,
-                        state.clone(),
-                        edge_id.clone(),
-                        cx,
-                        |e| e.animated = !e.animated,
-                    ))
-                    .child(segment_button(
-                        "insp-particle",
-                        if edge.particle {
-                            "Pulse: On"
-                        } else {
-                            "Pulse: Off"
-                        },
-                        edge.particle,
-                        tokens,
-                        state.clone(),
-                        edge_id.clone(),
-                        cx,
-                        |e| e.particle = !e.particle,
-                    )),
-            )
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(segment_button(
-                        "insp-dashed",
-                        if edge.dashed { "Dash: On" } else { "Dash: Off" },
-                        edge.dashed,
-                        tokens,
-                        state.clone(),
-                        edge_id.clone(),
-                        cx,
-                        |e| e.dashed = !e.dashed,
-                    ))
-                    .child(segment_button(
-                        "insp-floating",
-                        if edge.floating {
-                            "Float: On"
-                        } else {
-                            "Float: Off"
-                        },
-                        edge.floating,
-                        tokens,
-                        state.clone(),
-                        edge_id.clone(),
-                        cx,
-                        |e| e.floating = !e.floating,
-                    )),
-            );
+            .child(seg_row(&[
+                (
+                    "insp-animated",
+                    if edge.animated {
+                        "Anim: On"
+                    } else {
+                        "Anim: Off"
+                    },
+                    edge.animated,
+                    |e| e.animated = !e.animated,
+                ),
+                (
+                    "insp-particle",
+                    if edge.particle {
+                        "Pulse: On"
+                    } else {
+                        "Pulse: Off"
+                    },
+                    edge.particle,
+                    |e| e.particle = !e.particle,
+                ),
+            ]))
+            .child(seg_row(&[
+                (
+                    "insp-dashed",
+                    if edge.dashed { "Dash: On" } else { "Dash: Off" },
+                    edge.dashed,
+                    |e| e.dashed = !e.dashed,
+                ),
+                (
+                    "insp-floating",
+                    if edge.floating {
+                        "Float: On"
+                    } else {
+                        "Float: Off"
+                    },
+                    edge.floating,
+                    |e| e.floating = !e.floating,
+                ),
+            ]));
 
-        let current_label = edge.label.as_deref();
-        let label_row = h_flex()
-            .gap_1()
-            .child(segment_button(
+        let label_row = seg_row(&[
+            (
                 "insp-lbl-sync",
                 "sync",
                 current_label == Some("sync"),
-                tokens,
-                state.clone(),
-                edge_id.clone(),
-                cx,
                 |e| e.label = Some("sync".into()),
-            ))
-            .child(segment_button(
+            ),
+            (
                 "insp-lbl-async",
                 "async",
                 current_label == Some("async"),
-                tokens,
-                state.clone(),
-                edge_id.clone(),
-                cx,
                 |e| e.label = Some("async".into()),
-            ))
-            .child(segment_button(
+            ),
+            (
                 "insp-lbl-retry",
                 "retry",
                 current_label == Some("retry"),
-                tokens,
-                state.clone(),
-                edge_id.clone(),
-                cx,
                 |e| e.label = Some("retry".into()),
-            ))
-            .child(segment_button(
-                "insp-lbl-clear",
-                "Clear",
-                current_label.is_none(),
-                tokens,
-                state.clone(),
-                edge_id.clone(),
-                cx,
-                |e| e.label = None,
-            ));
+            ),
+            ("insp-lbl-clear", "Clear", current_label.is_none(), |e| {
+                e.label = None
+            }),
+        ]);
 
-        let marker_start_row = h_flex()
-            .gap_1()
-            .child(segment_button(
+        let marker_start_row = seg_row(&[
+            (
                 "insp-ms-none",
                 "None",
                 edge.marker_start == MarkerType::None,
-                tokens,
-                state.clone(),
-                edge_id.clone(),
-                cx,
                 |e| e.marker_start = MarkerType::None,
-            ))
-            .child(segment_button(
+            ),
+            (
                 "insp-ms-diamond",
                 "Diamond",
                 edge.marker_start == MarkerType::Diamond,
-                tokens,
-                state.clone(),
-                edge_id.clone(),
-                cx,
                 |e| e.marker_start = MarkerType::Diamond,
-            ))
-            .child(segment_button(
+            ),
+            (
                 "insp-ms-arrow",
                 "Arrow",
                 edge.marker_start == MarkerType::ArrowClosed,
-                tokens,
-                state.clone(),
-                edge_id.clone(),
-                cx,
                 |e| e.marker_start = MarkerType::ArrowClosed,
-            ));
+            ),
+        ]);
 
-        let marker_end_row = h_flex()
-            .gap_1()
-            .child(segment_button(
+        let marker_end_row = seg_row(&[
+            (
                 "insp-me-closed",
                 "Closed",
                 edge.marker_end == MarkerType::ArrowClosed,
-                tokens,
-                state.clone(),
-                edge_id.clone(),
-                cx,
                 |e| e.marker_end = MarkerType::ArrowClosed,
-            ))
-            .child(segment_button(
+            ),
+            (
                 "insp-me-open",
                 "Open",
                 edge.marker_end == MarkerType::ArrowOpen,
-                tokens,
-                state.clone(),
-                edge_id.clone(),
-                cx,
                 |e| e.marker_end = MarkerType::ArrowOpen,
-            ))
-            .child(segment_button(
+            ),
+            (
                 "insp-me-diamond",
                 "Diamond",
                 edge.marker_end == MarkerType::Diamond,
-                tokens,
-                state.clone(),
-                edge_id.clone(),
-                cx,
                 |e| e.marker_end = MarkerType::Diamond,
-            ))
-            .child(segment_button(
+            ),
+            (
                 "insp-me-none",
                 "Off",
                 edge.marker_end == MarkerType::None,
-                tokens,
-                state.clone(),
-                edge_id.clone(),
-                cx,
                 |e| e.marker_end = MarkerType::None,
-            ));
+            ),
+        ]);
 
+        let width_ids = ["insp-w-0", "insp-w-1", "insp-w-2", "insp-w-3"];
         let width_row = h_flex()
             .gap_1()
-            .children(STROKE_WIDTHS.iter().enumerate().map(|(idx, &w)| {
-                let active = (current_width - w).abs() < 0.2;
-                let id_str = match idx {
-                    0 => "insp-w-0",
-                    1 => "insp-w-1",
-                    2 => "insp-w-2",
-                    _ => "insp-w-3",
-                };
+            .children(STROKE_WIDTHS.iter().enumerate().map(|(i, &w)| {
                 segment_button(
-                    id_str,
+                    width_ids[i],
                     &format!("{w}px"),
-                    active,
+                    (current_width - w).abs() < 0.2,
                     tokens,
                     state.clone(),
                     edge_id.clone(),
