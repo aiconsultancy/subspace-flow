@@ -2,7 +2,7 @@
 //! Allows live editing of edge curve type, animation (marching ants), dashed
 //! stroke, stroke width, color swatch, and deletion, plus node inspection.
 
-use gpui_flow::{EdgeType, FlowState, MarkerType};
+use gpui_flow::{EdgeId, EdgeType, FlowEdge, FlowState, MarkerType};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement as _,
@@ -25,6 +25,31 @@ const EDGE_SWATCHES: &[(&str, u32)] = &[
 
 const STROKE_WIDTHS: &[f32] = &[1.5, 2.0, 3.0, 4.5];
 
+pub(crate) fn edit_edge(
+    state: &mut FlowState,
+    id: &EdgeId,
+    edit: impl FnOnce(&mut FlowEdge),
+) -> bool {
+    let Some(index) = state
+        .edges
+        .iter()
+        .position(|edge| &edge.id == id && edge.selected && !edge.hidden)
+    else {
+        return false;
+    };
+    if !state.interactive {
+        return false;
+    }
+    let mut next = state.edges[index].clone();
+    edit(&mut next);
+    if state.edges[index] == next {
+        return false;
+    }
+    state.push_undo();
+    state.edges[index] = next;
+    true
+}
+
 /// Renders the right-hand Subspace Properties Inspector panel for the active
 /// `FlowState` (editing the first selected edge, or inspecting a selected node).
 pub fn render_inspector<V: 'static>(
@@ -33,10 +58,20 @@ pub fn render_inspector<V: 'static>(
     cx: &mut Context<V>,
 ) -> AnyElement {
     let snapshot = state.read(cx);
-    let selected_edge = snapshot.edges.iter().find(|edge| edge.selected).cloned();
-    let selected_node = snapshot.nodes.iter().find(|node| node.selected).cloned();
+    let selected_edge = snapshot
+        .edges
+        .iter()
+        .find(|edge| edge.selected && !edge.hidden)
+        .cloned();
+    let selected_node = snapshot
+        .nodes
+        .iter()
+        .find(|node| node.selected && !node.hidden)
+        .cloned();
 
     let body: AnyElement = if let Some(edge) = selected_edge {
+        let can_delete = snapshot.interactive && edge.deletable;
+        let delete_on_drop = can_delete && snapshot.delete_edge_on_drop;
         let edge_id = edge.id.clone();
         let is_bezier = matches!(edge.edge_type, EdgeType::Bezier { .. });
         let is_simple = matches!(edge.edge_type, EdgeType::SimpleBezier);
@@ -119,7 +154,11 @@ pub fn render_inspector<V: 'static>(
                     .gap_1()
                     .child(segment_button(
                         "insp-animated",
-                        if edge.animated { "Anim: On" } else { "Anim: Off" },
+                        if edge.animated {
+                            "Anim: On"
+                        } else {
+                            "Anim: Off"
+                        },
                         edge.animated,
                         tokens,
                         state.clone(),
@@ -129,7 +168,11 @@ pub fn render_inspector<V: 'static>(
                     ))
                     .child(segment_button(
                         "insp-particle",
-                        if edge.particle { "Pulse: On" } else { "Pulse: Off" },
+                        if edge.particle {
+                            "Pulse: On"
+                        } else {
+                            "Pulse: Off"
+                        },
                         edge.particle,
                         tokens,
                         state.clone(),
@@ -153,7 +196,11 @@ pub fn render_inspector<V: 'static>(
                     ))
                     .child(segment_button(
                         "insp-floating",
-                        if edge.floating { "Float: On" } else { "Float: Off" },
+                        if edge.floating {
+                            "Float: On"
+                        } else {
+                            "Float: Off"
+                        },
                         edge.floating,
                         tokens,
                         state.clone(),
@@ -283,8 +330,9 @@ pub fn render_inspector<V: 'static>(
                 |e| e.marker_end = MarkerType::None,
             ));
 
-        let width_row = h_flex().gap_1().children(STROKE_WIDTHS.iter().enumerate().map(
-            |(idx, &w)| {
+        let width_row = h_flex()
+            .gap_1()
+            .children(STROKE_WIDTHS.iter().enumerate().map(|(idx, &w)| {
                 let active = (current_width - w).abs() < 0.2;
                 let id_str = match idx {
                     0 => "insp-w-0",
@@ -302,40 +350,50 @@ pub fn render_inspector<V: 'static>(
                     cx,
                     move |e| e.stroke_width = Some(w),
                 )
-            },
-        ));
+            }));
 
-        let swatch_row = h_flex().gap_1p5().children(EDGE_SWATCHES.iter().enumerate().map(
-            |(idx, &(_name, color))| {
-                let active = current_color == color;
-                let state_ref = state.clone();
-                let id_ref = edge_id.clone();
-                let mut dot = div()
-                    .id(("insp-swatch", idx))
-                    .cursor_pointer()
-                    .size(px(20.0))
-                    .rounded(px(5.0))
-                    .bg(rgb(color))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        state_ref.update(cx, |s, cx| {
-                            if let Some(target) = s.edges.iter_mut().find(|e| e.id == id_ref) {
-                                target.color = Some(color);
-                            }
-                            cx.notify();
-                        });
-                        cx.notify();
-                    }));
-                if active {
-                    dot = dot.border_2().border_color(tokens.fg_strong);
-                }
-                dot
-            },
-        ));
+        let swatch_row = h_flex()
+            .gap_1p5()
+            .children(
+                EDGE_SWATCHES
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, &(name, color))| {
+                        let active = current_color == color;
+                        let state_ref = state.clone();
+                        let id_ref = edge_id.clone();
+                        let mut dot = div()
+                            .id(("insp-swatch", idx))
+                            .role(gpui_kit::Role::Button)
+                            .aria_label(name)
+                            .focusable()
+                            .tab_stop(true)
+                            .cursor_pointer()
+                            .size(px(20.0))
+                            .rounded(px(5.0))
+                            .bg(rgb(color))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                state_ref.update(cx, |s, cx| {
+                                    if edit_edge(s, &id_ref, |e| e.color = Some(color)) {
+                                        cx.notify();
+                                    }
+                                });
+                                cx.notify();
+                            }));
+                        if active {
+                            dot = dot.border_2().border_color(tokens.fg);
+                        }
+                        dot
+                    }),
+            );
 
         let state_del = state.clone();
         let id_del = edge_id.clone();
         let delete_btn = div()
             .id("insp-delete-edge")
+            .role(gpui_kit::Role::Button)
+            .focusable()
+            .tab_stop(true)
             .cursor_pointer()
             .mt_1()
             .px(px(10.0))
@@ -347,10 +405,18 @@ pub fn render_inspector<V: 'static>(
             .hover(|style| style.bg(tokens.button_hover))
             .text_xs()
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(ACCENT_ROSE))
+            .text_color(tokens.fg)
             .child("Delete Edge")
             .on_click(cx.listener(move |_, _, _, cx| {
                 state_del.update(cx, |s, cx| {
+                    if !s.interactive
+                        || !s
+                            .edges
+                            .iter()
+                            .any(|e| e.id == id_del && e.selected && e.deletable && !e.hidden)
+                    {
+                        return;
+                    }
                     s.push_undo();
                     s.edges.retain(|e| e.id != id_del);
                     cx.notify();
@@ -367,15 +433,15 @@ pub fn render_inspector<V: 'static>(
                         div()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(ACCENT_BLUE))
-                            .child("SELECTED EDGE"),
+                            .text_color(tokens.muted)
+                            .child("Connection"),
                     )
                     .child(
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(tokens.fg_strong)
-                            .child(format!("{} -> {}", edge.source, edge.target)),
+                            .text_color(tokens.fg)
+                            .child(format!("{} → {}", edge.source, edge.target)),
                     )
                     .child(
                         div()
@@ -385,11 +451,27 @@ pub fn render_inspector<V: 'static>(
                     ),
             )
             .child(section("CURVE TYPE", curve_row.into_any_element(), tokens))
-            .child(section("START MARKER", marker_start_row.into_any_element(), tokens))
-            .child(section("END MARKER", marker_end_row.into_any_element(), tokens))
-            .child(section("ANIMATION & STROKE", style_row.into_any_element(), tokens))
+            .child(section(
+                "START MARKER",
+                marker_start_row.into_any_element(),
+                tokens,
+            ))
+            .child(section(
+                "END MARKER",
+                marker_end_row.into_any_element(),
+                tokens,
+            ))
+            .child(section(
+                "ANIMATION & STROKE",
+                style_row.into_any_element(),
+                tokens,
+            ))
             .child(section("EDGE LABEL", label_row.into_any_element(), tokens))
-            .child(section("STROKE WIDTH", width_row.into_any_element(), tokens))
+            .child(section(
+                "STROKE WIDTH",
+                width_row.into_any_element(),
+                tokens,
+            ))
             .child(section("COLOR", swatch_row.into_any_element(), tokens))
             .child(
                 div()
@@ -400,9 +482,13 @@ pub fn render_inspector<V: 'static>(
                     .border_color(tokens.line)
                     .text_xs()
                     .text_color(tokens.muted)
-                    .child("Tip: drag a blue endpoint ring to reconnect, or drop it on empty canvas to delete."),
+                    .child(if delete_on_drop {
+                        "Drag an endpoint to reconnect. Drop on empty canvas to delete."
+                    } else {
+                        "Drag an endpoint to reconnect. Press Esc to cancel."
+                    }),
             )
-            .child(delete_btn)
+            .children(can_delete.then_some(delete_btn))
             .into_any_element()
     } else if let Some(node) = selected_node {
         let edge_count = snapshot.get_connected_edges(&node.id).len();
@@ -412,8 +498,8 @@ pub fn render_inspector<V: 'static>(
                 div()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(ACCENT_EMERALD))
-                    .child("SELECTED NODE"),
+                    .text_color(tokens.muted)
+                    .child("Node"),
             )
             .child(
                 div()
@@ -455,6 +541,8 @@ pub fn render_inspector<V: 'static>(
     };
 
     v_flex()
+        .id("flow-inspector")
+        .overflow_y_scroll()
         .w(px(252.0))
         .h_full()
         .bg(tokens.sidebar)
@@ -462,13 +550,6 @@ pub fn render_inspector<V: 'static>(
         .border_color(tokens.sidebar_line)
         .p(px(12.0))
         .gap_2()
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(tokens.muted)
-                .child("INSPECTOR"),
-        )
         .child(body)
         .into_any_element()
 }
@@ -491,7 +572,12 @@ fn kv_row(key: &str, value: &str, tokens: &Tokens) -> AnyElement {
     h_flex()
         .justify_between()
         .py(px(2.0))
-        .child(div().text_xs().text_color(tokens.muted).child(key.to_owned()))
+        .child(
+            div()
+                .text_xs()
+                .text_color(tokens.muted)
+                .child(key.to_owned()),
+        )
         .child(
             div()
                 .text_xs()
@@ -515,6 +601,9 @@ fn segment_button<V: 'static>(
 ) -> AnyElement {
     let mut btn = div()
         .id(id)
+        .role(gpui_kit::Role::Button)
+        .focusable()
+        .tab_stop(true)
         .cursor_pointer()
         .px(px(7.0))
         .py(px(3.5))
@@ -525,10 +614,9 @@ fn segment_button<V: 'static>(
         .child(label.to_owned())
         .on_click(cx.listener(move |_, _, _, cx| {
             state.update(cx, |s, cx| {
-                if let Some(target) = s.edges.iter_mut().find(|e| e.id == edge_id) {
-                    mutate(target);
+                if edit_edge(s, &edge_id, &mutate) {
+                    cx.notify();
                 }
-                cx.notify();
             });
             cx.notify();
         }));
@@ -537,7 +625,7 @@ fn segment_button<V: 'static>(
         btn = btn
             .bg(tokens.button_on)
             .border_color(rgb(ACCENT_BLUE))
-            .text_color(tokens.fg_strong);
+            .text_color(tokens.fg);
     } else {
         btn = btn
             .bg(tokens.pane)
@@ -547,4 +635,26 @@ fn segment_button<V: 'static>(
     }
 
     btn.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspector_edits_respect_locks_and_record_only_real_changes() {
+        let mut edge = FlowEdge::new("ab", "a", "b");
+        edge.selected = true;
+        let id = edge.id.clone();
+        let mut state = FlowState::new(vec![], vec![edge]);
+        let recolor = |edge: &mut FlowEdge| edge.color = Some(ACCENT_CYAN);
+        state.interactive = false;
+        assert!(!edit_edge(&mut state, &id, recolor));
+        state.interactive = true;
+        assert!(edit_edge(&mut state, &id, recolor));
+        assert!(!edit_edge(&mut state, &id, recolor));
+        assert!(state.undo());
+        assert_eq!(state.edges[0].color, None);
+        assert!(!state.can_undo());
+    }
 }

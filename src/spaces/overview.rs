@@ -9,19 +9,19 @@ use gpui_flow::{
 use gpui_kit::component::h_flex;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Window, div, rgb,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Window,
 };
 use subspace_framework::dashboard::action::{self, Intent};
 use subspace_framework::dashboard::settings::BoardSettings;
-use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp, Tokens};
+use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp};
 use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET, DEFAULT_FIT_HEIGHT,
     DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell, dashboard_key_context,
-    flow_status, info_banner, next_pattern, node_display_label, pattern_label, render_accent_node,
-    render_context_menu, render_node_toolbar, sync_flow_theme,
+    flow_status, info_banner, next_pattern, pattern_label, render_accent_node, render_context_menu,
+    render_node_toolbar, sync_flow_theme,
 };
 use crate::inspector::render_inspector;
 
@@ -52,6 +52,7 @@ impl OverviewSpace {
                 .handles(vec![
                     HandleDef::target(HandlePosition::Top),
                     HandleDef::source(HandlePosition::Bottom),
+                    HandleDef::source(HandlePosition::Right).id("sink"),
                 ]),
             FlowNode::new("3", 410.0, 145.0)
                 .label("Custom Processor")
@@ -60,19 +61,19 @@ impl OverviewSpace {
                 .handles(vec![
                     HandleDef::target(HandlePosition::Top),
                     HandleDef::source(HandlePosition::Bottom),
-                    HandleDef::source(HandlePosition::Right),
+                    HandleDef::source(HandlePosition::Right).id("note"),
                 ]),
-            FlowNode::new("4", 660.0, 145.0)
+            FlowNode::new("4", 705.0, 144.0)
                 .label("Annotation Note")
                 .node_type("annotation")
                 .size(195.0, 64.0)
                 .handles(vec![HandleDef::target(HandlePosition::Left)]),
-            FlowNode::new("5", 110.0, 290.0)
+            FlowNode::new("5", 100.0, 290.0)
                 .label("Smooth Step Output")
                 .node_type("output")
                 .size(185.0, 58.0)
                 .handles(vec![HandleDef::target(HandlePosition::Top)]),
-            FlowNode::new("6", 410.0, 290.0)
+            FlowNode::new("6", 417.5, 290.0)
                 .label("Bezier Output")
                 .node_type("output")
                 .size(170.0, 58.0)
@@ -95,6 +96,7 @@ impl OverviewSpace {
                 .color(ACCENT_EMERALD)
                 .stroke_width(2.0),
             FlowEdge::new("e3-4", "3", "4")
+                .source_handle("note")
                 .edge_type(EdgeType::Straight)
                 .label("dashed note")
                 .dashed(true)
@@ -115,6 +117,7 @@ impl OverviewSpace {
                 .color(ACCENT_BLUE)
                 .stroke_width(2.0),
             FlowEdge::new("e2-7", "2", "7")
+                .source_handle("sink")
                 .edge_type(EdgeType::SmoothStep {
                     border_radius: 8.0,
                     offset: 24.0,
@@ -162,7 +165,7 @@ impl Render for OverviewSpace {
         let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
         let banner = info_banner(
             "React Flow Overview",
-            "Drag nodes, connect handles, Shift+Drag to box-select, Cmd+Z to undo.",
+            "Select a node and hold T to trace its connections. Shift-drag to select a group.",
             &tokens,
         );
 
@@ -218,31 +221,13 @@ impl Dashboard for OverviewSpace {
                     render_accent_node(node, ACCENT_EMERALD, "INPUT", Some("Source handle"), cx)
                 })
                 .node_renderer("default", |node, _w, cx| {
-                    render_accent_node(node, ACCENT_BLUE, "DEFAULT", Some("In -> Out"), cx)
+                    render_accent_node(node, ACCENT_BLUE, "DEFAULT", Some("In → Out"), cx)
                 })
                 .node_renderer("custom", |node, _w, cx| {
                     render_accent_node(node, ACCENT_VIOLET, "CUSTOM", Some("Multi-handle"), cx)
                 })
                 .node_renderer("annotation", |node, _w, cx| {
-                    let tokens = Tokens::current(cx);
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(ACCENT_AMBER))
-                                .child("ANNOTATION"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(tokens.fg)
-                                .child(node_display_label(node)),
-                        )
-                        .into_any_element()
+                    render_accent_node(node, ACCENT_AMBER, "ANNOTATION", None, cx)
                 })
                 .node_renderer("output", |node, _w, cx| {
                     render_accent_node(node, ACCENT_VIOLET, "OUTPUT", Some("Target handle"), cx)
@@ -274,9 +259,10 @@ impl Dashboard for OverviewSpace {
 
     fn render_toolbar(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let compact = f32::from(window.viewport_size().width) < 1180.;
         let pattern_btn = action::toolbar_button(
             "overview-pattern",
             IconName::LayoutGrid,
@@ -296,10 +282,13 @@ impl Dashboard for OverviewSpace {
             (Intent::Neutral, false),
             cx,
         )
-        .label("Fit View")
+        .label("Fit")
         .on_click(cx.listener(|this, _, _, cx| {
             this.state.update(cx, |state, cx| {
-                state.fit_view_animated(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT, 280);
+                let (width, height) = state
+                    .canvas_size()
+                    .unwrap_or((DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT));
+                state.fit_view_animated(DEFAULT_FIT_PADDING, width, height, 180);
                 cx.notify();
             });
             cx.notify();
@@ -312,7 +301,7 @@ impl Dashboard for OverviewSpace {
             (Intent::Neutral, false),
             cx,
         )
-        .label("Toggle Animate")
+        .label("Animate")
         .on_click(cx.listener(|this, _, _, cx| {
             this.state.update(cx, |state, cx| {
                 let any_static = state.edges.iter().any(|edge| !edge.animated);
@@ -354,11 +343,11 @@ impl Dashboard for OverviewSpace {
         let box_select_btn = action::toolbar_button(
             "overview-box-select",
             IconName::LayoutGrid,
-            "Toggle selectionOnDrag (left-drag on canvas draws selection rectangle without Shift)",
+            "Drag to box-select without holding Shift",
             (Intent::Neutral, false),
             cx,
         )
-        .label("Box Select")
+        .label("Select")
         .latched(selection_on_drag)
         .on_click(cx.listener(|this, _, _, cx| {
             this.state.update(cx, |state, cx| {
@@ -372,7 +361,7 @@ impl Dashboard for OverviewSpace {
         let scroll_btn = action::toolbar_button(
             "overview-scroll-mode",
             IconName::Crosshair,
-            "Toggle panOnScroll (plain scroll pans vs plain scroll zooms)",
+            "Switch scrolling between pan and zoom",
             (Intent::Neutral, false),
             cx,
         )
@@ -394,11 +383,11 @@ impl Dashboard for OverviewSpace {
         let extent_btn = action::toolbar_button(
             "overview-extents",
             IconName::Maximize2,
-            "Toggle translateExtent & nodeExtent coordinate clamping bounds",
+            "Limit how far nodes and the canvas can move",
             (Intent::Neutral, false),
             cx,
         )
-        .label("Extents")
+        .label("Bounds")
         .latched(has_extents)
         .on_click(cx.listener(|this, _, _, cx| {
             this.state.update(cx, |state, cx| {
@@ -422,7 +411,7 @@ impl Dashboard for OverviewSpace {
             (Intent::Neutral, false),
             cx,
         )
-        .label("Focus Next")
+        .label("Next")
         .latched(self.state.read(cx).focused_element.is_some())
         .on_click(cx.listener(|this, _, _, cx| {
             this.state.update(cx, |state, cx| {
@@ -439,7 +428,7 @@ impl Dashboard for OverviewSpace {
             (Intent::Neutral, false),
             cx,
         )
-        .label("Context Menu")
+        .label("Menu")
         .on_click(cx.listener(|this, _, _, cx| {
             this.state.update(cx, |state, cx| {
                 let target_id = state
@@ -470,8 +459,8 @@ impl Dashboard for OverviewSpace {
                 .child(box_select_btn)
                 .child(scroll_btn)
                 .child(extent_btn)
-                .child(focus_next_btn)
-                .child(menu_btn)
+                .children((!compact).then_some(focus_next_btn))
+                .children((!compact).then_some(menu_btn))
                 .child(inspector_btn)
                 .child(fit_btn)
                 .child(reset_btn)

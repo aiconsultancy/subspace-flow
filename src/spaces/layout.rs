@@ -352,16 +352,14 @@ impl Render for LayoutSpace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
         let dir_text = match self.direction {
-            LayoutDirection::TopBottom => "Vertical (Top -> Bottom)",
-            LayoutDirection::LeftRight => "Horizontal (Left -> Right)",
-            LayoutDirection::BottomTop => "Vertical (Bottom -> Top)",
-            LayoutDirection::RightLeft => "Horizontal (Right -> Left)",
+            LayoutDirection::TopBottom => "Top to bottom",
+            LayoutDirection::LeftRight => "Left to right",
+            LayoutDirection::BottomTop => "Bottom to top",
+            LayoutDirection::RightLeft => "Right to left",
         };
         let banner = info_banner(
             "Hierarchical Auto-Layout",
-            &format!(
-                "Current orientation: {dir_text}. Layout follows current connections; cycles share a rank. Edits are preserved."
-            ),
+            &format!("{dir_text} · follows connections · cycles share a rank · edits preserved"),
             &tokens,
         );
 
@@ -467,7 +465,6 @@ impl Dashboard for LayoutSpace {
             (Intent::Neutral, false),
             cx,
         )
-        .label("Vertical (TB)")
         .latched(is_tb)
         .on_click(cx.listener(|this, _, _, cx| {
             this.apply_direction(LayoutDirection::TopBottom, cx);
@@ -480,7 +477,6 @@ impl Dashboard for LayoutSpace {
             (Intent::Neutral, false),
             cx,
         )
-        .label("Horizontal (LR)")
         .latched(self.direction == LayoutDirection::LeftRight)
         .on_click(cx.listener(|this, _, _, cx| {
             this.apply_direction(LayoutDirection::LeftRight, cx);
@@ -493,7 +489,6 @@ impl Dashboard for LayoutSpace {
             (Intent::Neutral, false),
             cx,
         )
-        .label("BT")
         .latched(self.direction == LayoutDirection::BottomTop)
         .on_click(cx.listener(|this, _, _, cx| {
             this.apply_direction(LayoutDirection::BottomTop, cx);
@@ -505,7 +500,6 @@ impl Dashboard for LayoutSpace {
             (Intent::Neutral, false),
             cx,
         )
-        .label("RL")
         .latched(self.direction == LayoutDirection::RightLeft)
         .on_click(cx.listener(|this, _, _, cx| {
             this.apply_direction(LayoutDirection::RightLeft, cx);
