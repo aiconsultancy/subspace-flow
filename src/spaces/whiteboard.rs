@@ -960,57 +960,70 @@ impl WhiteboardSpace {
                 .on_click(cx.listener(move |this, _, _, cx| this.set_preview_mode(mode, cx)))
         });
 
-        let loss_rows = losses.iter().enumerate().map(|(index, loss)| {
-            h_flex()
-                .id(("wb-loss", index))
-                .role(gpui_kit::Role::Button)
-                .aria_label(format!("Compare {}: {}", loss.category, loss.message))
-                .focusable()
-                .tab_stop(true)
-                .cursor_pointer()
-                .gap_1p5()
-                .p_1()
+        let warning_badge = |px_val: f32, py_val: f32, text: SharedString| {
+            div()
+                .px(px(px_val))
+                .py(px(py_val))
                 .rounded(px(4.0))
-                .border_1()
-                .border_color(tokens.line)
-                .focus_visible(|style| style.border_color(tokens.fg_strong))
-                .bg(if self.selected_loss == Some(index) {
-                    tokens.button_on
-                } else {
-                    tokens.pane
-                })
-                .hover(|s| s.bg(tokens.button_hover))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.select_loss(index, window, cx);
-                }))
-                .on_key_down(cx.listener(
-                    move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "enter" {
-                            this.select_loss(index, window, cx);
-                            cx.stop_propagation();
-                        }
-                    },
-                ))
-                .items_start()
-                .child(
-                    div()
-                        .px(px(5.0))
-                        .py(px(1.0))
-                        .rounded(px(4.0))
-                        .bg(rgb(WARNING_FILL))
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(WARNING_INK))
-                        .child(loss.category),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .text_color(tokens.muted)
-                        .child(loss.message.clone()),
-                )
+                .bg(rgb(WARNING_FILL))
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(WARNING_INK))
+                .child(text)
+        };
+        let selectable_btn =
+            |id: gpui_kit::ElementId, aria: SharedString, radius: f32, active: bool| {
+                div()
+                    .id(id)
+                    .role(gpui_kit::Role::Button)
+                    .aria_label(aria)
+                    .focusable()
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .rounded(px(radius))
+                    .border_1()
+                    .border_color(tokens.line)
+                    .focus_visible(|style| style.border_color(tokens.fg_strong))
+                    .bg(if active {
+                        tokens.button_on
+                    } else {
+                        tokens.pane
+                    })
+            };
+
+        let loss_rows = losses.iter().enumerate().map(|(index, loss)| {
+            selectable_btn(
+                ("wb-loss", index).into(),
+                format!("Compare {}: {}", loss.category, loss.message).into(),
+                4.0,
+                self.selected_loss == Some(index),
+            )
+            .flex()
+            .flex_row()
+            .gap_1p5()
+            .p_1()
+            .hover(|s| s.bg(tokens.button_hover))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.select_loss(index, window, cx);
+            }))
+            .on_key_down(
+                cx.listener(move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "enter" {
+                        this.select_loss(index, window, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .items_start()
+            .child(warning_badge(5.0, 1.0, loss.category.into()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(tokens.muted)
+                    .child(loss.message.clone()),
+            )
         });
 
         let mut comparison_controls = v_flex().gap_1();
@@ -1029,52 +1042,41 @@ impl WhiteboardSpace {
                     },
                 ))
                 .child(
-                    div()
-                        .id("wb-hold-original")
-                        .role(gpui_kit::Role::Button)
-                        .aria_label(
-                            "Hold to show original; Space also compares, Escape restores converted",
-                        )
-                        .focusable()
-                        .tab_stop(true)
-                        .cursor_pointer()
-                        .px_2()
-                        .py_1()
-                        .rounded(px(5.0))
-                        .border_1()
-                        .border_color(tokens.line)
-                        .focus_visible(|style| style.border_color(tokens.fg_strong))
-                        .bg(if self.holding_original {
-                            tokens.button_on
-                        } else {
-                            tokens.pane
-                        })
-                        .text_xs()
-                        .text_color(tokens.fg_strong)
-                        .child("Hold Original · Space")
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                window.focus(&this.core.focus, cx);
-                                this.holding_original = true;
-                                this.refresh_comparison(cx);
-                            }),
-                        )
-                        .on_mouse_up(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.holding_original = false;
-                                this.refresh_comparison(cx);
-                            }),
-                        )
-                        .on_mouse_up_out(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.holding_original = false;
-                                this.refresh_comparison(cx);
-                            }),
-                        ),
+                    selectable_btn(
+                        "wb-hold-original".into(),
+                        "Hold to show original; Space also compares, Escape restores converted"
+                            .into(),
+                        5.0,
+                        self.holding_original,
+                    )
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(tokens.fg_strong)
+                    .child("Hold Original · Space")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            window.focus(&this.core.focus, cx);
+                            this.holding_original = true;
+                            this.refresh_comparison(cx);
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.holding_original = false;
+                            this.refresh_comparison(cx);
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.holding_original = false;
+                            this.refresh_comparison(cx);
+                        }),
+                    ),
                 )
                 .child(div().text_xs().text_color(tokens.muted).child(
                     "Choose a change, then an object. Missing objects appear only in Original.",
@@ -1084,39 +1086,29 @@ impl WhiteboardSpace {
                 let selected = self.selected_object.as_ref() == Some(&object);
                 let key_object = object.clone();
                 comparison_controls = comparison_controls.child(
-                    div()
-                        .id(("wb-compare-object", index))
-                        .cursor_pointer()
-                        .role(gpui_kit::Role::Button)
-                        .aria_label(label.clone())
-                        .focusable()
-                        .tab_stop(true)
-                        .px_2()
-                        .py_1()
-                        .rounded(px(4.0))
-                        .border_1()
-                        .border_color(tokens.line)
-                        .focus_visible(|style| style.border_color(tokens.fg_strong))
-                        .bg(if selected {
-                            tokens.button_on
-                        } else {
-                            tokens.pane
-                        })
-                        .hover(|s| s.bg(tokens.button_hover))
-                        .text_xs()
-                        .text_color(tokens.fg_strong)
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.select_object(object.clone(), window, cx);
-                        }))
-                        .on_key_down(cx.listener(
-                            move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                                if event.keystroke.key == "enter" {
-                                    this.select_object(key_object.clone(), window, cx);
-                                    cx.stop_propagation();
-                                }
-                            },
-                        )),
+                    selectable_btn(
+                        ("wb-compare-object", index).into(),
+                        label.clone(),
+                        4.0,
+                        selected,
+                    )
+                    .px_2()
+                    .py_1()
+                    .hover(|s| s.bg(tokens.button_hover))
+                    .text_xs()
+                    .text_color(tokens.fg_strong)
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_object(object.clone(), window, cx);
+                    }))
+                    .on_key_down(cx.listener(
+                        move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                            if event.keystroke.key == "enter" {
+                                this.select_object(key_object.clone(), window, cx);
+                                cx.stop_propagation();
+                            }
+                        },
+                    )),
                 );
             }
         } else if self.conversion.is_some() {
@@ -1180,17 +1172,11 @@ impl WhiteboardSpace {
                     .gap_1()
                     .items_start()
                     .child(sidebar_heading(title, true, tokens))
-                    .child(
-                        div()
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .rounded(px(4.0))
-                            .bg(rgb(WARNING_FILL))
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(WARNING_INK))
-                            .child(format!("{loss_count} changes on import")),
-                    ),
+                    .child(warning_badge(
+                        6.0,
+                        2.0,
+                        format!("{loss_count} changes on import").into(),
+                    )),
             )
             .child(h_flex().gap_1().children(tabs))
             .child(h_flex().gap_1p5().child(save_btn).child(import_btn))
