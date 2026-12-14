@@ -5,25 +5,19 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui_flow::{
-    BackgroundPattern, Controls, EdgeType, FlowEdge, FlowGraph, FlowNode, FlowState, HandleDef,
-    HandlePosition, Minimap,
-};
-use gpui_kit::component::h_flex;
+use gpui_flow::{BackgroundPattern, EdgeType, FlowEdge, FlowNode, HandlePosition};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Window, div, px, rgb,
+    AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Window, div, px, rgb,
 };
-use subspace_framework::dashboard::action::{self, Intent};
 use subspace_framework::dashboard::settings::BoardSettings;
 use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp, Tokens};
 use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
-    DEFAULT_FIT_HEIGHT, DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell,
-    dashboard_key_context, flow_status, info_banner, node_display_label, sync_flow_theme,
+    FlowSpaceCore, SRC_B, SRC_R, STANDARD_KEYS, TGT_L, TGT_T, build_nodes, node_display_label, tb,
 };
 
 pub const ID: &str = "custom-nodes";
@@ -38,54 +32,65 @@ const SWATCH_PALETTE: &[(&str, u32)] = &[
 ];
 
 pub struct CustomNodesSpace {
-    focus: FocusHandle,
-    state: Entity<FlowState>,
-    flow: Entity<FlowGraph>,
-    controls: Entity<Controls>,
-    minimap: Entity<Minimap>,
+    core: FlowSpaceCore,
     swatch_index: Rc<Cell<usize>>,
 }
 
 impl CustomNodesSpace {
     fn initial_graph(swatch_color: u32) -> (Vec<FlowNode>, Vec<FlowEdge>) {
-        let nodes = vec![
-            FlowNode::new("color-picker", 40.0, 150.0)
-                .label("Color Selector")
-                .node_type("color_selector")
-                .size(205.0, 92.0)
-                .handles(vec![HandleDef::source(HandlePosition::Right)]),
-            FlowNode::new("oscillator", 320.0, 40.0)
-                .label("Oscillator 440Hz")
-                .node_type("synth")
-                .size(210.0, 108.0)
-                .drag_handle_height(30.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Left),
-                    HandleDef::source(HandlePosition::Right),
-                ]),
-            FlowNode::new("turbo-router", 320.0, 220.0)
-                .label("Turbo Pipeline")
-                .node_type("turbo")
-                .size(215.0, 92.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Left),
-                    HandleDef::source(HandlePosition::Right),
-                    HandleDef::source(HandlePosition::Bottom),
-                ]),
-            FlowNode::new("metric-out", 620.0, 90.0)
-                .label("Telemetry Monitor")
-                .node_type("metrics")
-                .size(215.0, 98.0)
-                .handles(vec![HandleDef::target(HandlePosition::Left)]),
-            FlowNode::new("preview-out", 620.0, 260.0)
-                .label("Theme Preview")
-                .node_type("preview")
-                .size(200.0, 86.0)
-                .handles(vec![
-                    HandleDef::target(HandlePosition::Left),
-                    HandleDef::target(HandlePosition::Top),
-                ]),
-        ];
+        let mut nodes = build_nodes(&[
+            (
+                "color-picker",
+                40.,
+                150.,
+                205.,
+                92.,
+                "Color Selector",
+                "color_selector",
+                &[SRC_R],
+            ),
+            (
+                "oscillator",
+                320.,
+                40.,
+                210.,
+                108.,
+                "Oscillator 440Hz",
+                "synth",
+                &[TGT_L, SRC_R],
+            ),
+            (
+                "turbo-router",
+                320.,
+                220.,
+                215.,
+                92.,
+                "Turbo Pipeline",
+                "turbo",
+                &[TGT_L, SRC_R, SRC_B],
+            ),
+            (
+                "metric-out",
+                620.,
+                90.,
+                215.,
+                98.,
+                "Telemetry Monitor",
+                "metrics",
+                &[TGT_L],
+            ),
+            (
+                "preview-out",
+                620.,
+                260.,
+                200.,
+                86.,
+                "Theme Preview",
+                "preview",
+                &[TGT_L, TGT_T],
+            ),
+        ]);
+        nodes[1] = nodes[1].clone().drag_handle_height(30.0);
 
         let edges = vec![
             FlowEdge::new("e-color-osc", "color-picker", "oscillator")
@@ -119,7 +124,6 @@ impl CustomNodesSpace {
                 .stroke_width(2.5)
                 .label("render"),
         ];
-
         (nodes, edges)
     }
 
@@ -127,12 +131,12 @@ impl CustomNodesSpace {
         let next = (self.swatch_index.get() + 1) % SWATCH_PALETTE.len();
         self.swatch_index.set(next);
         let (_, color) = SWATCH_PALETTE[next];
-        self.state.update(cx, |state, cx| {
+        self.core.state.update(cx, |state, cx| {
             for edge in &mut state.edges {
-                if edge.id.as_ref() == "e-color-osc"
-                    || edge.id.as_ref() == "e-color-turbo"
-                    || edge.id.as_ref() == "e-turbo-preview"
-                {
+                if matches!(
+                    edge.id.as_ref(),
+                    "e-color-osc" | "e-color-turbo" | "e-turbo-preview"
+                ) {
                     edge.color = Some(color);
                 }
             }
@@ -143,56 +147,53 @@ impl CustomNodesSpace {
 
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.swatch_index.set(0);
-        let (_, color) = SWATCH_PALETTE[0];
-        let (nodes, edges) = Self::initial_graph(color);
-        self.state.update(cx, |state, cx| {
-            state.push_undo();
-            state.set_nodes(nodes);
-            state.set_edges(edges);
-            state.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
-            cx.notify();
-        });
+        let (nodes, edges) = Self::initial_graph(SWATCH_PALETTE[0].1);
+        self.core.reset_graph(nodes, edges, true, cx);
         cx.notify();
     }
+}
+
+fn title_el(node: &FlowNode, tokens: &Tokens) -> AnyElement {
+    div()
+        .text_sm()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(tokens.fg_strong)
+        .child(node_display_label(node))
+        .into_any_element()
+}
+
+fn header_tag(text: &'static str, color: u32) -> AnyElement {
+    div()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(color))
+        .child(text)
+        .into_any_element()
 }
 
 impl EventEmitter<DashboardEvent> for CustomNodesSpace {}
 
 impl Focusable for CustomNodesSpace {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus.clone()
+        self.core.focus.clone()
     }
 }
 
 impl Render for CustomNodesSpace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
-        let (swatch_name, _) = SWATCH_PALETTE[self.swatch_index.get()];
-        let banner = info_banner(
-            "Custom Node Renderers",
-            &format!(
-                "Active swatch: {swatch_name}. Click 'Cycle Accent' in the toolbar to update custom nodes & edges live."
-            ),
-            &tokens,
+        let swatch_name = SWATCH_PALETTE[self.swatch_index.get()].0;
+        let detail = format!(
+            "Active swatch: {swatch_name}. Click 'Cycle Accent' in the toolbar to update custom nodes & edges live."
         );
-
-        canvas_shell(
-            self.flow.clone(),
-            self.controls.clone(),
-            self.minimap.clone(),
-            Some(banner),
-            &tokens,
-        )
-        .key_context(dashboard_key_context(cx.platform_info().os, Self::ID))
-        .track_focus(&self.focus)
+        self.core
+            .render_canvas(Self::ID, "Custom Node Renderers", &detail, |_, _| None, cx)
     }
 }
 
 impl Dashboard for CustomNodesSpace {
     const ID: &'static str = ID;
     const TITLE: &'static str = "Custom Nodes";
-    const DESCRIPTION: &'static str =
-        "Custom GPUI node renderers inspired by React Flow's Color Selector and Turbo Flow examples";
+    const DESCRIPTION: &'static str = "Custom GPUI node renderers inspired by React Flow's Color Selector and Turbo Flow examples";
 
     fn settings() -> BoardSettings {
         BoardSettings {
@@ -203,266 +204,177 @@ impl Dashboard for CustomNodesSpace {
 
     fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let swatch_index = Rc::new(Cell::new(0usize));
-        let (_, initial_color) = SWATCH_PALETTE[0];
-        let (nodes, edges) = Self::initial_graph(initial_color);
+        let (nodes, edges) = Self::initial_graph(SWATCH_PALETTE[0].1);
+        let sw_picker = swatch_index.clone();
+        let sw_preview = swatch_index.clone();
 
-        let state = cx.new(|_| {
-            let mut flow_state = FlowState::new(nodes, edges);
-            flow_state.min_zoom = 0.25;
-            flow_state.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
-            flow_state
-        });
-
-        let swatch_for_picker = swatch_index.clone();
-        let swatch_for_preview = swatch_index.clone();
-
-        let flow = cx.new(|cx| {
-            FlowGraph::new(state.clone(), cx)
-                .bg_pattern(BackgroundPattern::Cross)
-                .node_renderer("color_selector", move |node, _w, cx| {
-                    let tokens = Tokens::current(cx);
-                    let idx = swatch_for_picker.get();
-                    let (name, color) = SWATCH_PALETTE[idx];
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .w(px(180.0))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(tokens.fg_strong)
-                                        .child(node_display_label(node)),
-                                )
-                                .child(div().size(px(14.0)).rounded_full().bg(rgb(color))),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .gap_1()
-                                .children(SWATCH_PALETTE.iter().enumerate().map(|(i, (_, c))| {
+        let core = FlowSpaceCore::new_fit(
+            nodes,
+            edges,
+            |graph, _| {
+                graph
+                    .bg_pattern(BackgroundPattern::Cross)
+                    .node_renderer("color_selector", move |node, _w, cx| {
+                        let tokens = Tokens::current(cx);
+                        let idx = sw_picker.get();
+                        let (name, color) = SWATCH_PALETTE[idx];
+                        v_flex()
+                            .gap_2()
+                            .w(px(180.0))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(tokens.fg_strong)
+                                            .child(node_display_label(node)),
+                                    )
+                                    .child(div().size(px(14.0)).rounded_full().bg(rgb(color))),
+                            )
+                            .child(h_flex().gap_1().children(
+                                SWATCH_PALETTE.iter().enumerate().map(|(i, (_, c))| {
                                     let mut dot = div().size(px(16.0)).rounded(px(4.0)).bg(rgb(*c));
                                     if i == idx {
                                         dot = dot.border_2().border_color(tokens.fg_strong);
                                     }
                                     dot
-                                })),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(tokens.muted)
-                                .child(format!("{name}  #{color:06x}")),
-                        )
-                        .into_any_element()
-                })
-                .node_renderer("synth", |node, _w, cx| {
-                    let tokens = Tokens::current(cx);
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .w(px(185.0))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .px(px(6.0))
-                                .py(px(2.0))
-                                .rounded(px(4.0))
-                                .bg(tokens.surface)
-                                .border_1()
-                                .border_color(tokens.line)
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(ACCENT_CYAN))
-                                        .child("⋮⋮ DRAG HANDLE"),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(tokens.muted)
-                                        .child("OSC"),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(tokens.fg_strong)
-                                .child(node_display_label(node)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .pt_1()
-                                .child(div().text_xs().text_color(tokens.muted).child("Wave: Sine"))
-                                .child(
-                                    div()
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded(px(4.0))
-                                        .bg(tokens.select)
-                                        .text_xs()
-                                        .text_color(rgb(ACCENT_CYAN))
-                                        .child("GAIN 0.8"),
-                                ),
-                        )
-                        .into_any_element()
-                })
-                .node_renderer("turbo", |node, _w, cx| {
-                    let tokens = Tokens::current(cx);
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .w(px(190.0))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(ACCENT_VIOLET))
-                                        .child("TURBO NODE"),
-                                )
-                                .child(
-                                    div()
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded(px(4.0))
-                                        .bg(rgb(ACCENT_VIOLET))
-                                        .text_xs()
-                                        .text_color(rgb(0xffffff))
-                                        .child("v2.4"),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(tokens.fg_strong)
-                                .child(node_display_label(node)),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(tokens.muted)
-                                .child("cargo build --release"),
-                        )
-                        .into_any_element()
-                })
-                .node_renderer("metrics", |node, _w, cx| {
-                    let tokens = Tokens::current(cx);
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .w(px(190.0))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(ACCENT_EMERALD))
-                                .child("LIVE TELEMETRY"),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(tokens.fg_strong)
-                                .child(node_display_label(node)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .gap_3()
-                                .pt_1()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(ACCENT_EMERALD))
-                                        .child("120 FPS"),
-                                )
-                                .child(div().text_xs().text_color(tokens.muted).child("0.4 ms")),
-                        )
-                        .into_any_element()
-                })
-                .node_renderer("preview", move |node, _w, cx| {
-                    let tokens = Tokens::current(cx);
-                    let (name, color) = SWATCH_PALETTE[swatch_for_preview.get()];
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .w(px(175.0))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(color))
-                                .child("PREVIEW OUTPUT"),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(tokens.fg_strong)
-                                .child(node_display_label(node)),
-                        )
-                        .child(
-                            div()
-                                .mt_1()
-                                .h(px(8.0))
-                                .w_full()
-                                .rounded(px(4.0))
-                                .bg(rgb(color)),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(tokens.muted)
-                                .child(format!("Synced: {name}")),
-                        )
-                        .into_any_element()
-                })
-        });
-
-        let controls = cx.new(|_| {
-            Controls::new(state.clone()).container_size(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
-        });
-        let minimap = cx.new(|_| {
-            Minimap::new(state.clone()).container_bounds(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
-        });
-
-        Self {
-            focus: cx.focus_handle(),
-            state,
-            flow,
-            controls,
-            minimap,
-            swatch_index,
-        }
+                                }),
+                            ))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(tokens.muted)
+                                    .child(format!("{name}  #{color:06x}")),
+                            )
+                            .into_any_element()
+                    })
+                    .node_renderer("synth", |node, _w, cx| {
+                        let tokens = Tokens::current(cx);
+                        v_flex()
+                            .gap_1()
+                            .w(px(185.0))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(tokens.surface)
+                                    .border_1()
+                                    .border_color(tokens.line)
+                                    .child(header_tag("⋮⋮ DRAG HANDLE", ACCENT_CYAN))
+                                    .child(div().text_xs().text_color(tokens.muted).child("OSC")),
+                            )
+                            .child(title_el(node, &tokens))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .pt_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(tokens.muted)
+                                            .child("Wave: Sine"),
+                                    )
+                                    .child(
+                                        div()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded(px(4.0))
+                                            .bg(tokens.select)
+                                            .text_xs()
+                                            .text_color(rgb(ACCENT_CYAN))
+                                            .child("GAIN 0.8"),
+                                    ),
+                            )
+                            .into_any_element()
+                    })
+                    .node_renderer("turbo", |node, _w, cx| {
+                        let tokens = Tokens::current(cx);
+                        v_flex()
+                            .gap_1()
+                            .w(px(190.0))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(header_tag("TURBO NODE", ACCENT_VIOLET))
+                                    .child(
+                                        div()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded(px(4.0))
+                                            .bg(rgb(ACCENT_VIOLET))
+                                            .text_xs()
+                                            .text_color(rgb(0xffffff))
+                                            .child("v2.4"),
+                                    ),
+                            )
+                            .child(title_el(node, &tokens))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(tokens.muted)
+                                    .child("cargo build --release"),
+                            )
+                            .into_any_element()
+                    })
+                    .node_renderer("metrics", |node, _w, cx| {
+                        let tokens = Tokens::current(cx);
+                        v_flex()
+                            .gap_1()
+                            .w(px(190.0))
+                            .child(header_tag("LIVE TELEMETRY", ACCENT_EMERALD))
+                            .child(title_el(node, &tokens))
+                            .child(
+                                h_flex()
+                                    .gap_3()
+                                    .pt_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(ACCENT_EMERALD))
+                                            .child("120 FPS"),
+                                    )
+                                    .child(
+                                        div().text_xs().text_color(tokens.muted).child("0.4 ms"),
+                                    ),
+                            )
+                            .into_any_element()
+                    })
+                    .node_renderer("preview", move |node, _w, cx| {
+                        let tokens = Tokens::current(cx);
+                        let (name, color) = SWATCH_PALETTE[sw_preview.get()];
+                        v_flex()
+                            .gap_1()
+                            .w(px(175.0))
+                            .child(header_tag("PREVIEW OUTPUT", color))
+                            .child(title_el(node, &tokens))
+                            .child(
+                                div()
+                                    .mt_1()
+                                    .h(px(8.0))
+                                    .w_full()
+                                    .rounded(px(4.0))
+                                    .bg(rgb(color)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(tokens.muted)
+                                    .child(format!("Synced: {name}")),
+                            )
+                            .into_any_element()
+                    })
+            },
+            cx,
+        );
+        Self { core, swatch_index }
     }
 
     fn render_toolbar(
@@ -470,67 +382,57 @@ impl Dashboard for CustomNodesSpace {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let swatch_btn = action::toolbar_button(
-            "custom-nodes-swatch",
-            IconName::Palette,
-            "Cycle accent color swatch",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Cycle Accent")
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.cycle_swatch(cx);
-        }));
-
-        let flip_handles_btn = action::toolbar_button(
-            "custom-nodes-flip-handles",
-            IconName::GitBranch,
-            "Dynamically reposition Turbo Pipeline handles (Left/Right <-> Top/Bottom)",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Flip Handles")
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.state.update(cx, |state, cx| {
-                if let Some(node) = state.get_node_mut(&"turbo-router".into()) {
-                    for handle in &mut node.handles {
-                        handle.position = match handle.position {
-                            HandlePosition::Left => HandlePosition::Top,
-                            HandlePosition::Top => HandlePosition::Right,
-                            HandlePosition::Right => HandlePosition::Bottom,
-                            HandlePosition::Bottom => HandlePosition::Left,
-                        };
-                    }
-                }
-                cx.notify();
-            });
-            cx.notify();
-        }));
-
-        let reset_btn = action::toolbar_button(
-            "custom-nodes-reset",
-            IconName::RotateCcw,
-            "Reset custom nodes graph",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Reset")
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.reset(cx);
-        }));
-
         Some(
             h_flex()
                 .gap_1()
-                .child(swatch_btn)
-                .child(flip_handles_btn)
-                .child(reset_btn)
+                .child(tb(
+                    "custom-nodes-swatch",
+                    IconName::Palette,
+                    "Cycle Accent",
+                    "Cycle accent color swatch",
+                    false,
+                    Self::cycle_swatch,
+                    cx,
+                ))
+                .child(tb(
+                    "custom-nodes-flip-handles",
+                    IconName::GitBranch,
+                    "Flip Handles",
+                    "Dynamically reposition Turbo Pipeline handles (Left/Right <-> Top/Bottom)",
+                    false,
+                    |this, cx| {
+                        this.core.state.update(cx, |state, cx| {
+                            if let Some(node) = state.get_node_mut(&"turbo-router".into()) {
+                                for handle in &mut node.handles {
+                                    handle.position = match handle.position {
+                                        HandlePosition::Left => HandlePosition::Top,
+                                        HandlePosition::Top => HandlePosition::Right,
+                                        HandlePosition::Right => HandlePosition::Bottom,
+                                        HandlePosition::Bottom => HandlePosition::Left,
+                                    };
+                                }
+                            }
+                            cx.notify();
+                        });
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(tb(
+                    "custom-nodes-reset",
+                    IconName::RotateCcw,
+                    "Reset",
+                    "Reset custom nodes graph",
+                    false,
+                    Self::reset,
+                    cx,
+                ))
                 .into_any_element(),
         )
     }
 
     fn status(&self, cx: &App) -> Option<SharedString> {
-        Some(flow_status(&self.state, cx))
+        self.core.status(cx)
     }
 
     fn keys(&self) -> &'static [KeyHelp] {

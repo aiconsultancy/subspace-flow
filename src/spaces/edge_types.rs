@@ -2,27 +2,23 @@
 //! Labels, and Connection Validation examples side by side.
 
 use gpui_flow::{
-    BackgroundPattern, ConnectionMode, Controls, EdgeType, FlowEdge, FlowGraph, FlowNode,
-    FlowPoint, FlowState, HandleDef, HandlePosition, MarkerType, Minimap,
+    BackgroundPattern, ConnectionMode, EdgeType, FlowEdge, FlowNode, FlowPoint, HandlePosition,
+    HandleType, MarkerType,
 };
 use gpui_kit::component::h_flex;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Window,
+    AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Window,
 };
-use subspace_framework::dashboard::action::{self, Intent};
 use subspace_framework::dashboard::settings::BoardSettings;
 use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp};
 use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
     ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
-    DEFAULT_FIT_HEIGHT, DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, STANDARD_KEYS, canvas_shell,
-    dashboard_key_context, flow_status, info_banner, render_accent_node, render_edge_toolbar,
-    sync_flow_theme,
+    FlowSpaceCore, SRC_B, SRC_R, STANDARD_KEYS, TGT_L, TGT_T, build_nodes,
+    register_accent_renderers, render_edge_toolbar, tb,
 };
-use crate::inspector::render_inspector;
 
 pub const ID: &str = "edge-types";
 
@@ -61,11 +57,7 @@ impl EdgePreset {
 }
 
 pub struct EdgeTypesSpace {
-    focus: FocusHandle,
-    state: Entity<FlowState>,
-    flow: Entity<FlowGraph>,
-    controls: Entity<Controls>,
-    minimap: Entity<Minimap>,
+    core: FlowSpaceCore,
     preset: EdgePreset,
     loose_mode: bool,
     show_inspector: bool,
@@ -73,66 +65,128 @@ pub struct EdgeTypesSpace {
 
 impl EdgeTypesSpace {
     fn initial_graph() -> (Vec<FlowNode>, Vec<FlowEdge>) {
-        let nodes = vec![
-            FlowNode::new("src-bezier", 40.0, 40.0)
-                .label("Bezier Source")
-                .node_type("source")
-                .size(160.0, 56.0)
-                .handles(vec![HandleDef::source(HandlePosition::Right)]),
-            FlowNode::new("dst-bezier", 370.0, 40.0)
-                .label("Bezier Target")
-                .node_type("target")
-                .size(160.0, 56.0)
-                .handles(vec![HandleDef::target(HandlePosition::Left)]),
-            FlowNode::new("src-step", 40.0, 155.0)
-                .label("SmoothStep Source")
-                .node_type("source")
-                .size(175.0, 56.0)
-                .handles(vec![HandleDef::source(HandlePosition::Right)]),
-            FlowNode::new("dst-step", 370.0, 200.0)
-                .label("SmoothStep Target")
-                .node_type("target")
-                .size(175.0, 56.0)
-                .handles(vec![HandleDef::target(HandlePosition::Left)]),
-            FlowNode::new("src-straight", 40.0, 290.0)
-                .label("Straight Source")
-                .node_type("source")
-                .size(165.0, 56.0)
-                .handles(vec![HandleDef::source(HandlePosition::Right)]),
-            FlowNode::new("dst-straight", 370.0, 320.0)
-                .label("Straight Target")
-                .node_type("target")
-                .size(165.0, 56.0)
-                .handles(vec![HandleDef::target(HandlePosition::Left)]),
-            FlowNode::new("validated-src", 630.0, 80.0)
-                .label("Validated Source")
-                .node_type("validated")
-                .size(175.0, 58.0)
-                .handles(vec![HandleDef::source(HandlePosition::Bottom)]),
-            FlowNode::new("valid-target", 580.0, 260.0)
-                .label("Valid Target (Max 1)")
-                .node_type("target")
-                .size(185.0, 58.0)
-                .handles(vec![HandleDef::target(HandlePosition::Top).max_connections(1)]),
-            FlowNode::new("blocked-target", 790.0, 260.0)
-                .label("Blocked Target")
-                .node_type("blocked")
-                .size(165.0, 58.0)
-                .handles(vec![HandleDef::target(HandlePosition::Top)]),
-            // Floating Edges cluster — dynamically attaches to closest perimeter side
-            FlowNode::new("float-hub", 260.0, 440.0)
-                .label("Floating Hub")
-                .node_type("validated")
-                .size(160.0, 56.0),
-            FlowNode::new("float-nw", 40.0, 420.0)
-                .label("Orbit Node A")
-                .node_type("source")
-                .size(145.0, 52.0),
-            FlowNode::new("float-se", 510.0, 460.0)
-                .label("Orbit Node B")
-                .node_type("target")
-                .size(145.0, 52.0),
-        ];
+        let nodes = build_nodes(&[
+            (
+                "src-bezier",
+                40.,
+                40.,
+                160.,
+                56.,
+                "Bezier Source",
+                "source",
+                &[SRC_R],
+            ),
+            (
+                "dst-bezier",
+                370.,
+                40.,
+                160.,
+                56.,
+                "Bezier Target",
+                "target",
+                &[TGT_L],
+            ),
+            (
+                "src-step",
+                40.,
+                155.,
+                175.,
+                56.,
+                "SmoothStep Source",
+                "source",
+                &[SRC_R],
+            ),
+            (
+                "dst-step",
+                370.,
+                200.,
+                175.,
+                56.,
+                "SmoothStep Target",
+                "target",
+                &[TGT_L],
+            ),
+            (
+                "src-straight",
+                40.,
+                290.,
+                165.,
+                56.,
+                "Straight Source",
+                "source",
+                &[SRC_R],
+            ),
+            (
+                "dst-straight",
+                370.,
+                320.,
+                165.,
+                56.,
+                "Straight Target",
+                "target",
+                &[TGT_L],
+            ),
+            (
+                "validated-src",
+                630.,
+                80.,
+                175.,
+                58.,
+                "Validated Source",
+                "validated",
+                &[SRC_B],
+            ),
+            (
+                "valid-target",
+                580.,
+                260.,
+                185.,
+                58.,
+                "Valid Target (Max 1)",
+                "target",
+                &[(HandleType::Target, HandlePosition::Top, None, Some(1))],
+            ),
+            (
+                "blocked-target",
+                790.,
+                260.,
+                165.,
+                58.,
+                "Blocked Target",
+                "blocked",
+                &[TGT_T],
+            ),
+            (
+                "float-hub",
+                260.,
+                440.,
+                160.,
+                56.,
+                "Floating Hub",
+                "validated",
+                &[],
+            ),
+            (
+                "float-nw",
+                40.,
+                420.,
+                145.,
+                52.,
+                "Orbit Node A",
+                "source",
+                &[],
+            ),
+            (
+                "float-se",
+                510.,
+                460.,
+                145.,
+                52.,
+                "Orbit Node B",
+                "target",
+                &[],
+            ),
+        ]);
 
         let mut step_edge = FlowEdge::new("e-step", "src-step", "dst-step")
             .edge_type(EdgeType::SmoothStep {
@@ -193,9 +247,9 @@ impl EdgeTypesSpace {
     }
 
     fn cycle_preset(&mut self, cx: &mut Context<Self>) {
-        let preset = self.preset.next();
-        self.preset = preset;
-        self.state.update(cx, |state, cx| {
+        self.preset = self.preset.next();
+        let preset = self.preset;
+        self.core.state.update(cx, |state, cx| {
             state.push_undo();
             for edge in &mut state.edges {
                 edge.edge_type = match preset {
@@ -225,13 +279,7 @@ impl EdgeTypesSpace {
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.preset = EdgePreset::Mixed;
         let (nodes, edges) = Self::initial_graph();
-        self.state.update(cx, |state, cx| {
-            state.push_undo();
-            state.set_nodes(nodes);
-            state.set_edges(edges);
-            state.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
-            cx.notify();
-        });
+        self.core.reset_graph(nodes, edges, true, cx);
         cx.notify();
     }
 }
@@ -240,38 +288,19 @@ impl EventEmitter<DashboardEvent> for EdgeTypesSpace {}
 
 impl Focusable for EdgeTypesSpace {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus.clone()
+        self.core.focus.clone()
     }
 }
 
 impl Render for EdgeTypesSpace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = sync_flow_theme(&self.flow, &self.controls, &self.minimap, cx);
-        let banner = info_banner(
+        self.core.render_with_inspector(
+            Self::ID,
             "Edge Types, Floating, Reconnection & Drop-to-Delete",
             "Click any edge to edit its curve, pulse, and label in the Inspector; drag a blue ring to reconnect or drop on empty canvas to delete.",
-            &tokens,
-        );
-
-        let mut layout = h_flex()
-            .key_context(dashboard_key_context(cx.platform_info().os, Self::ID))
-            .track_focus(&self.focus)
-            .size_full()
-            .min_h_0()
-            .bg(tokens.bg)
-            .child(canvas_shell(
-                self.flow.clone(),
-                self.controls.clone(),
-                self.minimap.clone(),
-                Some(banner),
-                &tokens,
-            ));
-
-        if self.show_inspector {
-            layout = layout.child(render_inspector(&self.state, &tokens, cx));
-        }
-
-        layout
+            self.show_inspector,
+            cx,
+        )
     }
 }
 
@@ -290,70 +319,49 @@ impl Dashboard for EdgeTypesSpace {
 
     fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (nodes, edges) = Self::initial_graph();
-        let state = cx.new(|_| {
-            let mut flow_state = FlowState::new(nodes, edges);
-            flow_state.min_zoom = 0.25;
-            flow_state.fit_view(DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT);
-            flow_state
-        });
-
-        let flow = cx.new(|cx| {
-            FlowGraph::new(state.clone(), cx)
-                .card_nodes()
-                .bg_pattern(BackgroundPattern::Lines)
-                .validate_connection(|conn, flow_state| {
-                    let Some(target) = flow_state.get_node(&conn.target) else {
-                        return false;
-                    };
-                    target.node_type.as_deref() != Some("blocked")
-                })
-                .on_connect(|_, edge_id, flow_state| {
-                    if let Some(edge) = flow_state.get_edge_mut(edge_id) {
-                        edge.color = Some(ACCENT_AMBER);
-                        edge.stroke_width = Some(2.0);
-                        edge.label = Some("custom".into());
-                    }
-                })
-                .node_renderer("source", |node, _w, cx| {
-                    render_accent_node(node, ACCENT_BLUE, "SOURCE", None, cx)
-                })
-                .node_renderer("target", |node, _w, cx| {
-                    render_accent_node(node, ACCENT_EMERALD, "TARGET", None, cx)
-                })
-                .node_renderer("validated", |node, _w, cx| {
-                    render_accent_node(
-                        node,
-                        ACCENT_CYAN,
-                        "VALIDATOR",
-                        Some("Drag handle to test"),
-                        cx,
-                    )
-                })
-                .node_renderer("blocked", |node, _w, cx| {
-                    render_accent_node(
-                        node,
-                        ACCENT_ROSE,
-                        "REJECTED",
-                        Some("Validation denies"),
-                        cx,
-                    )
-                })
+        let core = FlowSpaceCore::new_fit(
+            nodes,
+            edges,
+            |graph, _| {
+                register_accent_renderers(
+                    graph
+                        .card_nodes()
+                        .bg_pattern(BackgroundPattern::Lines)
+                        .validate_connection(|conn, flow_state| {
+                            flow_state
+                                .get_node(&conn.target)
+                                .is_some_and(|t| t.node_type.as_deref() != Some("blocked"))
+                        })
+                        .on_connect(|_, edge_id, flow_state| {
+                            if let Some(edge) = flow_state.get_edge_mut(edge_id) {
+                                edge.color = Some(ACCENT_AMBER);
+                                edge.stroke_width = Some(2.0);
+                                edge.label = Some("custom".into());
+                            }
+                        }),
+                    &[
+                        ("source", ACCENT_BLUE, "SOURCE", None),
+                        ("target", ACCENT_EMERALD, "TARGET", None),
+                        (
+                            "validated",
+                            ACCENT_CYAN,
+                            "VALIDATOR",
+                            Some("Drag handle to test"),
+                        ),
+                        (
+                            "blocked",
+                            ACCENT_ROSE,
+                            "REJECTED",
+                            Some("Validation denies"),
+                        ),
+                    ],
+                )
                 .edge_toolbar(|edge, state, _w, cx| render_edge_toolbar(edge, state, cx))
-        });
-
-        let controls = cx.new(|_| {
-            Controls::new(state.clone()).container_size(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
-        });
-        let minimap = cx.new(|_| {
-            Minimap::new(state.clone()).container_bounds(DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT)
-        });
-
+            },
+            cx,
+        );
         Self {
-            focus: cx.focus_handle(),
-            state,
-            flow,
-            controls,
-            minimap,
+            core,
             preset: EdgePreset::Mixed,
             loose_mode: false,
             show_inspector: true,
@@ -365,113 +373,100 @@ impl Dashboard for EdgeTypesSpace {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let preset_btn = action::toolbar_button(
-            "edge-types-preset",
-            IconName::GitBranch,
-            "Cycle edge curve type",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label(self.preset.label())
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.cycle_preset(cx);
-        }));
-
-        let mode_btn = action::toolbar_button(
-            "edge-types-mode",
-            IconName::Link,
-            "Toggle Strict (Source->Target) vs Loose (any-to-any) connection mode",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label(if self.loose_mode {
-            "Mode: Loose"
-        } else {
-            "Mode: Strict"
-        })
-        .latched(self.loose_mode)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.loose_mode = !this.loose_mode;
-            let mode = if this.loose_mode {
-                ConnectionMode::Loose
-            } else {
-                ConnectionMode::Strict
-            };
-            this.state.update(cx, |s, cx| {
-                s.connection_mode = mode;
-                cx.notify();
-            });
-            cx.notify();
-        }));
-
         let blocked_hidden = self
+            .core
             .state
             .read(cx)
             .get_node(&"blocked-target".into())
             .is_some_and(|n| n.hidden);
-        let hide_btn = action::toolbar_button(
-            "edge-types-hide-node",
-            IconName::PanelRight,
-            "Toggle hidden state on the Blocked Target node (React Flow Hidden Nodes)",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label(if blocked_hidden {
+        let mode_lbl = if self.loose_mode {
+            "Mode: Loose"
+        } else {
+            "Mode: Strict"
+        };
+        let hide_lbl = if blocked_hidden {
             "Show Blocked"
         } else {
             "Hide Blocked"
-        })
-        .latched(blocked_hidden)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.state.update(cx, |s, cx| {
-                if let Some(node) = s.get_node_mut(&"blocked-target".into()) {
-                    node.hidden = !node.hidden;
-                }
-                cx.notify();
-            });
-            cx.notify();
-        }));
-
-        let inspector_btn = action::toolbar_button(
-            "edge-types-inspector",
-            IconName::PanelRight,
-            "Toggle edge & node properties inspector",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Inspector")
-        .latched(self.show_inspector)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.show_inspector = !this.show_inspector;
-            cx.notify();
-        }));
-
-        let reset_btn = action::toolbar_button(
-            "edge-types-reset",
-            IconName::RotateCcw,
-            "Reset edge types example",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .label("Reset")
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.reset(cx);
-        }));
+        };
 
         Some(
             h_flex()
                 .gap_1()
-                .child(preset_btn)
-                .child(mode_btn)
-                .child(hide_btn)
-                .child(inspector_btn)
-                .child(reset_btn)
+                .child(tb(
+                    "edge-types-preset",
+                    IconName::GitBranch,
+                    self.preset.label(),
+                    "Cycle edge curve type",
+                    false,
+                    Self::cycle_preset,
+                    cx,
+                ))
+                .child(tb(
+                    "edge-types-mode",
+                    IconName::Link,
+                    mode_lbl,
+                    "Toggle Strict (Source->Target) vs Loose (any-to-any) connection mode",
+                    self.loose_mode,
+                    |this, cx| {
+                        this.loose_mode = !this.loose_mode;
+                        let mode = if this.loose_mode {
+                            ConnectionMode::Loose
+                        } else {
+                            ConnectionMode::Strict
+                        };
+                        this.core.state.update(cx, |s, cx| {
+                            s.connection_mode = mode;
+                            cx.notify();
+                        });
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(tb(
+                    "edge-types-hide-node",
+                    IconName::PanelRight,
+                    hide_lbl,
+                    "Toggle hidden state on the Blocked Target node (React Flow Hidden Nodes)",
+                    blocked_hidden,
+                    |this, cx| {
+                        this.core.state.update(cx, |s, cx| {
+                            if let Some(node) = s.get_node_mut(&"blocked-target".into()) {
+                                node.hidden = !node.hidden;
+                            }
+                            cx.notify();
+                        });
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(tb(
+                    "edge-types-inspector",
+                    IconName::PanelRight,
+                    "Inspector",
+                    "Toggle edge & node properties inspector",
+                    self.show_inspector,
+                    |this, cx| {
+                        this.show_inspector = !this.show_inspector;
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(tb(
+                    "edge-types-reset",
+                    IconName::RotateCcw,
+                    "Reset",
+                    "Reset edge types example",
+                    false,
+                    Self::reset,
+                    cx,
+                ))
                 .into_any_element(),
         )
     }
 
     fn status(&self, cx: &App) -> Option<SharedString> {
-        Some(flow_status(&self.state, cx))
+        self.core.status(cx)
     }
 
     fn keys(&self) -> &'static [KeyHelp] {
