@@ -211,6 +211,7 @@ impl Architecture {
         if kind(n) == "text" {
             let label = n.label.clone();
             self.editing = Some(LabelTarget::Note(id));
+            self.core.flow.update(cx, |_, cx| cx.notify());
             self.note.update(cx, |input, cx| {
                 input.set_value(label, w, cx);
                 input.focus(w, cx);

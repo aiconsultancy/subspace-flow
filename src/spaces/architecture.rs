@@ -778,6 +778,9 @@ impl Render for Architecture {
                     w.focus(&this.core.flow.focus_handle(cx), cx);
                     cx.stop_propagation();
                 } else if key.key == "escape" {
+                    if this.editing_note() {
+                        this.core.flow.update(cx, |_, cx| cx.notify());
+                    }
                     this.editing = None;
                     this.draft_text = None;
                     w.focus(&this.core.flow.focus_handle(cx), cx);
@@ -941,6 +944,11 @@ impl Dashboard for Architecture {
                     .default_renderer(move |n, _, cx| {
                         let id = n.id.clone();
                         let owner = owner.clone();
+                        if kind(n) == "text" && owner.upgrade().is_some_and(|editor| {
+                            matches!(&editor.read(cx).editing, Some(LabelTarget::Note(active)) if active == &id)
+                        }) {
+                            return div().size_full().into_any_element();
+                        }
                         div()
                             .size_full()
                             .child(paint::node(
