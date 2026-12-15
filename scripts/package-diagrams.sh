@@ -12,7 +12,7 @@ DIAGRAMS_RELEASE_COMMIT="$(git rev-parse --short HEAD)" \
 DIAGRAMS_RELEASE_BRANCH="$(git rev-parse --abbrev-ref HEAD)" \
 DIAGRAMS_RELEASE_TIME="$(date -u +%FT%TZ)" \
 DIAGRAMS_RELEASE_EPOCH="$(date +%s)" \
-cargo build --locked --release --bin subspace-diagrams
+cargo +1.100.0 build --locked --release --bin subspace-diagrams
 out="$PWD/target/distribution"
 mkdir -p "$out"
 stage=$(mktemp -d "$out/stage.XXXXXX")
