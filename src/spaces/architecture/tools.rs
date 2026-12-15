@@ -25,6 +25,12 @@ const TOOLS: &[(&str, IconName, &str, &str)] = &[
     ),
     ("text", IconName::Type, "t", "Text · T"),
     ("pencil", IconName::Pencil, "p", "Pencil · P"),
+    (
+        "eraser",
+        IconName::Eraser,
+        "e",
+        "Erase ink and connections · E",
+    ),
 ];
 
 pub(super) fn shortcut(key: &str) -> Option<&'static str> {
@@ -49,7 +55,7 @@ fn constrained(a: FlowPoint, b: FlowPoint, tool: &str, shift: bool) -> FlowPoint
             let len = dx.hypot(dy);
             FlowPoint::new(a.x + len * angle.cos(), a.y + len * angle.sin())
         }
-        "text" | "pencil" => b,
+        "text" | "pencil" | "eraser" => b,
         _ => {
             let side = dx.abs().max(dy.abs()).max(64.);
             FlowPoint::new(a.x + side.copysign(dx), a.y + side.copysign(dy))
@@ -72,6 +78,50 @@ fn bounds(a: FlowPoint, b: FlowPoint, tool: &str) -> (FlowPoint, f32, f32) {
         w.max(64.),
         h.max(44.),
     )
+}
+
+fn insertion(s: &FlowState, p: FlowPoint, w: f32, h: f32) -> Option<usize> {
+    let (x, y) = s
+        .viewport
+        .flow_to_screen(FlowPoint::new(p.x + w / 2., p.y + h / 2.));
+    let id = gpui_flow::edges::hit_test_edges(s, x, y, 10.)?;
+    if s.nodes.iter().any(|n| {
+        let (nw, nh) = n.dimensions();
+        !n.hidden
+            && kind(n) != "Boundary"
+            && n.stroke_points.is_empty()
+            && p.x < n.position.x + nw + 8.
+            && p.x + w + 8. > n.position.x
+            && p.y < n.position.y + nh + 8.
+            && p.y + h + 8. > n.position.y
+    }) {
+        return None;
+    }
+    s.edges
+        .iter()
+        .position(|e| e.id == id && e.deletable && !e.temporary && e.waypoints.is_empty())
+}
+
+pub(super) fn place_shape(s: &mut FlowState, n: FlowNode, bypass: bool) {
+    let (w, h) = n.dimensions();
+    let split = if bypass || !n.connectable || kind(&n) == "Boundary" || kind(&n) == "text" {
+        None
+    } else {
+        insertion(s, n.position, w, h)
+    };
+    let id = n.id.clone();
+    place(s, n);
+    if let Some(i) = split {
+        let mut outgoing = s.edges[i].clone();
+        outgoing.id = s.unique_id("link");
+        outgoing.source = id.clone();
+        outgoing.source_handle = None;
+        outgoing.marker_start = MarkerType::None;
+        outgoing.label = None;
+        s.edges[i].target = id;
+        s.edges[i].target_handle = None;
+        s.edges.push(outgoing);
+    }
 }
 
 fn node_at(s: &FlowState, p: FlowPoint, margin: f32) -> Option<SharedString> {
@@ -319,6 +369,47 @@ impl Architecture {
     }
     fn preview(&self, a: FlowPoint, b: FlowPoint, cx: &App) -> AnyElement {
         let viewport = self.core.state.read(cx).viewport;
+        if self.tool == "eraser" {
+            let path = self.pen.clone();
+            let color = flow_tokens(cx).accent;
+            let (x, y) = viewport.flow_to_screen(b);
+            let r = eraser::RADIUS;
+            return div()
+                .absolute()
+                .inset_0()
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            let mut line = PathBuilder::stroke(px(r * 2.));
+                            for (i, p) in path.iter().enumerate() {
+                                let (x, y) = viewport.flow_to_screen(*p);
+                                let pt = bounds.origin + point(px(x), px(y));
+                                if i == 0 {
+                                    line.move_to(pt);
+                                } else {
+                                    line.line_to(pt);
+                                }
+                            }
+                            if let Ok(path) = line.build() {
+                                window.paint_path(path, color.opacity(0.35));
+                            }
+                        },
+                    )
+                    .size_full(),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(x - r))
+                        .top(px(y - r))
+                        .size(px(r * 2.))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(color),
+                )
+                .into_any_element();
+        }
         if self.tool == "pencil" && !self.pen.is_empty() {
             let n = ink::stroke("preview", "pencil", &self.pen);
             let (x, y) = viewport.flow_to_screen(n.position);
@@ -393,8 +484,10 @@ impl Architecture {
             "Drag to connect · Shift for 45° steps"
         } else if tool == "pencil" {
             "Drag to draw freehand"
+        } else if tool == "eraser" {
+            "Sweep to cut ink or remove links · Shift to erase whole strokes"
         } else if matches!(tool, "rectangle" | "diamond" | "ellipse" | "triangle") {
-            "Enter to place and label · Drag to size · Shift for equal sides"
+            "Click a link to insert · Option to bypass · Enter to place and label · Shift for equal sides"
         } else {
             "Click to place or drag to size · Shift for equal sides"
         };
@@ -445,7 +538,7 @@ impl Architecture {
                     w.focus(&s.core.flow.focus_handle(cx), cx);
                     let p = s.point(e.position, cx);
                     s.pen.clear();
-                    if s.tool == "pencil" {
+                    if matches!(s.tool, "pencil" | "eraser") {
                         s.pen.push(p);
                     }
                     s.drag = Some((p, p));
@@ -455,7 +548,7 @@ impl Architecture {
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
                 if let Some((a, _)) = s.drag {
                     let p = s.point(e.position, cx);
-                    if s.tool == "pencil"
+                    if matches!(s.tool, "pencil" | "eraser")
                         && s.pen.len() < 4095
                         && s.pen
                             .last()
@@ -480,7 +573,10 @@ impl Architecture {
                     let Some((a, _)) = s.drag.take() else { return };
                     let b = constrained(a, s.point(e.position, cx), tool, e.modifiers.shift);
                     let drop = link.then(|| link_drop(s.core.state.read(cx), a, b));
-                    if let Some(LinkDrop::Attached(connection)) = drop {
+                    if tool == "eraser" {
+                        s.pen.push(b);
+                        s.edit(cx, |st| eraser::erase(st, &s.pen, e.modifiers.shift));
+                    } else if let Some(LinkDrop::Attached(connection)) = drop {
                         s.edit(cx, |st| connect(st, connection, tool == "arrow"));
                     } else if matches!(drop, Some(LinkDrop::Blocked)) {
                         cx.notify();
@@ -514,10 +610,10 @@ impl Architecture {
                             s.begin_label(id, w, cx);
                             return;
                         }
-                        s.edit(cx, |st| place(st, n));
+                        s.edit(cx, |st| place_shape(st, n, e.modifiers.alt));
                     }
                     s.select_tool(
-                        if s.keep_tool || tool == "pencil" {
+                        if s.keep_tool || matches!(tool, "pencil" | "eraser") {
                             tool
                         } else {
                             "select"

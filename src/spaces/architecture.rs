@@ -1,5 +1,6 @@
 mod cloud;
 mod direct;
+mod eraser;
 mod files;
 pub(crate) mod formats;
 mod ink;
@@ -709,6 +710,23 @@ impl Render for Architecture {
                 }
                 return;
             }
+            // The canvas itself can hold focus instead of its graph child.
+            if this.core.focus.is_focused(w)
+                && key.modifiers.platform
+                && key.key == "z"
+                && !key.modifiers.alt
+                && !key.modifiers.control
+            {
+                this.edit(cx, |s| {
+                    if key.modifiers.shift {
+                        s.redo();
+                    } else {
+                        s.undo();
+                    }
+                });
+                cx.stop_propagation();
+                return;
+            }
             if key.modifiers.platform
                 || key.modifiers.control
                 || key.modifiers.alt
@@ -796,7 +814,7 @@ impl Render for Architecture {
                 n.sketch = this.empty_sketch;
                 let (width, height) = n.dimensions();
                 n.position = FlowPoint::new(p.x - width / 2., p.y - height / 2.);
-                place(s, n);
+                tools::place_shape(s, n, w.modifiers().alt);
             });
             w.focus(&this.core.flow.focus_handle(cx), cx);
         }));
@@ -1019,6 +1037,7 @@ impl Dashboard for Architecture {
                 KeyHelp::new("A / L", "Drag between shapes for an arrow / line"),
                 KeyHelp::new("T", "Place text"),
                 KeyHelp::new("P", "Draw freehand"),
+                KeyHelp::new("E", "Erase ink and links · Shift for whole strokes"),
                 KeyHelp::new("Drag", "Select shapes on the canvas"),
                 KeyHelp::new("H / Hold Space", "Pan the canvas"),
                 KeyHelp::new("Shift / Option", "Resize proportionally / bypass snapping"),
