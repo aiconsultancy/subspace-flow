@@ -2,6 +2,32 @@ use super::*;
 use gpui_flow::{EdgeType, FlowEdge, MarkerType};
 use subspace_framework::dashboard::action::{self, Intent};
 
+fn fit_text(node: &mut FlowNode, window: &Window) {
+    if kind(node) != "text" {
+        return;
+    }
+    let Some(line) = node.label.lines().next() else {
+        return;
+    };
+    let mut run = window.text_style().to_run(line.len());
+    let size = if node.sketch {
+        run.font = font("Kalam");
+        22.
+    } else {
+        run.font.weight = FontWeight::SEMIBOLD;
+        13.
+    };
+    let layout = window
+        .text_system()
+        .layout_line(line, px(size), &[run], None);
+    let width = layout.width.as_f32().ceil() + 16.;
+    let (current, _) = node.dimensions();
+    if width > current {
+        node.position.x -= (width - current) / 2.;
+        node.width = Some(width);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Direction {
     Left,
@@ -169,7 +195,7 @@ impl Architecture {
                 div()
                     .text_sm()
                     .text_color(t.muted)
-                    .child("R for a box, P for a pencil, or T to start typing."),
+                    .child("R for a box, P for a pencil, or double-click to type."),
             )
             .child(
                 h_flex()
@@ -249,7 +275,7 @@ impl Architecture {
         cx.notify();
     }
 
-    pub(super) fn commit_label(&mut self, value: SharedString, cx: &mut Context<Self>) {
+    pub(super) fn commit_label(&mut self, value: SharedString, w: &Window, cx: &mut Context<Self>) {
         let Some(target) = self.editing.take() else {
             return;
         };
@@ -267,6 +293,7 @@ impl Architecture {
         if let Some(mut draft) = self.draft_text.take() {
             if !value.trim().is_empty() {
                 draft.label = value;
+                fit_text(&mut draft, w);
                 self.edit(cx, |st| place(st, draft));
             }
             cx.notify();
@@ -281,7 +308,10 @@ impl Architecture {
             }
             if n.label.as_ref() != label {
                 st.push_undo();
-                st.set_node_label(&id, label);
+                if let Some(n) = st.get_node_mut(&id) {
+                    n.label = label.into();
+                    fit_text(n, w);
+                }
             }
         });
     }
@@ -307,7 +337,12 @@ impl Architecture {
             }
         };
         let (cw, ch) = s.canvas_size()?;
-        let width = width.clamp(160., 380.).min(cw);
+        let min_width = if self.draft_text.is_some() {
+            260.
+        } else {
+            160.
+        };
+        let width = width.clamp(min_width, 380.).min(cw);
         let left = (x - width / 2.).clamp(0., (cw - width).max(0.));
         let top = (y - 17.).clamp(0., (ch - 34.).max(0.));
         let show_next = matches!(&self.editing,Some(LabelTarget::Node(id)) if source_node(s).is_some_and(|n| n.id==*id))
@@ -325,7 +360,7 @@ impl Architecture {
                 .bg(flow_tokens(cx).surface)
                 .rounded_md()
                 .on_mouse_down_out(
-                    cx.listener(|s, _, _, cx| s.commit_label(s.inline.read(cx).value(), cx)),
+                    cx.listener(|s, _, w, cx| s.commit_label(s.inline.read(cx).value(), w, cx)),
                 )
                 .child(Input::new(&self.inline))
                 .when(show_next, |el| {

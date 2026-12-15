@@ -134,7 +134,11 @@ pub fn node(n: &FlowNode, lib: &Library, zoom: f32, cx: &App) -> AnyElement {
         )
         .into_any_element();
     }
-    let z = zoom.clamp(0.5, 1.4);
+    let z = if k == "text" {
+        zoom
+    } else {
+        zoom.clamp(0.5, 1.4)
+    };
     let text = div()
         .text_size(px(if n.stroke_color.is_some() {
             (13. * z).max(10.5)

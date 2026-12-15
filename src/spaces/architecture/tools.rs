@@ -364,6 +364,24 @@ impl Architecture {
             sketch::active(s)
         }
     }
+    pub(super) fn start_text(
+        &mut self,
+        a: FlowPoint,
+        b: FlowPoint,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (p, width, height) = bounds(a, b, "text");
+        let id = self.core.state.read(cx).unique_id("shape");
+        let mut draft = card(&id, "", "text")
+            .size(width, height)
+            .sketch(self.sketch_on(cx));
+        draft.position = p;
+        self.select_tool("select", w, cx);
+        self.draft_text = Some(draft);
+        self.begin_label(id, w, cx);
+    }
+
     pub(super) fn point(&self, pos: Point<Pixels>, cx: &App) -> FlowPoint {
         let (x, y) = self.core.flow.read(cx).canvas_origin();
         self.core
@@ -645,19 +663,15 @@ impl Architecture {
                                     .sketch(s.empty_sketch),
                             )
                         });
+                    } else if tool == "text" {
+                        s.start_text(a, b, w, cx);
+                        return;
                     } else {
                         let (p, width, height) = bounds(a, b, tool);
                         let mut n = card(&s.core.state.read(cx).unique_id("shape"), "", tool)
                             .size(width, height)
                             .sketch(s.empty_sketch);
                         n.position = p;
-                        if tool == "text" {
-                            let id = n.id.clone();
-                            s.select_tool("select", w, cx);
-                            s.draft_text = Some(n);
-                            s.begin_label(id, w, cx);
-                            return;
-                        }
                         s.edit(cx, |st| place_shape(st, n, e.modifiers.alt));
                     }
                     s.select_tool(
