@@ -1,6 +1,7 @@
 //! Edit a tree of topics branching out from a central idea.
 
 mod files;
+pub(crate) mod mcp;
 mod model;
 mod render;
 #[cfg(test)]
@@ -587,6 +588,7 @@ impl Render for MindMapSpace {
 }
 
 impl Dashboard for MindMapSpace {
+    crate::mcp::register!(Mindmap);
     const ID: &'static str = ID;
     const TITLE: &'static str = "Mind Map";
     const DESCRIPTION: &'static str = "Branching mind map editor with topic sidebar, auto-layout, sketch mode, and JSON/SVG export";

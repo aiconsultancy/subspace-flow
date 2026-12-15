@@ -4,13 +4,14 @@
 mod flow_space;
 mod fonts;
 mod inspector;
+mod mcp;
 mod sketch;
 mod spaces;
 
 use std::process::ExitCode;
 
 use subspace_framework::product::{
-    BoardDescriptor, BuildInfo, DEFAULT_THEME_DOCUMENT, ProductDescriptor,
+    BoardDescriptor, BuildInfo, BuildKind, DEFAULT_THEME_DOCUMENT, ProductDescriptor,
 };
 use subspace_framework::shell::{BoardRegistration, ProductBuild, launch};
 
@@ -119,7 +120,24 @@ pub fn diagrams() -> ExitCode {
 }
 
 fn run(product: ProductDescriptor, boards: Vec<BoardRegistration>) -> ExitCode {
-    let mut build = ProductBuild::new(product, env!("CARGO_PKG_VERSION"), BuildInfo::UNSTAMPED);
+    let info = match option_env!("DIAGRAMS_RELEASE_COMMIT") {
+        Some(commit) => BuildInfo {
+            repository: Some("aiconsultancy/subspace-flow"),
+            commit,
+            branch: option_env!("DIAGRAMS_RELEASE_BRANCH").unwrap_or("detached"),
+            timestamp: option_env!("DIAGRAMS_RELEASE_TIME").unwrap_or("unknown"),
+            unix_time: option_env!("DIAGRAMS_RELEASE_EPOCH")
+                .and_then(|t| t.parse().ok())
+                .unwrap_or_default(),
+            target: "aarch64-apple-darwin",
+            profile: "release",
+            kind: BuildKind::Release,
+            host: "macos",
+            dirty: false,
+        },
+        None => BuildInfo::UNSTAMPED,
+    };
+    let mut build = ProductBuild::new(product, env!("CARGO_PKG_VERSION"), info);
     build.fonts = fonts::bundled();
     launch(build, boards, &[], subspace_framework::board_command::run)
 }

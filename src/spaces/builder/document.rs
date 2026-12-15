@@ -41,7 +41,12 @@ pub(crate) struct Document {
 }
 
 impl Document {
-    pub fn new(nodes: Vec<FlowNode>, edges: Vec<FlowEdge>, viewport: Viewport) -> Self {
+    pub fn new(mut nodes: Vec<FlowNode>, edges: Vec<FlowEdge>, viewport: Viewport) -> Self {
+        // FlowNode::size sets transient measurements, which serde skips.
+        for node in &mut nodes {
+            node.width = node.width.or_else(|| node.measured_width.map(f32::from));
+            node.height = node.height.or_else(|| node.measured_height.map(f32::from));
+        }
         Self {
             version: 1,
             nodes,
@@ -233,6 +238,7 @@ mod tests {
         node.selected = true;
         node.draggable = false;
         let target = FlowNode::new("target", 400.0, 100.0)
+            .size(144., 96.)
             .parent("source")
             .handles(vec![HandleDef::target(HandlePosition::Top).id("input")]);
         let edge = FlowEdge::new("edge", "source", "target")
@@ -267,6 +273,7 @@ mod tests {
             serde_json::to_value(&restored).unwrap()
         );
         assert_eq!(restored.nodes[0].width, Some(220.0));
+        assert_eq!(restored.nodes[1].dimensions(), (144., 96.));
         assert_eq!(restored.edges[0].source_handle.as_deref(), Some("branch"));
         assert_eq!(restored.viewport.zoom, 1.75);
     }
