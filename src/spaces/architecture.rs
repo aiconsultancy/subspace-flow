@@ -58,6 +58,7 @@ enum LabelTarget {
     Edge(SharedString),
 }
 pub struct Architecture {
+    file_input: Option<WeakEntity<InputState>>,
     recent: recent::History,
     recovery: recovery::Recovery,
     file: canvas_file::Session,
@@ -633,8 +634,11 @@ impl Architecture {
 }
 impl EventEmitter<DashboardEvent> for Architecture {}
 impl Focusable for Architecture {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.core.focus.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.file_input
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .map_or_else(|| self.core.focus.clone(), |field| field.focus_handle(cx))
     }
 }
 impl Render for Architecture {
@@ -1014,6 +1018,12 @@ impl Render for Architecture {
 }
 impl Dashboard for Architecture {
     crate::mcp::register!(Architecture);
+    fn modal(&self, _: &App) -> Option<subspace_framework::dashboard::Modal> {
+        self.file_input
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .map(|_| subspace_framework::dashboard::Modal::Dialog)
+    }
     const ID: &'static str = ID;
     const TITLE: &'static str = "Draw";
     const DESCRIPTION: &'static str = "Freeform shapes, flowcharts, C4 and cloud diagrams";
@@ -1139,6 +1149,7 @@ impl Dashboard for Architecture {
         })
         .detach();
         let mut space = Self {
+            file_input: None,
             recent: Default::default(),
             recovery: Default::default(),
             file: Default::default(),

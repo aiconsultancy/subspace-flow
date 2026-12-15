@@ -48,6 +48,8 @@ Draw keeps a local recovery copy after you pause editing, even before the first 
 
 **File → Open Recent** lists the last ten JSON drawings you opened or saved. Folder names distinguish drawings with the same filename. **Clear Menu** removes the history without deleting your files.
 
+After saving a drawing, use **File → Rename** to change its name in the same folder. Unsaved edits stay on the canvas until you save. **File → Duplicate** opens an independent copy containing your current edits, with a fresh undo history. Both commands leave existing destination files alone.
+
 ### Create diagrams over MCP
 
 For the macOS app, use `/Applications/Subspace Diagrams.app/Contents/MacOS/subspace-diagrams` as the MCP command and `["mcp"]` as its arguments. The full `subspace-flow mcp` build also includes Flow Builder. To restrict the server to one board, append `--board architecture`, `--board mindmap` or `--board builder`.

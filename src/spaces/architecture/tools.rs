@@ -271,8 +271,9 @@ impl Architecture {
         cx.notify();
     }
     pub(super) fn file_menu(&self, cx: &mut Context<Self>) -> AnyElement {
-        use canvas_file::Destination;
+        use canvas_file::{Destination, FileAction};
         let owner = cx.weak_entity();
+        let named = self.file.current_path().is_some();
         anchored::dropdown_menu(
             action::menu_button("draw-file", IconName::File, "File", false),
             move |menu, w, cx| {
@@ -283,6 +284,17 @@ impl Architecture {
                     })
                 };
                 let export = owner.clone();
+                let action = |label: &'static str, action: FileAction| {
+                    let owner = owner.clone();
+                    PopupMenuItem::new(label)
+                        .disabled(!named)
+                        .on_click(move |_, w, cx| {
+                            let owner = owner.clone();
+                            w.defer(cx, move |w, cx| {
+                                _ = owner.update(cx, |s, cx| s.file_action(action, w, cx));
+                            });
+                        })
+                };
                 let switch = |label: &'static str, destination: Destination| {
                     let owner = owner.clone();
                     PopupMenuItem::new(label).on_click(move |_, w, cx| {
@@ -331,6 +343,8 @@ impl Architecture {
                     .item(item("Save As…  ⇧⌘S", |s, cx| {
                         s.save_drawing(true, cx)
                     }))
+                    .item(action("Rename…", FileAction::Rename))
+                    .item(action("Duplicate…", FileAction::Duplicate))
                     .submenu("Export", w, cx, move |mut menu, _, _| {
                         for (label, ext) in [
                             ("SVG image…", "svg"),

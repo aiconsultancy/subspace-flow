@@ -1,0 +1,5 @@
+{
+  "title": "Draw · Rename and duplicate saved drawings",
+  "crop": [888, 0, 1620, 659],
+  "panels": [{"image":"before.png"},{"image":"after.png"}]
+}

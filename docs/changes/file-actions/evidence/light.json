@@ -1,0 +1,5 @@
+{
+  "title": "Draw · File actions in Flexoki Light",
+  "crop": [1160, 0, 1820, 589],
+  "panels": [{"image":"light-before.png"},{"image":"light-after.png"}]
+}
