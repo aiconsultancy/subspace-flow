@@ -1,0 +1,5 @@
+{
+  "title": "Draw · Directional controls in Flexoki Light",
+  "crop": [795,400,1685,980],
+  "panels": [{"image":"light-before.png"},{"image":"light-after.png"}]
+}
