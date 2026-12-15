@@ -6,6 +6,7 @@ use subspace_framework::dashboard::{action, anchored};
 
 const TOOLS: &[(&str, IconName, &str, &str)] = &[
     ("select", IconName::MousePointer2, "v", "Select · V / Esc"),
+    ("hand", IconName::Hand, "h", "Pan · H or hold Space"),
     ("rectangle", IconName::Square, "r", "Rectangle · R"),
     ("diamond", IconName::Diamond, "d", "Diamond · D"),
     ("ellipse", IconName::Circle, "o", "Ellipse · O"),
@@ -27,9 +28,6 @@ const TOOLS: &[(&str, IconName, &str, &str)] = &[
 ];
 
 pub(super) fn shortcut(key: &str) -> Option<&'static str> {
-    if key == "escape" {
-        return Some("select");
-    }
     TOOLS.iter().find(|t| t.2 == key).map(|t| t.0)
 }
 
@@ -146,6 +144,47 @@ fn connect_and_remove_a_link_without_losing_either_box() {
 }
 
 impl Architecture {
+    pub(super) fn end_pan(&self, cx: &mut Context<Self>) {
+        self.core.state.update(cx, |st, cx| {
+            st.pan_drag = None;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub(super) fn pan_layer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let panning = self.core.state.read(cx).pan_drag.is_some();
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .cursor(if panning {
+                CursorStyle::ClosedHand
+            } else {
+                CursorStyle::OpenHand
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                    w.focus(&s.core.flow.focus_handle(cx), cx);
+                    s.core.state.update(cx, |st, cx| {
+                        st.start_pan((e.position.x.as_f32(), e.position.y.as_f32()));
+                        cx.notify();
+                    });
+                }),
+            )
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
+                if s.core.state.read(cx).pan_drag.is_some() {
+                    s.core.state.update(cx, |st, cx| {
+                        st.update_pan((e.position.x.as_f32(), e.position.y.as_f32()));
+                        cx.notify();
+                    });
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, cx| s.end_pan(cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|s, _, _, cx| s.end_pan(cx)))
+            .into_any_element()
+    }
     pub(super) fn tools(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         TOOLS
             .iter()

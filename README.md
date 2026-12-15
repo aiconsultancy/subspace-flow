@@ -12,6 +12,10 @@ Run `cargo run --bin subspace-diagrams` for Draw and Mind Map. `cargo run --bin 
 
 Double-click a shape or press Enter or F2 on a selection to edit its label. Press Enter or click away to commit, or Escape to cancel. Use **+** above a shape to add a connected step and type its label. Drag an arrow or line between shapes to link them, or draw it on open canvas as a separate object. Right-click a connection to remove it without deleting either shape.
 
+In Select mode, drag across empty canvas to select several shapes. **Row** aligns their tops and spaces them evenly. Press **H** for the hand tool or hold **Space** to pan temporarily. **V** returns to Select.
+
+Drag a corner to resize both dimensions or a side grip to change one. Hold **Shift** to preserve proportions or **Option** to bypass alignment guides. Press **Escape** during a drag to cancel. Select a connector to edit its label, choose Straight, Elbow or Curve, toggle the arrowhead, or add a bend. Choosing a route clears manual bends.
+
 **Shapes** opens the C4, Visio and cloud libraries. Use the **Inspector** to change labels, colors, alignment and routing. **File → Export** offers SVG, Mermaid C4 and D2. The API board ID for Draw is `architecture`.
 
 In Mind Map, right-click a topic to edit its branches. **Tidy** lays out the tree. To break links freely, choose **File → Export → Draw**, then open the JSON copy in Draw. The original mind map stays linked.
