@@ -49,6 +49,7 @@ fn silhouette(
     id: &str,
     stroke: Option<u32>,
     size: (f32, f32),
+    style: gpui_flow::ShapeStyle,
 ) -> String {
     let stroke = stroke.unwrap_or_else(|| default_stroke(fill));
     let (w, h) = size;
@@ -57,7 +58,15 @@ fn silhouette(
     let path = match visual(k) {
         "text" => return String::new(),
         "rectangle" => {
-            shape = format!("M3 3H{right}V{bottom}H3Z");
+            let r = f32::from(style.radius.unwrap_or_default()).min(cx.min(cy) - 3.);
+            let (a, b, c) = (3. + r, right - r, bottom - r);
+            shape = if r > 0. {
+                format!(
+                    "M{a} 3H{b}Q{right} 3 {right} {a}V{c}Q{right} {bottom} {b} {bottom}H{a}Q3 {bottom} 3 {c}V{a}Q3 3 {a} 3Z"
+                )
+            } else {
+                format!("M3 3H{right}V{bottom}H3Z")
+            };
             &shape
         }
         "diamond" => {
@@ -92,19 +101,30 @@ fn silhouette(
         "cylinder" => "M2 12C2 26 174 26 174 12",
         _ => "",
     };
-    if sketch {
-        let mut svg = sketch::contour(path, &format!("#{fill:06x}"), stroke, id);
+    let width = style.width(if sketch { 1.65 } else { 1.4 });
+    let art = if sketch {
+        let mut svg = sketch::weighted_contour(path, &format!("#{fill:06x}"), stroke, id, width);
         if !detail.is_empty() {
-            svg.push_str(&sketch::contour(detail, "none", stroke, id));
+            svg.push_str(&sketch::weighted_contour(detail, "none", stroke, id, width));
         }
-        return svg;
+        svg
+    } else {
+        format!(
+            r##"<path d="{path}" fill="#{fill:06x}" stroke="#{stroke:06x}" stroke-width="{width}"/><path d="{detail}" fill="none" stroke="#{stroke:06x}" stroke-width="{width}"/>"##
+        )
+    };
+    if style.opacity >= 100 {
+        art
+    } else {
+        format!(r#"<g opacity="{}">{art}</g>"#, style.alpha())
     }
-    format!(
-        r##"<path d="{path}" fill="#{fill:06x}" stroke="#{stroke:06x}" stroke-width="1.4"/><path d="{detail}" fill="none" stroke="#{stroke:06x}" stroke-width="1.4"/>"##
-    )
 }
 pub fn glyph(k: &str, fill: u32, sketch: bool) -> Img {
-    sketch::image(176., 88., silhouette(k, fill, sketch, k, None, (176., 88.)))
+    sketch::image(
+        176.,
+        88.,
+        silhouette(k, fill, sketch, k, None, (176., 88.), Default::default()),
+    )
 }
 fn outline_size(n: &FlowNode) -> (f32, f32) {
     if BASIC.iter().any(|(k, _)| *k == kind(n)) {
@@ -280,7 +300,15 @@ pub fn node(n: &FlowNode, lib: &Library, zoom: f32, cx: &App) -> AnyElement {
         .child(div().absolute().inset_0().child(sketch::shape_ink(
             size.0,
             size.1,
-            silhouette(k, fill, n.sketch, &n.id, n.stroke_color, size),
+            silhouette(
+                k,
+                fill,
+                n.sketch,
+                &n.id,
+                n.stroke_color,
+                size,
+                n.shape_style,
+            ),
         )))
         .child(body)
         .into_any_element()
@@ -360,7 +388,15 @@ pub(crate) fn fragment(n: &FlowNode, lib: &Library) -> String {
         let fill = n.fill_color.unwrap_or_else(|| color(k));
         let ink = gpui_flow::readable_ink(fill);
         let size = outline_size(n);
-        let outline = silhouette(k, fill, n.sketch, &n.id, n.stroke_color, size);
+        let outline = silhouette(
+            k,
+            fill,
+            n.sketch,
+            &n.id,
+            n.stroke_color,
+            size,
+            n.shape_style,
+        );
         format!(
             r##"<g transform="scale({} {})">{outline}</g><text x="{cx}" y="{}" fill="#{ink:06x}">{text}</text>"##,
             w / size.0,
@@ -385,7 +421,15 @@ pub(crate) fn fragment(n: &FlowNode, lib: &Library) -> String {
             r##"<g transform="scale({} {})" fill="#{ink:06x}">{}<text x="88" y="{cy}">{text}</text><text x="88" y="{}" font-size="10">{sub}<tspan x="88" dy="13">{description}</tspan></text></g>"##,
             w / 176.,
             h / 88.,
-            silhouette(k, fill, n.sketch, &n.id, n.stroke_color, (176., 88.)),
+            silhouette(
+                k,
+                fill,
+                n.sketch,
+                &n.id,
+                n.stroke_color,
+                (176., 88.),
+                n.shape_style
+            ),
             cy + 14
         )
     };

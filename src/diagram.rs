@@ -87,6 +87,7 @@ impl Diagram {
                 "x":n.position.x,"y":n.position.y,"width":width,"height":height,
                 "z":n.z_index,"hidden":n.hidden,"draggable":n.draggable,
                 "fill":n.fill_color,"stroke":n.stroke_color,"sketch":n.sketch,
+                "shape_style":n.shape_style,
                 "shape":n.shape,"handles":n.handles,"stroke_points":n.stroke_points
             });
             if let Some(key) = n.node_type.as_deref()

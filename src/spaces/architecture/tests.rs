@@ -2,6 +2,31 @@ use super::{FlowState, SAMPLE, card, formats, kind, paint, stencils};
 use gpui_flow::MarkerType;
 
 #[test]
+fn reopened_shape_style_reaches_browser_and_svg_without_fading_text() {
+    for sketch in [false, true] {
+        let mut n = card("review", "Review", "rectangle")
+            .size(260., 140.)
+            .sketch(sketch);
+        n.shape_style = gpui_flow::ShapeStyle {
+            stroke_width: Some(5),
+            opacity: 75,
+            radius: Some(32),
+        };
+        let state = FlowState::new(vec![n], vec![]);
+        let json = formats::Drawing::snapshot(&state, &stencils::Library::new())
+            .encode()
+            .unwrap();
+        let (doc, lib) = formats::Drawing::decode(json.as_bytes()).unwrap();
+        let reopened = FlowState::new(doc.nodes, doc.edges);
+        let scene = paint::fragment(&reopened.nodes[0], &lib);
+        assert!(scene.contains(r#"stroke-width="5""#));
+        assert!(scene.contains(r#"<g opacity="0.75"><path d="M35 3H"#));
+        assert!(scene.contains("</g></g><text"));
+        assert!(paint::svg(&reopened, &lib).unwrap().contains(&scene));
+    }
+}
+
+#[test]
 fn inserting_a_decision_keeps_the_original_label_once_and_undo_rejoins_the_link() {
     use gpui_flow::{FlowEdge, FlowPoint};
     let a = card("a", "Receive", "rectangle");
@@ -68,6 +93,7 @@ fn branching_preserves_style_zoom_and_direction_without_overlapping_siblings() {
     let mut start = card("start", "Receive", "diamond").size(210., 94.);
     start.selected = true;
     start.fill_color = Some(0xffedb5);
+    start.shape_style.stroke_width = Some(5);
     let mut state = FlowState::new(vec![start], vec![]);
     state.viewport.zoom = 1.5;
     for direction in [
@@ -79,6 +105,7 @@ fn branching_preserves_style_zoom_and_direction_without_overlapping_siblings() {
         let next = extend_flow(&mut state, direction, None).unwrap();
         let n = state.get_node(&next).unwrap();
         assert_eq!(n.fill_color, Some(0xffedb5));
+        assert_eq!(n.shape_style.stroke_width, Some(5));
         assert_eq!(n.dimensions(), (210., 94.));
         assert_eq!(state.viewport.zoom, 1.5);
         match direction {

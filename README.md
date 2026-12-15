@@ -14,6 +14,8 @@ To draw a flow from the keyboard, press **R** then **Enter**, type `Receive`, pr
 
 Select a basic or flowchart shape and choose **Fill** or **Stroke** above it. Pick a swatch, or click the circular arrow to reset just that colour. Hover over either preview for its hex value. In Sketch mode the stroke also colours the hatching.
 
+Choose **Style** to cycle through outline widths and opacity levels. Rectangles also have a **Radius** control for square, slightly rounded or deeply rounded corners. The label stays fully opaque. Choose **Colours** to return to the swatches.
+
 Select a single ungrouped basic shape to see four round arrows. Click one to add a connected step on that side and type its label. Right-click the arrow to choose a rectangle, diamond, ellipse or triangle. Drag it onto an existing shape to connect the two. Releasing over empty space cancels the connection.
 
 In Select mode, double-click blank canvas to type a note. **Shift+Enter** starts a new line. Press Enter or click away to save, or Escape to discard the draft. A single line widens its box up to 420 units before wrapping. Drag a side handle to rewrap the note. The box grows taller when needed, and the browser and SVG export use the same line breaks. Double-click a shape or press Enter or F2 on a selection to replace its label.

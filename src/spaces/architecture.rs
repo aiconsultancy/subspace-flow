@@ -55,6 +55,7 @@ enum LabelTarget {
 }
 pub struct Architecture {
     paint_channel: palette::Channel,
+    show_style: bool,
     branch: Option<branches::Branch>,
     pen: Vec<FlowPoint>,
     pause: recognition::Pause,
@@ -649,6 +650,7 @@ impl Render for Architecture {
         let selected = target(self.core.state.read(cx));
         if self.target != selected {
             self.paint_channel = palette::Channel::Fill;
+            self.show_style = false;
             self.target = selected;
             let text = self
                 .target
@@ -1037,6 +1039,7 @@ impl Dashboard for Architecture {
         cx.observe(&core.state, |_, _, cx| cx.notify()).detach();
         let mut space = Self {
             paint_channel: palette::Channel::Fill,
+            show_style: false,
             branch: None,
             inline,
             note,

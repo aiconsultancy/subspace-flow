@@ -1,0 +1,5 @@
+{
+  "title": "Draw · Width, opacity and rounded corners",
+  "crop": [660, 508, 1880, 1130],
+  "panels": [{"image":"before.png"},{"image":"after.png"}]
+}
