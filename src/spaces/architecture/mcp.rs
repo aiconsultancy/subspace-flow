@@ -8,13 +8,18 @@ use gpui_flow::{FlowEdge, FlowPoint, FlowState};
 use serde_json::{Value, json};
 
 fn cloud() -> Result<Library, String> {
-    stencils::cloud(false).map_err(|e| format!("Install Packs → Cloud in Architecture first: {e}"))
+    stencils::cloud(false).map_err(|e| format!("Install Packs → Cloud in Draw first: {e}"))
 }
 
 fn kinds() -> impl Iterator<Item = &'static str> {
     formats::C4
         .iter()
         .chain(formats::VISIO)
+        .chain(
+            formats::BASIC
+                .iter()
+                .filter(|p| !formats::VISIO.iter().any(|v| v.0 == p.0)),
+        )
         .map(|p| p.0)
         .chain(["Boundary"])
 }

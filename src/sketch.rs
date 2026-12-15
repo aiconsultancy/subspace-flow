@@ -1,6 +1,9 @@
-use gpui_flow::{FlowNode, FlowState, edges::sketch_strokes};
+use gpui_flow::{FlowNode, FlowState};
 use gpui_kit::{Image, ImageFormat, Img, ObjectFit, StyledImage as _, img};
-use kurbo::{BezPath, PathEl, flatten};
+use roughr::{
+    core::{OpSetType, OpType, Options},
+    generator::Generator,
+};
 use std::{fmt::Write, sync::Arc};
 
 pub fn active(state: &FlowState) -> bool {
@@ -21,22 +24,43 @@ pub fn toggle(state: &mut FlowState) {
     }
 }
 
-/// Flatten one continuous SVG contour, retaining the original geometry for the wash.
-pub fn contour(path: &str, fill: &str, stroke: u32) -> String {
-    let path_data = BezPath::from_svg(path).expect("built-in contour");
-    let mut points = Vec::new();
-    flatten(path_data, 0.45, |el| match el {
-        PathEl::MoveTo(p) | PathEl::LineTo(p) => points.push((p.x as f32, p.y as f32)),
-        PathEl::ClosePath => points.push(points[0]),
-        PathEl::QuadTo(..) | PathEl::CurveTo(..) => unreachable!("flattened path"),
-    });
+/// Seed by object, not position, so the pen marks travel with the shape.
+pub fn contour(path: &str, fill: &str, stroke: u32, id: &str) -> String {
+    let seed = id
+        .bytes()
+        .fold(17u64, |s, b| s.wrapping_mul(31).wrapping_add(u64::from(b)));
+    let mut options = Options {
+        seed: Some(seed),
+        roughness: Some(1.15),
+        bowing: Some(1.1),
+        hachure_gap: Some(6.5),
+        disable_multi_stroke_fill: Some(true),
+        ..Options::default()
+    };
+    if fill != "none" {
+        options.fill = options.stroke;
+    }
+    let drawing = Generator::default().path::<f64>(path.to_owned(), &Some(options));
     let mut svg = format!(r#"<path d="{path}" fill="{fill}"/>"#);
-    for (line, width) in sketch_strokes(&points).into_iter().zip([1.65, 0.9]) {
-        write!(svg,r##"<path fill="none" stroke="#{stroke:06x}" stroke-width="{width}" stroke-linejoin="round" d="M"##).unwrap();
-        for (x, y) in line {
-            write!(svg, "{x:.2},{y:.2} ").unwrap();
+    for set in drawing.sets {
+        let (width, opacity) = match set.op_set_type {
+            OpSetType::Path => (1.65, 1.0),
+            OpSetType::FillSketch => (1.2, 0.28),
+            OpSetType::FillPath => continue,
+        };
+        // roughr 0.14's ops_to_path writes L for Move, joining independent pen passes.
+        let mut d = String::new();
+        for op in set.ops {
+            d.push(match op.op {
+                OpType::Move => 'M',
+                OpType::LineTo => 'L',
+                OpType::BCurveTo => 'C',
+            });
+            for value in op.data {
+                write!(d, "{value:.2} ").unwrap();
+            }
         }
-        svg.push_str("\"/>");
+        write!(svg,r##"<path fill="none" stroke="#{stroke:06x}" stroke-opacity="{opacity}" stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round" d="{d}"/>"##).unwrap();
     }
     svg
 }
@@ -54,15 +78,15 @@ pub fn image(w: f32, h: f32, content: String) -> Img {
     .object_fit(ObjectFit::Fill)
 }
 
-pub fn frame(w: f32, h: f32, fill: &str, stroke: u32) -> String {
+pub fn frame(w: f32, h: f32, fill: &str, stroke: u32, id: &str) -> String {
     let (x, y) = ((w - 3.).max(4.), (h - 3.).max(4.));
-    contour(&format!("M3 3H{x}V{y}H3Z"), fill, stroke)
+    contour(&format!("M3 3H{x}V{y}H3Z"), fill, stroke, id)
 }
 
 pub fn panel_svg(n: &FlowNode, fill: u32, stroke: u32) -> String {
     let (w, h) = n.dimensions();
     if n.sketch {
-        return frame(w, h, &format!("#{fill:06x}"), stroke);
+        return frame(w, h, &format!("#{fill:06x}"), stroke, &n.id);
     }
     format!(
         r##"<rect x="1" y="1" width="{}" height="{}" rx="10" fill="#{fill:06x}" stroke="#{stroke:06x}"/>"##,
@@ -74,4 +98,34 @@ pub fn panel_svg(n: &FlowNode, fill: u32, stroke: u32) -> String {
 pub fn panel(n: &FlowNode, fill: u32, stroke: u32) -> Img {
     let (w, h) = n.dimensions();
     image(w, h, panel_svg(n, fill, stroke))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ink_is_visible_repeatable_and_distinct_per_shape() {
+        let draw = |id| frame(176., 88., "#ffffff", 0x152733, id);
+        let ink = draw("one");
+        assert_eq!(ink, draw("one"));
+        assert_ne!(ink, draw("two"));
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="176" height="88">{ink}</svg>"#
+        );
+        let tree = resvg::usvg::Tree::from_str(&svg, &Default::default()).unwrap();
+        let mut image = resvg::tiny_skia::Pixmap::new(176, 88).unwrap();
+        resvg::render(&tree, Default::default(), &mut image.as_mut());
+        assert!(
+            image
+                .pixels()
+                .iter()
+                .any(|p| p.alpha() > 200 && p.red() < 80)
+        );
+        let rows = image.pixels().as_chunks::<176>().0;
+        let hatch = rows[20..68]
+            .iter()
+            .flat_map(|row| &row[30..146])
+            .filter(|p| p.red() < 245);
+        assert!(hatch.count() > 300);
+    }
 }
