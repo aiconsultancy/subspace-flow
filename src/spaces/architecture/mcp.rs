@@ -126,14 +126,12 @@ pub(crate) fn save(
     build(nodes, edges, lib)
 }
 
-pub(crate) fn open(bytes: &[u8], export: bool) -> Result<Value, String> {
-    let (doc, lib) = Drawing::decode(bytes)?;
+pub(crate) fn open(drawing: &crate::diagram::Diagram, export: bool) -> Result<Value, String> {
+    let lib = &drawing.assets;
     if export {
-        let mut state = FlowState::new(doc.nodes, doc.edges);
-        state.viewport = doc.viewport;
-        return paint::svg(&state, &lib).map(Value::String);
+        return paint::svg(&drawing.state, lib).map(Value::String);
     }
-    Ok(crate::mcp::inspect(&doc, |n| {
+    Ok(crate::mcp::inspect(&drawing.state, |n| {
         let k = formats::kind(n);
         lib.get(k).map(name).unwrap_or_else(|| k.to_owned())
     }))

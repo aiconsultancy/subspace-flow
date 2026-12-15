@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Subspace Diagrams</title>
+  <link rel="stylesheet" href="/style.css" />
+  <script type="module" src="/view.js"></script>
+  <header>
+    <svg aria-hidden="true" width="32" height="32" viewBox="0 0 32 32">
+      <rect width="32" height="32" rx="8" fill="#172c47" />
+      <path
+        d="M8 16H16V9H23M16 16V23H23"
+        fill="none"
+        stroke="white"
+        stroke-width="1.7"
+      />
+      <rect x="5" y="12" width="8" height="8" rx="2" fill="#59e4d0" />
+      <circle cx="23" cy="9" r="4" fill="#93a0ff" />
+      <path fill="#ffb96c" d="M23 18l5 5-5 5-5-5Z" />
+    </svg>
+    <strong>Subspace Diagrams</strong>
+    <span id="board"></span>
+    <h1 id="name">Opening…</h1>
+    <button id="undo" disabled>Undo</button>
+    <button id="redo" disabled>Redo</button>
+    <button id="save" disabled>Save layout</button>
+  </header>
+  <main aria-label="Diagram canvas" tabindex="0">
+    <div id="world"><img id="lines" alt="" draggable="false" /></div>
+  </main>
+  <footer>
+    <div role="group" aria-label="Zoom">
+      <button id="minus" aria-label="Zoom out">−</button>
+      <output id="scale"></output>
+      <button id="plus" aria-label="Zoom in">+</button>
+      <button id="fit">Fit</button>
+    </div>
+    <span id="status" role="status">Loading diagram…</span>
+    <a href="/api/diagram" target="_blank" rel="noopener">View JSON</a>
+  </footer>
+</html>

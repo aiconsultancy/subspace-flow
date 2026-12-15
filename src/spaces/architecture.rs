@@ -1,12 +1,12 @@
 mod cloud;
 mod files;
-mod formats;
+pub(crate) mod formats;
 mod inspector;
 pub(crate) mod mcp;
 #[cfg(test)]
 mod mcp_evaluation;
-mod paint;
-mod stencils;
+pub(crate) mod paint;
+pub(crate) mod stencils;
 #[cfg(test)]
 mod tests;
 use super::builder::document;

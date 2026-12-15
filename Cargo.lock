@@ -8329,6 +8329,9 @@ dependencies = [
  "dirs 6.0.0",
  "gpui-flow",
  "gpui-kit",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "image",
  "kurbo",
  "mermaid-rs-renderer",
@@ -8338,6 +8341,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "subspace-framework",
+ "tokio",
  "ureq",
  "zip",
 ]

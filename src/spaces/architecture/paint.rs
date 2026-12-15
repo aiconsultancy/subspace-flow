@@ -219,7 +219,7 @@ pub fn svg(state: &FlowState, lib: &Library) -> Result<String, String> {
     Ok(svg)
 }
 
-fn fragment(n: &FlowNode, lib: &Library) -> String {
+pub(crate) fn fragment(n: &FlowNode, lib: &Library) -> String {
     let (w, h) = n.dimensions();
     let (x, y) = (n.position.x, n.position.y);
     let k = kind(n);

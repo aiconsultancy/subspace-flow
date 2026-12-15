@@ -34,6 +34,27 @@ uv run scripts/diagram-mcp.py architecture_write '{"action":"export","name":"ord
 
 Install **Packs → Cloud** before searching for cloud stencils. [Model evaluation and replay requests](docs/changes/diagram-mcp/README.md) cover both reference architectures.
 
+### Edit a saved layout in a browser
+
+Run either binary with `web <architecture|mindmap|builder> <file.json> [port]`. For example, after creating `orders` above:
+
+```sh
+target/debug/subspace-diagrams web architecture "$HOME/Documents/Subspace Diagrams/architecture/orders.json"
+```
+
+Open the printed URL (default `http://127.0.0.1:7332/`). The server exposes one file on loopback. Use port `0` for an available port. Stop it with Ctrl+C.
+
+Drag a box, drag a boundary header to move its contents, or focus a box and press the arrow keys (Shift moves ten units). Drag the background to pan and use the wheel to zoom. **Save layout** writes positions back to the same file. Reopen it in the desktop editor to see the changes. Pan and zoom are local to the browser.
+
+| HTTP request | Result |
+|---|---|
+| `GET /api/diagram` | Renderer-independent JSON: board, revision, viewport, nodes, handles, edges and embedded artwork keyed by asset ID. |
+| `GET /api/scene` | The same graph with SVG symbols and the routed connection layer used by the HTML client. |
+| `POST /api/preview` | Recalculate connections for proposed positions without writing the file. |
+| `PATCH /api/diagram` | Save positions atomically and return the new revision and connections. |
+
+Both writes and previews take `Content-Type: application/json` with a body like `{"revision":"<revision from GET>","positions":{"api":{"x":40,"y":80}}}`. Positions are absolute top-left coordinates in diagram units. Include each moved child explicitly. A stale revision returns `409`; fetch the current graph before reapplying changes. Unknown IDs and invalid moves reject the entire batch with `422`.
+
 Native macOS graph editor demos built on **Subspace Framework** and **[gpui-flow](https://github.com/aiconsultancy/gpui-flow)**. The [coverage checklist](docs/react-flow-parity.md) maps supported behaviors to React Flow examples and notes the gaps.
 
 ![Animated Edge Path Particles](https://raw.githubusercontent.com/aiconsultancy/subspace-flow/3739a6d7f6199fc154080c844c3c38c4a15b71a2/docs/changes/edge-particles/evidence/edge-particles.gif)
