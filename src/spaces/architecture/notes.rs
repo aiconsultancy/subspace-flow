@@ -75,7 +75,24 @@ pub(super) fn grow(n: &mut FlowNode) {
     }
 }
 
-pub(super) fn fit(n: &mut FlowNode) {
+pub(crate) fn editable(n: &FlowNode) -> bool {
+    n.selectable
+        && n.draggable
+        && !n.hidden
+        && n.stroke_points.is_empty()
+        && !kind(n).starts_with("icon:")
+}
+
+pub(crate) fn replacement(n: &FlowNode, value: &str) -> String {
+    if kind(n) != "text"
+        && let Some((_, detail)) = n.label.split_once('\n')
+    {
+        return format!("{value}\n{detail}");
+    }
+    value.to_owned()
+}
+
+pub(crate) fn fit(n: &mut FlowNode) {
     if kind(n) != "text" {
         return;
     }

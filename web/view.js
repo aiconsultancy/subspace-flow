@@ -6,6 +6,7 @@ const buttons = new Map();
 const selection = new Set();
 let copied,
   brushing = false;
+let editor;
 const undo = [],
   redo = [];
 let graph,
@@ -62,6 +63,7 @@ function mount(node) {
   button.title = node.label;
   button.disabled = !node.draggable;
   button.classList.toggle("frame", node.kind === "Boundary");
+  button.classList.toggle("note", node.kind === "text");
   Object.assign(button.style, {
     width: `${node.width}px`,
     height: `${node.height}px`,
@@ -147,6 +149,9 @@ function snapshot(nodes) {
     n,
     x: n.x,
     y: n.y,
+    width: n.width,
+    height: n.height,
+    label: n.label,
     appearance: n.appearance,
     resolved: n.resolved,
   }));
@@ -154,20 +159,99 @@ function snapshot(nodes) {
 
 function changes() {
   const positions = Object.create(null),
+    labels = Object.create(null),
     styles = Object.create(null);
-  for (const { n, x, y, appearance } of original) {
+  for (const { n, x, y, width, height, label, appearance } of original) {
     if (n.x !== x || n.y !== y) positions[n.id] = { x: n.x, y: n.y };
+    if (n.label !== label || n.width !== width || n.height !== height) {
+      labels[n.id] = { text: editableText(n) };
+      if (n.kind === "text") labels[n.id].size = [n.width, n.height];
+    }
     if (
       appearance !== n.appearance &&
       JSON.stringify(appearance) !== JSON.stringify(n.appearance)
     )
       styles[n.id] = n.appearance;
   }
-  return { positions, styles };
+  return { positions, styles, labels };
 }
 
-function dirty({ positions, styles }) {
-  return Object.keys(positions).length || Object.keys(styles).length;
+function dirty(edits) {
+  return Object.values(edits).some((group) => Object.keys(group).length);
+}
+
+function editableText(n) {
+  return n.kind === "text" ? n.label : n.label.split("\n", 1)[0];
+}
+
+function editLabel(n) {
+  if (!n?.editableLabel || editor || saving || drag || brushing || conflict)
+    return;
+  const button = buttons.get(n.id);
+  const note = n.kind === "text";
+  const field = document.createElement(note ? "textarea" : "input");
+  field.id = "label-editor";
+  field.setAttribute("aria-label", note ? "Note text" : "Shape label");
+  field.value = editableText(n);
+  const box = button.getBoundingClientRect();
+  const width = Math.min(
+    canvas.clientWidth - 16,
+    Math.max(210, Math.min(box.width, 480)),
+  );
+  field.style.width = `${width}px`;
+  field.style.left = `${Math.max(8, Math.min(canvas.clientWidth - width - 8, box.x + box.width / 2 - width / 2))}px`;
+  const center = box.y - canvas.getBoundingClientRect().top + box.height / 2;
+  function position() {
+    if (note) {
+      field.style.height = "auto";
+      field.style.height = `${Math.min(canvas.clientHeight - 16, Math.max(90, field.scrollHeight + 4))}px`;
+    }
+    field.style.top = `${Math.max(8, Math.min(canvas.clientHeight - field.offsetHeight - 8, center - field.offsetHeight / 2))}px`;
+  }
+  function finishEdit(commit, focus) {
+    if (editor !== field) return;
+    editor = null;
+    field.remove();
+    button.classList.remove("editing");
+    if (focus) button.focus({ preventScroll: true });
+    if (commit && field.value !== editableText(n)) {
+      const group = snapshot([n]);
+      n.label = field.value + n.label.slice(editableText(n).length);
+      record(group);
+      preview();
+    } else controls();
+  }
+  field.onblur = () => finishEdit(true, false);
+  field.oninput = () => {
+    position();
+    $("save").disabled =
+      conflict || (field.value === editableText(n) && !dirty(changes()));
+  };
+  field.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.isComposing) return;
+    const saveNow = (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s";
+    if (
+      e.key === "Escape" ||
+      saveNow ||
+      (e.key === "Enter" && !(note && e.shiftKey))
+    ) {
+      e.preventDefault();
+      finishEdit(e.key !== "Escape", true);
+      if (saveNow) save();
+    }
+  };
+  editor = field;
+  button.classList.add("editing");
+  canvas.append(field);
+  position();
+  field.focus({ preventScroll: true });
+  field.select();
+  controls(
+    note
+      ? "Shift+Enter for a new line · Enter to apply · Esc to cancel"
+      : "Enter to apply · Esc to cancel",
+  );
 }
 
 function select(node, toggle = false) {
@@ -204,7 +288,7 @@ function paint(nodes) {
 
 function controls(message) {
   const changed = dirty(changes());
-  $("format").hidden = !selection.size;
+  $("format").hidden = !!editor || !selection.size;
   $("copy").disabled = $("brush").disabled = saving || selection.size !== 1;
   $("paste").disabled = saving || !copied || conflict;
   $("brush").setAttribute("aria-pressed", String(brushing));
@@ -221,7 +305,9 @@ function controls(message) {
           ? "Click shapes to paint · Esc to finish"
           : changed
             ? "Unsaved changes"
-            : "Drag a box or use the arrow keys to move it."),
+            : graph.board === "architecture"
+              ? "Double-click a label to edit · Drag to move"
+              : "Drag a box or use the arrow keys to move it."),
   );
 }
 
@@ -241,7 +327,7 @@ async function preview() {
         : graph;
       if (!saving) {
         connections(result.connections);
-        if (version === generation) renderStyles(result);
+        if (version === generation) renderNodes(result);
       }
     } while (version !== generation && !saving);
   } catch (e) {
@@ -251,9 +337,24 @@ async function preview() {
   }
 }
 
-function renderStyles(result) {
+function renderNodes(result) {
   for (const n of graph.nodes) {
-    if (!n.appearance) continue;
+    if (!n.appearance && !n.editableLabel) continue;
+    const button = buttons.get(n.id);
+    if (
+      result.bounds &&
+      Object.hasOwn(result.bounds, n.id) &&
+      n.kind === "text"
+    ) {
+      const start = drag?.group?.find((item) => item.n === n);
+      if (start) start.x += result.bounds[n.id].x - n.x;
+      Object.assign(n, result.bounds[n.id]);
+    }
+    button.style.width = `${n.width}px`;
+    button.style.height = `${n.height}px`;
+    button.title = n.label;
+    button.setAttribute("aria-label", n.label || n.id);
+    place(n);
     const svg =
       result.symbols && Object.hasOwn(result.symbols, n.id)
         ? result.symbols[n.id]
@@ -290,8 +391,11 @@ function groupFor(id) {
 function record(group) {
   if (
     group.some(
-      ({ n, x, y, appearance }) =>
-        n.x !== x || n.y !== y || n.appearance !== appearance,
+      ({ n, x, y, appearance, label }) =>
+        n.x !== x ||
+        n.y !== y ||
+        n.appearance !== appearance ||
+        n.label !== label,
     )
   ) {
     undo.push(group);
@@ -304,8 +408,8 @@ function restore(from, to) {
   if (saving || drag || !from.length) return;
   const group = from.pop();
   to.push(snapshot(group.map((item) => item.n)));
-  for (const { n, appearance, resolved } of group)
-    Object.assign(n, { appearance, resolved });
+  for (const { n, appearance, resolved, label, width, height } of group)
+    Object.assign(n, { appearance, resolved, label, width, height });
   move(group, 0, 0);
   controls();
 }
@@ -322,7 +426,7 @@ async function save() {
     graph.revision = result.revision;
     graph.connections = result.connections;
     connections(result.connections);
-    renderStyles(result);
+    renderNodes(result);
     original = snapshot(graph.nodes);
     message = "Saved";
   } catch (e) {
@@ -335,6 +439,8 @@ async function save() {
 
 canvas.onpointerdown = (e) => {
   if (!graph || saving || drag || e.button !== 0) return;
+  if (e.target === editor) return;
+  editor?.blur();
   if (e.target.closest("#format")) return;
   const button = e.target.closest(".node");
   if (button?.disabled) return;
@@ -347,7 +453,7 @@ canvas.onpointerdown = (e) => {
   if (e.shiftKey && node?.appearance) return;
   button?.focus({ preventScroll: true });
   button?.classList.add("active");
-  canvas.setPointerCapture(e.pointerId);
+  (button || canvas).setPointerCapture(e.pointerId);
   drag = {
     id: e.pointerId,
     x: e.clientX,
@@ -359,6 +465,10 @@ canvas.onpointerdown = (e) => {
   };
   controls();
 };
+canvas.ondblclick = (e) => {
+  const button = e.target.closest(".node");
+  if (button) editLabel(graph.nodes.find((n) => n.id === button.dataset.id));
+};
 canvas.onkeydown = (e) => {
   if (
     e.target.matches(".node") &&
@@ -369,6 +479,7 @@ canvas.onkeydown = (e) => {
     e.preventDefault();
     const node = graph.nodes.find((n) => n.id === e.target.dataset.id);
     if (brushing) paint([node]);
+    else if (e.key === "Enter" && node.editableLabel) editLabel(node);
     else select(node, e.shiftKey);
   }
 };
@@ -404,6 +515,7 @@ canvas.onlostpointercapture = (e) => {
 canvas.addEventListener(
   "wheel",
   (e) => {
+    if (editor) return;
     e.preventDefault();
     if (!drag)
       scale(
@@ -476,7 +588,7 @@ $("minus").onclick = () => scale(0.8);
 $("plus").onclick = () => scale(1.25);
 window.onresize = fit;
 window.onbeforeunload = (e) => {
-  if (original && dirty(changes())) {
+  if (editor || (original && dirty(changes()))) {
     e.preventDefault();
     e.returnValue = true;
   }

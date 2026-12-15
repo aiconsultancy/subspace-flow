@@ -12,7 +12,7 @@ mod inspector;
 pub(crate) mod mcp;
 #[cfg(test)]
 mod mcp_evaluation;
-mod notes;
+pub(crate) mod notes;
 pub(crate) mod paint;
 mod palette;
 mod recent;

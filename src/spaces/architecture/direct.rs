@@ -336,13 +336,7 @@ impl Architecture {
         }
         self.edit(cx, |st| {
             let Some(n) = st.get_node(&id) else { return };
-            let mut label = value.to_string();
-            if kind(n) != "text"
-                && let Some((_, tail)) = n.label.split_once('\n')
-            {
-                label.push('\n');
-                label.push_str(tail);
-            }
+            let label = notes::replacement(n, &value);
             if n.label.as_ref() != label {
                 st.push_undo();
                 if let Some(n) = st.get_node_mut(&id) {
