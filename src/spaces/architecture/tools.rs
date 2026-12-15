@@ -1,0 +1,469 @@
+use super::*;
+use crate::flow_space::menu_row;
+use gpui_flow::{Connection, ContextMenuState, EdgeType, MarkerType};
+use gpui_kit::component::menu::PopupMenuItem;
+use subspace_framework::dashboard::{action, anchored};
+
+const TOOLS: &[(&str, IconName, &str, &str)] = &[
+    ("select", IconName::MousePointer2, "v", "Select · V / Esc"),
+    ("rectangle", IconName::Square, "r", "Rectangle · R"),
+    ("diamond", IconName::Diamond, "d", "Diamond · D"),
+    ("ellipse", IconName::Circle, "o", "Ellipse · O"),
+    ("triangle", IconName::Triangle, "y", "Triangle · Y"),
+    (
+        "arrow",
+        IconName::ArrowRight,
+        "a",
+        "Connect shapes with an arrow · A",
+    ),
+    (
+        "line",
+        IconName::Minus,
+        "l",
+        "Connect shapes with a line · L",
+    ),
+    ("text", IconName::Type, "t", "Text · T"),
+];
+
+pub(super) fn shortcut(key: &str) -> Option<&'static str> {
+    if key == "escape" {
+        return Some("select");
+    }
+    TOOLS.iter().find(|t| t.2 == key).map(|t| t.0)
+}
+
+pub(super) fn arrange_all(s: &mut FlowState) {
+    s.push_document_undo();
+    arrange(&mut s.nodes, &s.edges);
+    fit(s);
+}
+
+fn bounds(a: FlowPoint, b: FlowPoint, tool: &str) -> (FlowPoint, f32, f32) {
+    let (w, h) = ((a.x - b.x).abs(), (a.y - b.y).abs());
+    if w.max(h) < 5. {
+        let (w, h) = if tool == "text" {
+            (160., 44.)
+        } else {
+            (160., 88.)
+        };
+        return (FlowPoint::new(a.x - w / 2., a.y - h / 2.), w, h);
+    }
+    (
+        FlowPoint::new(a.x.min(b.x), a.y.min(b.y)),
+        w.max(64.),
+        h.max(44.),
+    )
+}
+
+fn node_at(s: &FlowState, p: FlowPoint) -> Option<SharedString> {
+    s.nodes
+        .iter()
+        .filter(|n| {
+            let (w, h) = n.dimensions();
+            !n.hidden
+                && kind(n) != "Boundary"
+                && (0.0..=w).contains(&(p.x - n.position.x))
+                && (0.0..=h).contains(&(p.y - n.position.y))
+        })
+        .max_by_key(|n| n.z_index)
+        .map(|n| n.id.clone())
+}
+
+fn connect(s: &mut FlowState, a: FlowPoint, b: FlowPoint, arrow: bool) -> bool {
+    let (Some(source), Some(target)) = (node_at(s, a), node_at(s, b)) else {
+        return false;
+    };
+    let connection = Connection {
+        source,
+        target,
+        source_handle: None,
+        target_handle: None,
+    };
+    if connection.source == connection.target || !s.is_valid_connection(&connection) {
+        return false;
+    }
+    let id = s.unique_id("link");
+    let sketch = sketch::active(s);
+    s.push_undo();
+    s.add_edge_from_connection(&connection, id.clone());
+    for n in &mut s.nodes {
+        n.selected = false;
+    }
+    for e in &mut s.edges {
+        e.selected = e.id == id;
+        if e.selected {
+            e.floating = true;
+            e.edge_type = EdgeType::Straight;
+            e.marker_end = if arrow {
+                MarkerType::ArrowClosed
+            } else {
+                MarkerType::None
+            };
+            e.sketch = sketch;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+#[core::prelude::v1::test]
+fn connect_and_remove_a_link_without_losing_either_box() {
+    let a = card("a", "Start", "ellipse").sketch(true);
+    let mut b = card("b", "Next", "rectangle").sketch(true);
+    b.position = FlowPoint::new(300., 80.);
+    let mut s = FlowState::new(vec![a, b], vec![]);
+    let (from, to) = (FlowPoint::new(50., 20.), FlowPoint::new(350., 100.));
+    assert!(connect(&mut s, from, to, true));
+    assert!(!connect(&mut s, from, to, true));
+    assert!(s.edges[0].sketch && s.edges[0].floating);
+    assert!(s.delete_selected());
+    assert_eq!(s.nodes.len(), 2);
+    assert!(s.edges.is_empty());
+    assert!(s.undo());
+    assert_eq!(s.edges[0].marker_end, MarkerType::ArrowClosed);
+}
+
+impl Architecture {
+    pub(super) fn tools(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        TOOLS
+            .iter()
+            .map(|&(id, icon, _, tip)| {
+                action::toolbar_button(id, icon, tip, (action::Intent::Neutral, false), cx)
+                    .latched(self.tool == id)
+                    .on_click(cx.listener(move |s, _, w, cx| s.select_tool(id, w, cx)))
+                    .into_any_element()
+            })
+            .collect()
+    }
+    pub(super) fn select_tool(
+        &mut self,
+        tool: &'static str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tool = tool;
+        self.drag = None;
+        w.focus(&self.core.flow.focus_handle(cx), cx);
+        cx.notify();
+    }
+    pub(super) fn file_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let owner = cx.weak_entity();
+        anchored::dropdown_menu(
+            action::menu_button("draw-file", IconName::File, "File", false),
+            move |menu, w, cx| {
+                let item = |label: &'static str, run: fn(&mut Self, &mut Context<Self>)| {
+                    let owner = owner.clone();
+                    PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, run);
+                    })
+                };
+                let export = owner.clone();
+                menu.item(item("New drawing", |s, cx| {
+                    s.request += 1;
+                    s.tool = "select";
+                    s.drag = None;
+                    s.pending_source = Some(String::new());
+                    s.empty_sketch = s.sketch_on(cx);
+                    s.edit(cx, |st| {
+                        st.push_document_undo();
+                        st.set_nodes(vec![]);
+                        st.set_edges(vec![]);
+                        st.viewport = Default::default();
+                    });
+                }))
+                .item(item("Open…", |s, cx| s.open(false, cx)))
+                .item(item("Save as JSON…", |s, cx| s.save("json", cx)))
+                .submenu("Export", w, cx, move |mut menu, _, _| {
+                    for (label, ext) in [
+                        ("SVG image…", "svg"),
+                        ("Mermaid C4…", "mmd"),
+                        ("D2 source…", "d2"),
+                    ] {
+                        let owner = export.clone();
+                        menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                            let _ = owner.update(cx, |s, cx| s.save(ext, cx));
+                        }));
+                    }
+                    menu
+                })
+                .separator()
+                .item(item("Edit diagram source", |s, cx| {
+                    s.pane = Pane::Source;
+                    cx.notify();
+                }))
+            },
+        )
+        .into_any_element()
+    }
+    pub(super) fn sketch_on(&self, cx: &App) -> bool {
+        let s = self.core.state.read(cx);
+        if s.nodes.is_empty() {
+            self.empty_sketch
+        } else {
+            sketch::active(s)
+        }
+    }
+    fn point(&self, pos: Point<Pixels>, cx: &App) -> FlowPoint {
+        let (x, y) = self.core.flow.read(cx).canvas_origin();
+        self.core
+            .state
+            .read(cx)
+            .viewport
+            .screen_to_flow(pos.x.as_f32() - x, pos.y.as_f32() - y)
+    }
+    fn preview(&self, a: FlowPoint, b: FlowPoint, cx: &App) -> AnyElement {
+        let viewport = self.core.state.read(cx).viewport;
+        if matches!(self.tool, "arrow" | "line") {
+            let (x, y) = viewport.flow_to_screen(a);
+            let (u, v) = viewport.flow_to_screen(b);
+            let (w, h) = ((x - u).abs() + 8., (y - v).abs() + 8.);
+            let (left, top) = (x.min(u) - 4., y.min(v) - 4.);
+            let color = crate::flow_space::hsla_to_u32(flow_tokens(cx).accent);
+            let svg = format!(
+                r##"<path d="M{} {}L{} {}" stroke="#{color:06x}" stroke-width="2" stroke-dasharray="5 3"/>"##,
+                x - left,
+                y - top,
+                u - left,
+                v - top
+            );
+            return sketch::image(w, h, svg)
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(w))
+                .h(px(h))
+                .into_any_element();
+        }
+        let (p, w, h) = bounds(a, b, self.tool);
+        let (x, y) = viewport.flow_to_screen(p);
+        let n = card("preview", formats::title(self.tool), self.tool)
+            .size(w, h)
+            .sketch(self.sketch_on(cx));
+        div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(w * viewport.zoom))
+            .h(px(h * viewport.zoom))
+            .opacity(0.75)
+            .child(paint::node(&n, &self.library.borrow(), viewport.zoom, cx))
+            .into_any_element()
+    }
+    pub(super) fn drawing_layer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = flow_tokens(cx);
+        let tool = self.tool;
+        let link = matches!(tool, "arrow" | "line");
+        let hint = if link {
+            "Drag from one shape to another"
+        } else {
+            "Click to place or drag to size"
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .cursor(CursorStyle::Crosshair)
+            .when_some(self.drag, |el, (a, b)| el.child(self.preview(a, b, cx)))
+            .child(
+                div()
+                    .absolute()
+                    .top_3()
+                    .left_3()
+                    .bg(t.surface)
+                    .rounded_md()
+                    .px_3()
+                    .py_1()
+                    .text_xs()
+                    .text_color(t.fg)
+                    .child(format!("{hint}   ·   Esc to cancel")),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                    w.focus(&s.core.flow.focus_handle(cx), cx);
+                    let p = s.point(e.position, cx);
+                    s.drag = Some((p, p));
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
+                if let Some((a, _)) = s.drag {
+                    s.drag = Some((a, s.point(e.position, cx)));
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|s, _, _, cx| {
+                    s.drag = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |s, e: &MouseUpEvent, w, cx| {
+                    let Some((a, _)) = s.drag.take() else { return };
+                    let b = s.point(e.position, cx);
+                    if link {
+                        let mut ok = false;
+                        s.edit(cx, |st| ok = connect(st, a, b, tool == "arrow"));
+                        if !ok {
+                            cx.notify();
+                            return;
+                        }
+                    } else {
+                        let (p, width, height) = bounds(a, b, tool);
+                        s.edit(cx, |st| {
+                            let mut n = card(&st.unique_id("shape"), formats::title(tool), tool)
+                                .size(width, height)
+                                .sketch(s.empty_sketch);
+                            n.position = p;
+                            place(st, n);
+                        });
+                    }
+                    s.select_tool("select", w, cx);
+                    if tool == "text" {
+                        s.properties = true;
+                        s.pane = Pane::C4;
+                        w.focus(&s.label.focus_handle(cx), cx);
+                    }
+                }),
+            )
+            .into_any_element()
+    }
+}
+
+pub(super) fn context(
+    menu: &ContextMenuState,
+    state: &Entity<FlowState>,
+    cx: &mut App,
+) -> AnyElement {
+    let t = flow_tokens(cx);
+    let (x, y) = menu.screen_pos;
+    let item = |id, label, key, f: Box<dyn Fn(&mut FlowState)>| {
+        let state = state.clone();
+        menu_row(id, label, key, t.fg, &t, move |cx| {
+            state.update(cx, |s, cx| {
+                s.context_menu = None;
+                if s.interactive {
+                    f(s);
+                }
+                cx.notify();
+            });
+        })
+    };
+    let panel = v_flex()
+        .w(px(184.))
+        .p_1()
+        .rounded_md()
+        .bg(t.surface)
+        .border_1()
+        .border_color(t.line)
+        .shadow_lg();
+    if let Some(id) = menu.node_id.clone() {
+        let s = state.read(cx);
+        let multiple = s.nodes.iter().filter(|n| n.selected).count() > 1;
+        let boundary = s.get_node(&id).is_some_and(|n| kind(n) == "Boundary");
+        return panel
+            .when(multiple, |p| {
+                p.child(item(
+                    "group-selection",
+                    "Group",
+                    "",
+                    Box::new(|s| {
+                        let frame = card(&s.unique_id("group"), "Boundary", "Boundary")
+                            .sketch(sketch::active(s));
+                        s.group_selected(frame);
+                    }),
+                ))
+            })
+            .when(!multiple && boundary, |p| {
+                p.child(item(
+                    "ungroup-selection",
+                    "Ungroup",
+                    "",
+                    Box::new(move |s| {
+                        s.ungroup(&id);
+                    }),
+                ))
+            })
+            .child(item(
+                "duplicate",
+                "Duplicate",
+                "⌘D",
+                Box::new(|s| {
+                    if s.copy_selected() > 0 {
+                        s.paste_clipboard();
+                    }
+                }),
+            ))
+            .child(item(
+                "copy",
+                "Copy",
+                "⌘C",
+                Box::new(|s| {
+                    s.copy_selected();
+                }),
+            ))
+            .child(item(
+                "delete",
+                "Delete",
+                "⌫",
+                Box::new(|s| {
+                    s.delete_selected();
+                }),
+            ))
+            .into_any_element();
+    }
+    if let Some(id) = gpui_flow::edges::hit_test_edges(state.read(cx), x, y, 7.) {
+        return panel
+            .child(item(
+                "remove-link",
+                "Delete connection",
+                "",
+                Box::new(move |s| {
+                    for n in &mut s.nodes {
+                        n.selected = false;
+                    }
+                    for e in &mut s.edges {
+                        e.selected = e.id == id;
+                    }
+                    s.delete_selected();
+                }),
+            ))
+            .into_any_element();
+    }
+    panel
+        .child(item(
+            "add-box",
+            "Add rectangle",
+            "",
+            Box::new(move |s| {
+                let mut n = card(&s.unique_id("shape"), "Rectangle", "rectangle");
+                n.position = s.viewport.screen_to_flow(x, y);
+                place(s, n);
+            }),
+        ))
+        .child(item(
+            "paste",
+            "Paste",
+            "⌘V",
+            Box::new(|s| {
+                s.paste_clipboard();
+            }),
+        ))
+        .child(item(
+            "all",
+            "Select all",
+            "⌘A",
+            Box::new(FlowState::select_all),
+        ))
+        .child(item(
+            "arrange",
+            "Arrange drawing",
+            "",
+            Box::new(arrange_all),
+        ))
+        .child(item("fit", "Fit drawing", "", Box::new(fit)))
+        .into_any_element()
+}

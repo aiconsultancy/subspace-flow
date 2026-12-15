@@ -899,7 +899,7 @@ pub fn render_context_menu(
         .into_any_element()
 }
 
-fn menu_row(
+pub(crate) fn menu_row(
     id: &'static str,
     label: &'static str,
     shortcut: &'static str,

@@ -9,6 +9,7 @@ pub(crate) mod paint;
 pub(crate) mod stencils;
 #[cfg(test)]
 mod tests;
+mod tools;
 use super::builder::document;
 use crate::flow_space::{
     FlowSpaceCore, STANDARD_KEYS, flow_tokens, render_edge_toolbar, sidebar_footer_toast,
@@ -41,6 +42,10 @@ enum Pane {
     Source,
 }
 pub struct Architecture {
+    tool: &'static str,
+    drag: Option<(FlowPoint, FlowPoint)>,
+    empty_sketch: bool,
+    show_library: bool,
     core: FlowSpaceCore,
     library: Rc<RefCell<Library>>,
     pane: Pane,
@@ -130,7 +135,9 @@ fn insert(s: &mut FlowState, mut n: FlowNode) {
     }
 }
 fn place(s: &mut FlowState, mut n: FlowNode) {
-    n.sketch = sketch::active(s);
+    if !s.nodes.is_empty() {
+        n.sketch = sketch::active(s);
+    }
     s.push_undo();
     for a in &mut s.nodes {
         a.selected = false;
@@ -523,7 +530,14 @@ impl Architecture {
                             |drag, _, _, cx| cx.new(|_| drag.clone()),
                         )
                         .on_click(cx.listener(move |this, _, w, cx| {
-                            this.edit(cx, |s| insert(s, card(&s.unique_id("shape"), &label, &key)));
+                            this.select_tool("select", w, cx);
+                            this.edit(cx, |s| {
+                                insert(
+                                    s,
+                                    card(&s.unique_id("shape"), &label, &key)
+                                        .sketch(this.empty_sketch),
+                                )
+                            });
                             w.focus(&this.core.flow.focus_handle(cx), cx);
                         }))
                 });
@@ -604,6 +618,28 @@ impl Render for Architecture {
             None,
             &t,
         )
+        .relative()
+        .track_focus(&self.core.focus)
+        .when(
+            self.tool != "select" && self.core.state.read(cx).interactive,
+            |el| el.child(self.drawing_layer(cx)),
+        )
+        .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
+            let key = &event.keystroke;
+            if key.modifiers.platform
+                || key.modifiers.control
+                || key.modifiers.alt
+                || key.modifiers.shift
+            {
+                return;
+            }
+            if let Some(tool) = tools::shortcut(&key.key) {
+                cx.stop_propagation();
+                if !event.is_held {
+                    this.select_tool(tool, w, cx);
+                }
+            }
+        }))
         .id("drawing")
         .on_drop(cx.listener(|this, d: &ShapeDrag, w, cx| {
             let mouse = w.mouse_position();
@@ -613,6 +649,7 @@ impl Render for Architecture {
                     .viewport
                     .screen_to_flow(mouse.x.as_f32() - x, mouse.y.as_f32() - y);
                 let mut n = card(&s.unique_id("shape"), &d.name, &d.key);
+                n.sketch = this.empty_sketch;
                 let (width, height) = n.dimensions();
                 n.position = FlowPoint::new(p.x - width / 2., p.y - height / 2.);
                 place(s, n);
@@ -622,12 +659,14 @@ impl Render for Architecture {
         let wide = window.viewport_size().width.as_f32() >= 1100.;
         h_flex()
             .size_full()
-            .track_focus(&self.core.focus)
             .key_context(crate::flow_space::dashboard_key_context(
                 cx.platform_info().os,
                 ID,
             ))
-            .when(wide || !self.properties, |el| el.child(self.palette(cx)))
+            .when(
+                self.pane == Pane::Source || (self.show_library && (wide || !self.properties)),
+                |el| el.child(self.palette(cx)),
+            )
             .child(canvas)
             .when(self.properties && self.pane != Pane::Source, |el| {
                 el.child(self.inspector(cx))
@@ -637,8 +676,8 @@ impl Render for Architecture {
 impl Dashboard for Architecture {
     crate::mcp::register!(Architecture);
     const ID: &'static str = ID;
-    const TITLE: &'static str = "Architecture";
-    const DESCRIPTION: &'static str = "C4 and D2 diagrams, Visio stencils and cloud architecture";
+    const TITLE: &'static str = "Draw";
+    const DESCRIPTION: &'static str = "Freeform shapes, flowcharts, C4 and cloud diagrams";
     fn settings() -> BoardSettings {
         BoardSettings {
             description: Self::DESCRIPTION,
@@ -655,6 +694,7 @@ impl Dashboard for Architecture {
             move |g, state| {
                 let state = state.clone();
                 g.no_node_chrome()
+                    .context_menu(|menu, state, _, cx| tools::context(menu, state, cx))
                     .default_renderer(move |n, _, cx| {
                         paint::node(n, &lib.borrow(), state.read(cx).viewport.zoom, cx)
                     })
@@ -687,6 +727,10 @@ impl Dashboard for Architecture {
         .detach();
         cx.observe(&core.state, |_, _, cx| cx.notify()).detach();
         let mut space = Self {
+            tool: "select",
+            drag: None,
+            empty_sketch: false,
+            show_library: false,
             core,
             library,
             pane: Pane::C4,
@@ -700,7 +744,7 @@ impl Dashboard for Architecture {
             }),
             target: None,
             pending_source: None,
-            toast: "Packs → install cloud libraries. Library → import your own.".into(),
+            toast: "Click to insert or drag a shape onto the canvas.".into(),
             installing: false,
             installed: false,
             request: 0,
@@ -720,119 +764,51 @@ impl Dashboard for Architecture {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let state = self.core.state.read(cx);
-        let sketch = sketch::active(state);
+        let sketch = self.sketch_on(cx);
         let compact = window.viewport_size().width.as_f32() < 1100.;
-        let ungroup = state.nodes.iter().filter(|n| n.selected).count() == 1
-            && state
-                .nodes
-                .iter()
-                .any(|n| n.selected && kind(n) == "Boundary");
-        let mut bar = h_flex()
+        let t = flow_tokens(cx);
+        let divider = || div().mx_1().w(px(1.)).h(px(16.)).bg(t.line);
+        let bar = h_flex()
+            .items_center()
             .gap_1()
+            .child(self.file_menu(cx))
             .child(tb(
-                "arch-new",
-                IconName::Plus,
-                "New",
-                "Clear drawing (undoable)",
-                false,
-                |s, cx| {
-                    s.request += 1;
-                    s.pending_source = Some(String::new());
-                    s.edit(cx, |st| {
-                        st.push_document_undo();
-                        st.set_nodes(vec![]);
-                        st.set_edges(vec![]);
-                        st.viewport = Default::default();
-                    });
-                },
-                cx,
-            ))
-            .child(tb(
-                "arch-open",
-                IconName::FileText,
-                "Open",
-                "Open JSON, SVG, D2 or Mermaid C4",
-                false,
-                |s, cx| s.open(false, cx),
-                cx,
-            ))
-            .child(tb(
-                "arch-save",
-                IconName::Save,
-                "Save",
-                "Save an editable JSON drawing including shapes",
-                false,
-                |s, cx| s.save("json", cx),
-                cx,
-            ))
-            .child(tb(
-                "arch-group",
+                "libraries",
                 IconName::Layers,
-                if ungroup { "Ungroup" } else { "Group" },
-                "Wrap selected siblings in a boundary or release children",
-                false,
-                |s, cx| s.group(cx),
-                cx,
-            ))
-            .child(tb(
-                "arch-layout",
-                IconName::LayoutGrid,
-                "Arrange",
-                "Lay out each group and fit the drawing",
-                false,
-                |s, cx| {
-                    s.edit(cx, |st| {
-                        st.push_document_undo();
-                        arrange(&mut st.nodes, &st.edges);
-                        fit(st);
-                    })
-                },
-                cx,
-            ))
-            .child(tb(
-                "arch-source",
-                IconName::List,
-                "Source",
-                "Edit D2 or Mermaid C4 source",
-                self.pane == Pane::Source,
+                if compact { "" } else { "Shapes" },
+                "Shape libraries",
+                self.show_library || self.pane == Pane::Source,
                 move |s, cx| {
-                    s.pane = if s.pane == Pane::Source {
-                        Pane::C4
+                    if s.pane == Pane::Source {
+                        s.pane = Pane::C4;
+                        s.show_library = true;
                     } else {
-                        Pane::Source
-                    };
-                    if compact {
+                        s.show_library = !s.show_library;
+                    }
+                    if compact && s.show_library {
                         s.properties = false;
                     }
                     cx.notify();
                 },
                 cx,
-            ));
-        bar = bar.child(tb(
-            "arch-sketch",
-            IconName::Palette,
-            "Sketch",
-            "Toggle hand-drawn shapes and lines",
-            sketch,
-            |s, cx| s.edit(cx, sketch::toggle),
-            cx,
-        ));
-        for (id, name, ext) in [
-            ("save-c4", "C4", "mmd"),
-            ("save-d2", "D2", "d2"),
-            ("save-svg", "SVG", "svg"),
-        ] {
-            bar = bar.child(tb(
-                id,
-                IconName::Download,
-                name,
-                format!("Export {name}"),
-                false,
-                move |s, cx| s.save(ext, cx),
+            ))
+            .child(divider())
+            .children(self.tools(cx))
+            .child(divider())
+            .child(tb(
+                "arch-sketch",
+                IconName::Palette,
+                "Sketch",
+                "Toggle hand-drawn shapes and lines",
+                sketch,
+                move |s, cx| {
+                    if s.core.state.read(cx).interactive {
+                        s.empty_sketch = !sketch;
+                        s.edit(cx, sketch::toggle);
+                    }
+                },
                 cx,
             ));
-        }
         Some(
             bar.child(tb(
                 "properties",
@@ -840,12 +816,15 @@ impl Dashboard for Architecture {
                 if compact { "" } else { "Inspector" },
                 "Show or hide properties",
                 self.properties && self.pane != Pane::Source,
-                |s, cx| {
+                move |s, cx| {
                     if s.pane == Pane::Source {
                         s.pane = Pane::C4;
                         s.properties = true;
                     } else {
                         s.properties = !s.properties;
+                    }
+                    if compact && s.properties {
+                        s.show_library = false;
                     }
                     cx.notify();
                 },
@@ -855,7 +834,27 @@ impl Dashboard for Architecture {
         )
     }
     fn keys(&self) -> &'static [KeyHelp] {
-        STANDARD_KEYS
+        static KEYS: std::sync::LazyLock<Vec<KeyHelp>> = std::sync::LazyLock::new(|| {
+            [
+                KeyHelp::new("V / Esc", "Select or cancel drawing"),
+                KeyHelp::new("R / D / O / Y", "Rectangle / diamond / ellipse / triangle"),
+                KeyHelp::new("A / L", "Drag between shapes for an arrow / line"),
+                KeyHelp::new("T", "Place text"),
+                KeyHelp::new(
+                    "Right-click",
+                    "Show actions for a shape, connection or canvas",
+                ),
+            ]
+            .into_iter()
+            .chain(
+                STANDARD_KEYS
+                    .iter()
+                    .copied()
+                    .filter(|key| key.key != "Hold T"),
+            )
+            .collect()
+        });
+        &KEYS
     }
     fn status(&self, cx: &App) -> Option<SharedString> {
         self.core.status(cx)

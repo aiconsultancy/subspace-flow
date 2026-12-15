@@ -2,11 +2,17 @@
 
 ## Subspace Diagrams
 
-Run `cargo run --bin subspace-diagrams` for the focused Architecture and Mind Map editor. `cargo run --bin subspace-flow` opens the full example gallery. Both binaries share the editors and installed shape libraries.
+Run `cargo run --bin subspace-diagrams` for Draw and Mind Map. `cargo run --bin subspace-flow` opens the full example gallery. Both binaries share the editors and installed shape libraries.
 
-In Architecture, drag a shape onto the canvas or click to insert it. Use the **Inspector** to find an object in the outline, change its label or color, align a selection, or switch a connection between direct, elbow and curved routing. Drag a boundary by its header.
+In **Draw**, choose **File → New drawing** for an empty canvas. Pick a tool, then click to place a default shape or drag to set its size. The tool returns to Select after one drawing. Drag an arrow or line from one object to another. Right-click a connection to remove it without deleting either object.
 
-In Mind Map, select a topic to rename it, add a child or sibling, move a branch to the other side, or change its color. **Tidy** lays out the branches. Save JSON for editing and export SVG for sharing.
+| Select | Rectangle | Diamond | Ellipse | Triangle | Arrow | Line | Text |
+|---|---|---|---|---|---|---|---|
+| V / Esc | R | D | O | Y | A | L | T |
+
+**Shapes** opens the C4, Visio and cloud libraries. Use the **Inspector** to change labels, colors, alignment and routing. **File → Export** offers SVG, Mermaid C4 and D2. The API board ID for Draw is `architecture`.
+
+In Mind Map, right-click a topic to edit its branches. **Tidy** lays out the tree. To break links freely, choose **File → Export → Draw**, then open the JSON copy in Draw. The original mind map stays linked.
 
 **Sketch** switches between precise and hand-drawn outlines and connectors. It keeps text and service artwork sharp. JSON preserves the style and SVG includes the pen strokes.
 
@@ -79,11 +85,11 @@ Native macOS graph editor demos built on **Subspace Framework** and **[gpui-flow
 | 12 | **Connection Rules** (`validation`) | Validation | Strongly-typed ports (`JSON`, `NUMBER`, `STRING`, `BOOLEAN`), DAG cycle guard, live validation log |
 | 13 | **Whiteboard** (`whiteboard`) | Diagramming | Drag, resize, and connect shapes; open and export Excalidraw files or Mermaid flowcharts; preview conversion losses before applying an import |
 | 14 | **Max Patcher** (`max-patcher`) | Patch-cord Editor | Live control-message and audio-signal visualization that follows supported patch cords |
-| 15 | **Architecture** (`architecture`) | Diagramming | Edit C4 or D2, group objects, use Visio stencils and install searchable cloud icon libraries |
+| 15 | **Draw** (`architecture`) | Diagramming | Draw shapes, edit C4 or D2, group objects, use Visio stencils and install searchable cloud icon libraries |
 
 ## Architecture diagrams
 
-Open **Architecture** from the Spaces menu. Click a shape to place it, then drag between ports to connect objects. Select an object or a connection to edit its label. For a C4 card, put its name, technology and description on separate lines.
+Open **Draw → Shapes**. Click a library item to place it, then drag between ports to connect objects. Select an object or a connection to edit its label. For a C4 card, put its name, technology and description on separate lines.
 
 **Group** wraps Cmd-clicked siblings in a boundary. Drag its header to move the contents, copy it to include its internal connections, or select the header and choose **Ungroup** to release the children. **Arrange** lays out each boundary and fits the result. Undo restores the previous drawing.
 
@@ -91,7 +97,7 @@ Open **Architecture** from the Spaces menu. Click a shape to place it, then drag
 |---|---|
 | **Save** / **Open** | Editable JSON with embedded artwork, groups, positions, connections and viewport |
 | **SVG** | Standalone image with embedded drawing data. Open the original export to edit individual objects again. Other SVG files import as one reusable shape. |
-| **Source** | Paste D2 or Mermaid C4, or generate either from the canvas. **Apply to canvas** replaces the drawing in one undoable step. |
+| **File → Edit diagram source** | Paste D2 or Mermaid C4, or generate either from the canvas. **Apply to canvas** replaces the drawing in one undoable step. |
 | **D2** / **C4** | Export the current graph as `.d2` or Mermaid `.mmd`. Open these files directly to convert them back into editable objects. |
 
 Text conversion preserves the main shapes, boundaries and relationships. It regenerates IDs and layout. Use JSON for an exact copy: custom artwork, routing, styles, C4 directives and D2-specific constructs such as SQL tables and code blocks can be simplified or omitted. D2 import accepts one board at a time. C4 supports context, container and component diagrams.

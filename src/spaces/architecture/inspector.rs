@@ -9,6 +9,11 @@ impl Architecture {
         let nodes = state.nodes.iter().filter(|n| n.selected).count();
         let edges = state.edges.iter().filter(|e| e.selected).count();
         let count = nodes + edges;
+        let simple_label = edges == 1
+            || state
+                .nodes
+                .iter()
+                .any(|n| n.selected && formats::simple(kind(n)));
         let heading = match count {
             0 => "Drawing".to_owned(),
             1 if nodes == 1 => {
@@ -80,7 +85,7 @@ impl Architecture {
         if count == 1 {
             panel = panel
                 .child(sidebar_heading(
-                    if edges == 1 {
+                    if simple_label {
                         "Label"
                     } else {
                         "Name / technology / description"
@@ -172,6 +177,24 @@ impl Architecture {
                     ),
                 );
             }
+            if nodes >= 2
+                || (nodes == 1
+                    && self
+                        .core
+                        .state
+                        .read(cx)
+                        .nodes
+                        .iter()
+                        .any(|n| n.selected && kind(n) == "Boundary"))
+            {
+                panel = panel.child(Self::button(
+                    "group",
+                    if nodes == 1 { "Ungroup" } else { "Group" },
+                    false,
+                    cx,
+                    |s, _, cx| s.group(cx),
+                ));
+            }
             if nodes >= 2 {
                 panel = panel.child(sidebar_heading("Align", true, &t)).child(
                     h_flex().gap_1().children(
@@ -218,7 +241,8 @@ impl Architecture {
                     })),
             );
         } else {
-            panel=panel.child(div().text_xs().text_color(t.fg).child("Drag a shape onto the canvas. Connect its ports or ⌘-click several objects to group them."));
+            panel=panel.child(div().text_xs().text_color(t.fg).child("Pick a tool and drag to draw. Press V to select. Drag between ports to connect shapes."))
+                .child(Self::button("arrange","Arrange drawing",false,cx,|s,_,cx|s.edit(cx,tools::arrange_all)));
         }
         panel
             .child(

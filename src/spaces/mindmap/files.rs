@@ -8,8 +8,46 @@ use crate::spaces::builder::document::{Document, write_file};
 use super::MindMapSpace;
 use super::model::{apply_opened_document, blank_document};
 use super::render::{export_svg, is_dark_theme};
+use crate::spaces::architecture::formats;
+
+pub(super) fn freeform(state: &gpui_flow::FlowState) -> formats::Drawing {
+    let nodes = state
+        .nodes
+        .iter()
+        .map(|topic| {
+            let (w, h) = topic.dimensions();
+            let mut shape = formats::card(&topic.id, &topic.label, "rectangle").size(w, h);
+            shape.position = topic.position;
+            shape.sketch = topic.sketch;
+            shape.fill_color = Some(super::topic_accent(topic));
+            shape
+        })
+        .collect();
+    let mut edges = state.edges.clone();
+    for edge in &mut edges {
+        edge.source_handle = None;
+        edge.target_handle = None;
+        edge.deletable = true;
+        edge.selectable = true;
+        edge.floating = true;
+        edge.hidden = false;
+    }
+    formats::Drawing {
+        graph: Document::new(nodes, edges, state.viewport),
+        assets: vec![],
+    }
+}
 
 impl MindMapSpace {
+    pub(super) fn save_drawing(&mut self, cx: &mut Context<Self>) {
+        match freeform(self.core.state.read(cx)).encode() {
+            Ok(json) => self.save_file("drawing.json", json.into_bytes(), cx),
+            Err(error) => {
+                self.toast_message = error.into();
+                cx.notify();
+            }
+        }
+    }
     pub(super) fn new_document(&mut self, cx: &mut Context<Self>) {
         let applied = self.core.state.update(cx, |state, cx| {
             if !state.interactive {

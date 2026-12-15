@@ -24,6 +24,16 @@ Rel(api, db, "SQL")
 Rel(api, pay, "Charges")
 "#;
 
+pub const BASIC: &[(&str, &str)] = &[
+    ("rectangle", "Rectangle"),
+    ("diamond", "Diamond"),
+    ("ellipse", "Ellipse"),
+    ("triangle", "Triangle"),
+    ("text", "Text"),
+];
+pub fn simple(k: &str) -> bool {
+    BASIC.iter().chain(VISIO).any(|(key, _)| *key == k)
+}
 pub const C4: &[(&str, &str)] = &[
     ("Person", "Person"),
     ("Person_Ext", "External person"),
@@ -53,7 +63,9 @@ pub fn kind(node: &FlowNode) -> &str {
     node.node_type.as_deref().unwrap_or("System")
 }
 pub fn title(kind: &str) -> &str {
-    C4.iter()
+    BASIC
+        .iter()
+        .chain(C4)
         .chain(VISIO)
         .find(|(k, _)| *k == kind)
         .map_or(kind, |(_, t)| *t)
