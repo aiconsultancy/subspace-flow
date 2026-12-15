@@ -8,6 +8,7 @@
 #   CAPTURE_THEME=<name>     Theme display name (default: "Twilight Two")
 #   CAPTURE_SPACE=<space-id> Initial Space id (e.g. overview, custom-nodes, edge-types)
 #   CAPTURE_SKIP_BUILD=1     Reuse existing debug binary with capture feature
+#   CAPTURE_BIN=subspace-diagrams  Capture the focused editor
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,9 +17,15 @@ steps="${2:-wait:1500;shot:main}"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 cd "$root"
+bin="${CAPTURE_BIN:-subspace-flow}"
+case "$bin" in
+    subspace-flow) default_space=overview ;;
+    subspace-diagrams) default_space=architecture ;;
+    *) exit 2 ;;
+esac
 
 if [[ "${CAPTURE_SKIP_BUILD:-0}" != "1" ]]; then
-    cargo +1.100.0 build --features capture --offline
+    cargo +1.100.0 build --bin "$bin" --features capture --offline
 fi
 
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/subspace-flow-capture.XXXXXX")"
@@ -26,16 +33,16 @@ trap 'rm -rf "$fixture"' EXIT
 
 home="$fixture/home"
 if [[ "$(uname -s)" = Darwin ]]; then
-    state_dir="$home/Library/Application Support/subspace-flow"
+    state_dir="$home/Library/Application Support/$bin"
     config_dir="$state_dir"
 else
-    state_dir="$home/.local/state/subspace-flow"
-    config_dir="$home/.config/subspace-flow"
+    state_dir="$home/.local/state/$bin"
+    config_dir="$home/.config/$bin"
 fi
 mkdir -p "$config_dir" "$state_dir" "$home/.local/share" "$home/.cache"
 
 theme="${CAPTURE_THEME:-Twilight Two}"
-space="${CAPTURE_SPACE:-overview}"
+space="${CAPTURE_SPACE:-$default_space}"
 
 cat >"$state_dir/state.json" <<EOF
 {
@@ -46,16 +53,16 @@ EOF
 
 app="$fixture/Subspace Flow Capture.app"
 mkdir -p "$app/Contents/MacOS"
-cp "$root/target/debug/subspace-flow" "$app/Contents/MacOS/subspace-flow"
-cat >"$app/Contents/Info.plist" <<'EOF'
+cp "$root/target/debug/$bin" "$app/Contents/MacOS/$bin"
+cat >"$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>CFBundleExecutable</key>
-  <string>subspace-flow</string>
+  <string>$bin</string>
   <key>CFBundleIdentifier</key>
-  <string>ai.consultancy.subspace-flow.capture</string>
+  <string>ai.consultancy.$bin.capture</string>
   <key>CFBundleName</key>
   <string>Subspace Flow Capture</string>
   <key>CFBundlePackageType</key>

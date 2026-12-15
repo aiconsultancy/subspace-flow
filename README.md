@@ -1,5 +1,15 @@
 # Subspace Flow
 
+## Subspace Diagrams
+
+Run `cargo run --bin subspace-diagrams` for the focused Architecture and Mind Map editor. `cargo run --bin subspace-flow` opens the full example gallery. Both binaries share the editors and installed shape libraries.
+
+In Architecture, drag a shape onto the canvas or click to insert it. Use the **Inspector** to find an object in the outline, change its label or color, align a selection, or switch a connection between direct, elbow and curved routing. Drag a boundary by its header.
+
+In Mind Map, select a topic to rename it, add a child or sibling, move a branch to the other side, or change its color. **Tidy** lays out the branches. Save JSON for editing and export SVG for sharing.
+
+**Sketch** switches between precise and hand-drawn outlines and connectors. It keeps text and service artwork sharp. JSON preserves the style and SVG includes the pen strokes.
+
 Native macOS graph editor demos built on **Subspace Framework** and **[gpui-flow](https://github.com/aiconsultancy/gpui-flow)**. The [coverage checklist](docs/react-flow-parity.md) maps supported behaviors to React Flow examples and notes the gaps.
 
 ![Animated Edge Path Particles](https://raw.githubusercontent.com/aiconsultancy/subspace-flow/3739a6d7f6199fc154080c844c3c38c4a15b71a2/docs/changes/edge-particles/evidence/edge-particles.gif)

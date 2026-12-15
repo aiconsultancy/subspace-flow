@@ -8329,6 +8329,7 @@ dependencies = [
  "gpui-flow",
  "gpui-kit",
  "image",
+ "kurbo",
  "mermaid-rs-renderer",
  "resvg",
  "roxmltree 0.21.2",

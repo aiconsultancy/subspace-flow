@@ -2,6 +2,29 @@ use super::{FlowState, SAMPLE, card, formats, kind, paint, stencils};
 use gpui_flow::MarkerType;
 
 #[test]
+fn sketch_round_trip_keeps_contours_connections_and_undo() {
+    let graph = formats::parse(SAMPLE).unwrap();
+    let mut state = FlowState::new(graph.nodes, graph.edges);
+    let lib = stencils::Library::new();
+    let clean = paint::svg(&state, &lib).unwrap();
+    crate::sketch::toggle(&mut state);
+    let svg = paint::svg(&state, &lib).unwrap();
+    let xml = roxmltree::Document::parse(&svg).unwrap();
+    assert!(
+        xml.descendants()
+            .filter(|n| n.attribute("stroke-linejoin") == Some("round"))
+            .count()
+            >= state.nodes.len() * 2
+    );
+    let bytes = formats::Drawing::snapshot(&state, &lib).encode().unwrap();
+    let (copy, _) = formats::Drawing::decode(bytes.as_bytes()).unwrap();
+    assert!(copy.edges.iter().all(|e| e.sketch));
+    assert!(copy.nodes.iter().all(|n| n.sketch));
+    assert!(state.undo());
+    assert_eq!(paint::svg(&state, &lib).unwrap(), clean);
+}
+
+#[test]
 fn c4_groups_and_cross_boundary_links_survive_both_languages() {
     let graph = formats::parse(SAMPLE).unwrap();
     assert_eq!(graph.nodes.len(), 6);
