@@ -1,0 +1,5 @@
+{
+  "title": "Draw · Recover an untitled drawing in Flexoki Light",
+  "crop": [744, 488, 1816, 1140],
+  "panels": [{"image":"light-before.png"},{"image":"light-after.png"}]
+}
