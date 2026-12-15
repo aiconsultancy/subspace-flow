@@ -1,0 +1,5 @@
+{
+  "title": "Draw · Reopen an unsaved drawing after restart",
+  "crop": [744, 488, 1816, 1140],
+  "panels": [{"image":"before.png"},{"image":"after.png"}]
+}

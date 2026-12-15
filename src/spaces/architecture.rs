@@ -15,6 +15,7 @@ mod notes;
 pub(crate) mod paint;
 mod palette;
 mod recognition;
+mod recovery;
 pub(crate) mod stencils;
 #[cfg(test)]
 mod tests;
@@ -56,6 +57,7 @@ enum LabelTarget {
     Edge(SharedString),
 }
 pub struct Architecture {
+    recovery: recovery::Recovery,
     file: canvas_file::Session,
     paint_channel: palette::Channel,
     show_style: bool,
@@ -1130,10 +1132,12 @@ impl Dashboard for Architecture {
         .detach();
         cx.observe(&core.state, |s, state, cx| {
             s.file.refresh(state.read(cx));
+            s.queue_recovery(cx);
             cx.notify();
         })
         .detach();
         let mut space = Self {
+            recovery: Default::default(),
             file: Default::default(),
             paint_channel: palette::Channel::Fill,
             show_style: false,
@@ -1169,6 +1173,7 @@ impl Dashboard for Architecture {
             refresh: false,
         };
         Self::load_packs(cx);
+        space.find_recovery(cx);
         if stencils::cloud_path().is_ok_and(|p| p.exists()) {
             space.cloud(false, cx);
         }

@@ -168,6 +168,9 @@ impl Architecture {
     }
 
     pub(super) fn welcome(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(card) = self.recovery_card(cx) {
+            return card;
+        }
         let t = flow_tokens(cx);
         let mut art = String::new();
         for (d, fill, stroke) in [

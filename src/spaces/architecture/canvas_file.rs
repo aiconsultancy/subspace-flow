@@ -82,17 +82,23 @@ pub(super) struct Session {
     current: Option<File>,
     saved_nodes: Vec<FlowNode>,
     saved_edges: Vec<FlowEdge>,
-    dirty: bool,
+    pub(super) dirty: bool,
+    pub(super) recovered: bool,
     saving: Option<u64>,
     pub error: Option<SharedString>,
     pub save_failed: bool,
 }
 
 impl Session {
+    pub(super) fn untitled(&self) -> bool {
+        self.current.is_none() && self.saving.is_none()
+    }
+
     pub(super) fn refresh(&mut self, state: &FlowState) {
         // Selection raises a node for hit testing. Neither that transient order,
         // layout measurements nor camera navigation constitutes a drawing edit.
-        self.dirty = self.saved_nodes.len() != state.nodes.len()
+        self.dirty = self.recovered
+            || self.saved_nodes.len() != state.nodes.len()
             || self.saved_edges.len() != state.edges.len()
             || self
                 .saved_nodes
@@ -125,6 +131,9 @@ impl Session {
     }
 
     fn name(&self) -> String {
+        if self.recovered {
+            return "Recovered drawing".into();
+        }
         self.current
             .as_ref()
             .and_then(|f| f.path.file_stem())
@@ -133,6 +142,7 @@ impl Session {
 
     fn saved(&mut self, file: File, graph: document::Document) {
         self.current = Some(file);
+        self.recovered = false;
         self.saved_nodes = graph.nodes;
         self.saved_edges = graph.edges;
         self.dirty = false;
@@ -270,6 +280,7 @@ impl Architecture {
                     Ok(Some((file, graph))) => {
                         s.file.saved(file, graph);
                         s.file.refresh(s.core.state.read(cx));
+                        s.queue_recovery(cx);
                     }
                     Ok(None) => {}
                     Err(error) => {
@@ -290,6 +301,7 @@ impl Architecture {
         assets: Library,
         cx: &mut Context<Self>,
     ) {
+        self.clear_recovery(cx);
         self.request += 1;
         self.tool = "select";
         self.drag = None;
