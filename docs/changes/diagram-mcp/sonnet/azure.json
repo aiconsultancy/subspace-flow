@@ -1,0 +1,153 @@
+{
+  "action": "save",
+  "name": "azure",
+  "nodes": [
+    {
+      "id": "sub",
+      "label": "Azure subscription · Fleet telemetry",
+      "kind": "Boundary",
+      "x": 242,
+      "y": 8,
+      "width": 1269,
+      "height": 714,
+      "stroke": "#0078d4"
+    },
+    {
+      "id": "rg1",
+      "label": "Resource group · Ingestion",
+      "kind": "Boundary",
+      "x": 270,
+      "y": 73,
+      "width": 582,
+      "height": 620,
+      "stroke": "#1a8fd1",
+      "fill": "#1a8fd1",
+      "parent": "sub"
+    },
+    {
+      "id": "rg2",
+      "label": "Resource group · Processing and storage",
+      "kind": "Boundary",
+      "x": 957,
+      "y": 73,
+      "width": 527,
+      "height": 620,
+      "stroke": "#107c41",
+      "fill": "#107c41",
+      "parent": "sub"
+    },
+    {
+      "id": "edge",
+      "label": "IoT Edge",
+      "kind": "AZURE iot:iot edge",
+      "x": 38,
+      "y": 335
+    },
+    {
+      "id": "hub",
+      "label": "IoT Hub",
+      "kind": "AZURE iot:iot hub",
+      "x": 343,
+      "y": 340,
+      "parent": "rg1"
+    },
+    {
+      "id": "sa",
+      "label": "Stream Analytics",
+      "kind": "AZURE analytics:stream analytics jobs",
+      "x": 655,
+      "y": 340,
+      "parent": "rg1"
+    },
+    {
+      "id": "sb",
+      "label": "Service Bus",
+      "kind": "AZURE integration:service bus",
+      "x": 1007,
+      "y": 159,
+      "parent": "rg2"
+    },
+    {
+      "id": "la",
+      "label": "Logic Apps",
+      "kind": "AZURE integration:logic apps",
+      "x": 1270,
+      "y": 159,
+      "parent": "rg2"
+    },
+    {
+      "id": "cos",
+      "label": "Azure Cosmos DB",
+      "kind": "AZURE databases:azure cosmos db",
+      "x": 1007,
+      "y": 353,
+      "parent": "rg2"
+    },
+    {
+      "id": "fn",
+      "label": "Azure Functions",
+      "kind": "AZURE compute:function apps",
+      "x": 1270,
+      "y": 353,
+      "parent": "rg2"
+    },
+    {
+      "id": "blob",
+      "label": "Blob Storage",
+      "kind": "AZURE storage:blob storage",
+      "x": 1007,
+      "y": 548,
+      "parent": "rg2"
+    },
+    {
+      "id": "syn",
+      "label": "Synapse Analytics",
+      "kind": "AZURE analytics:synapse analytics",
+      "x": 1270,
+      "y": 548,
+      "parent": "rg2"
+    }
+  ],
+  "edges": [
+    {
+      "from": "edge",
+      "to": "hub",
+      "color": "#1a7fc0"
+    },
+    {
+      "from": "hub",
+      "to": "sa",
+      "color": "#1a7fc0"
+    },
+    {
+      "from": "sa",
+      "to": "sb",
+      "color": "#1a7fc0"
+    },
+    {
+      "from": "sa",
+      "to": "cos",
+      "color": "#1a7fc0"
+    },
+    {
+      "from": "sa",
+      "to": "blob",
+      "color": "#1a7fc0"
+    },
+    {
+      "from": "sb",
+      "to": "la",
+      "color": "#1a7fc0"
+    },
+    {
+      "from": "cos",
+      "to": "fn",
+      "color": "#1a7fc0"
+    },
+    {
+      "from": "blob",
+      "to": "syn",
+      "color": "#1a7fc0"
+    }
+  ]
+}

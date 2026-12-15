@@ -3,6 +3,8 @@ mod files;
 mod formats;
 mod inspector;
 pub(crate) mod mcp;
+#[cfg(test)]
+mod mcp_evaluation;
 mod paint;
 mod stencils;
 #[cfg(test)]

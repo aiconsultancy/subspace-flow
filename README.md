@@ -10,6 +10,30 @@ In Mind Map, select a topic to rename it, add a child or sibling, move a branch 
 
 **Sketch** switches between precise and hand-drawn outlines and connectors. It keeps text and service artwork sharp. JSON preserves the style and SVG includes the pen strokes.
 
+### Create diagrams over MCP
+
+For the macOS app, use `/Applications/Subspace Diagrams.app/Contents/MacOS/subspace-diagrams` as the MCP command and `["mcp"]` as its arguments. The full `subspace-flow mcp` build also includes Flow Builder. To restrict the server to one board, append `--board architecture`, `--board mindmap` or `--board builder`.
+
+| Board | Tool | Actions |
+|---|---|---|
+| Architecture | `architecture_read` | `guide`, `list`, `inspect`, `stencils` |
+| Architecture | `architecture_write` | `save`, `export` |
+| Flow Builder | `builder_read` / `builder_write` | `guide`, `list`, `inspect` / `save`, `export` |
+| Mind Map | `mindmap_read` / `mindmap_write` | `guide`, `list`, `inspect` / `save`, `export` |
+
+Each `guide` returns a starter prompt. The server edits saved files under `~/Documents/Subspace Diagrams/<board>/` or `$SUBSPACE_DIAGRAMS_DIR/<board>/`. Open the returned JSON path in the matching editor. Changes to an open canvas are separate. To revise a file, send the complete graph from `inspect` with its `revision`, `name` and `action: "save"`. An outdated revision fails. `export` overwrites the sibling SVG.
+
+Try this from a checkout after `cargo +1.100.0 build --bins`:
+
+```sh
+uv run scripts/diagram-mcp.py list architecture_write
+uv run scripts/diagram-mcp.py architecture_write '{"action":"save","name":"orders","nodes":[{"id":"api","label":"Orders","kind":"Container","x":0,"y":0},{"id":"db","label":"Ledger","kind":"ContainerDb","x":280,"y":0}],"edges":[{"from":"api","to":"db","label":"SQL"}]}'
+uv run scripts/diagram-mcp.py architecture_read '{"action":"inspect","name":"orders"}'
+uv run scripts/diagram-mcp.py architecture_write '{"action":"export","name":"orders"}'
+```
+
+Install **Packs → Cloud** before searching for cloud stencils. [Model evaluation and replay requests](docs/changes/diagram-mcp/README.md) cover both reference architectures.
+
 Native macOS graph editor demos built on **Subspace Framework** and **[gpui-flow](https://github.com/aiconsultancy/gpui-flow)**. The [coverage checklist](docs/react-flow-parity.md) maps supported behaviors to React Flow examples and notes the gaps.
 
 ![Animated Edge Path Particles](https://raw.githubusercontent.com/aiconsultancy/subspace-flow/3739a6d7f6199fc154080c844c3c38c4a15b71a2/docs/changes/edge-particles/evidence/edge-particles.gif)

@@ -109,7 +109,11 @@ impl Board {
             action("guide", "Get a creation prompt", vec![]),
         ];
         if self == Self::Architecture {
-            reads.push(action("stencils","Omit query for built-in shapes. Search installed cloud icons by keywords; copy kind verbatim. For duplicates prefer the primary service category (compute, databases, integration, analytics) over IoT aliases, and the Azure-branded name.",vec![("query",text(),false)]));
+            reads.push(action(
+                "stencils",
+                "Omit query for built-in shapes. Search installed cloud icons by keywords; copy kind verbatim. Prefer the primary service category over IoT aliases. Similar names can have different artwork: export candidates side by side and compare with the reference before choosing.",
+                vec![("query",text(),false)],
+            ));
         }
         let mut props =
             json!({"id":text(),"label":text(),"fill":text(),"sketch":{"type":"boolean"}});
