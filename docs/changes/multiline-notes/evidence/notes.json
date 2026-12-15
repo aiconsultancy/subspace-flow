@@ -1,0 +1,5 @@
+{
+  "title": "Draw · Shift+Enter starts a new line",
+  "crop": [790, 486, 1770, 954],
+  "panels": [{"image":"before.png"},{"image":"after.png"}]
+}
