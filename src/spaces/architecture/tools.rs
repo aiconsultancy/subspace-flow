@@ -74,7 +74,7 @@ fn bounds(a: FlowPoint, b: FlowPoint, tool: &str) -> (FlowPoint, f32, f32) {
     )
 }
 
-fn node_at(s: &FlowState, p: FlowPoint) -> Option<SharedString> {
+fn node_at(s: &FlowState, p: FlowPoint, margin: f32) -> Option<SharedString> {
     s.nodes
         .iter()
         .filter(|n| {
@@ -82,16 +82,25 @@ fn node_at(s: &FlowState, p: FlowPoint) -> Option<SharedString> {
             !n.hidden
                 && kind(n) != "Boundary"
                 && n.stroke_points.is_empty()
-                && (0.0..=w).contains(&(p.x - n.position.x))
-                && (0.0..=h).contains(&(p.y - n.position.y))
+                && (-margin..=w + margin).contains(&(p.x - n.position.x))
+                && (-margin..=h + margin).contains(&(p.y - n.position.y))
         })
         .max_by_key(|n| n.z_index)
         .map(|n| n.id.clone())
 }
 
-fn connect(s: &mut FlowState, a: FlowPoint, b: FlowPoint, arrow: bool) -> bool {
-    let (Some(source), Some(target)) = (node_at(s, a), node_at(s, b)) else {
-        return false;
+enum LinkDrop {
+    Loose,
+    Blocked,
+    Attached(Connection),
+}
+
+fn link_drop(s: &FlowState, a: FlowPoint, b: FlowPoint) -> LinkDrop {
+    let Some(source) = node_at(s, a, 0.) else {
+        return LinkDrop::Loose;
+    };
+    let Some(target) = node_at(s, b, 0.).or_else(|| node_at(s, b, 10. / s.viewport.zoom)) else {
+        return LinkDrop::Loose;
     };
     let connection = Connection {
         source,
@@ -99,9 +108,14 @@ fn connect(s: &mut FlowState, a: FlowPoint, b: FlowPoint, arrow: bool) -> bool {
         source_handle: None,
         target_handle: None,
     };
-    if connection.source == connection.target || !s.is_valid_connection(&connection) {
-        return false;
+    if s.is_valid_connection(&connection) {
+        LinkDrop::Attached(connection)
+    } else {
+        LinkDrop::Blocked
     }
+}
+
+fn connect(s: &mut FlowState, connection: Connection, arrow: bool) {
     let id = s.unique_id("link");
     let sketch = sketch::active(s);
     s.push_undo();
@@ -122,7 +136,6 @@ fn connect(s: &mut FlowState, a: FlowPoint, b: FlowPoint, arrow: bool) -> bool {
             e.sketch = sketch;
         }
     }
-    true
 }
 
 #[cfg(test)]
@@ -133,8 +146,17 @@ fn connect_and_remove_a_link_without_losing_either_box() {
     b.position = FlowPoint::new(300., 80.);
     let mut s = FlowState::new(vec![a, b], vec![]);
     let (from, to) = (FlowPoint::new(50., 20.), FlowPoint::new(350., 100.));
-    assert!(connect(&mut s, from, to, true));
-    assert!(!connect(&mut s, from, to, true));
+    assert!(matches!(link_drop(&s, from, from), LinkDrop::Blocked));
+    s.viewport.zoom = 2.;
+    assert!(matches!(
+        link_drop(&s, from, FlowPoint::new(294., 100.)),
+        LinkDrop::Loose
+    ));
+    let LinkDrop::Attached(connection) = link_drop(&s, from, FlowPoint::new(296., 100.)) else {
+        panic!("target within ten screen pixels should snap")
+    };
+    connect(&mut s, connection, true);
+    assert!(matches!(link_drop(&s, from, to), LinkDrop::Blocked));
     assert!(s.edges[0].sketch && s.edges[0].floating);
     assert!(s.delete_selected());
     assert_eq!(s.nodes.len(), 2);
@@ -323,12 +345,13 @@ impl Architecture {
                 u - left,
                 v - top
             );
-            return sketch::image(w, h, svg)
+            return div()
                 .absolute()
                 .left(px(left))
                 .top(px(top))
                 .w(px(w))
                 .h(px(h))
+                .child(sketch::shape_ink(w, h, svg))
                 .into_any_element();
         }
         let (p, w, h) = bounds(a, b, self.tool);
@@ -354,10 +377,24 @@ impl Architecture {
         let t = flow_tokens(cx);
         let tool = self.tool;
         let link = matches!(tool, "arrow" | "line");
-        let hint = if link {
+        let state = self.core.state.read(cx);
+        let drop = self
+            .drag
+            .filter(|_| link)
+            .map(|(a, b)| link_drop(state, a, b));
+        let hint = if let Some(ref drop) = drop {
+            match drop {
+                LinkDrop::Attached(_) => "Release to connect shapes",
+                LinkDrop::Blocked => "Choose a different shape",
+                LinkDrop::Loose if tool == "arrow" => "Release to draw a loose arrow",
+                LinkDrop::Loose => "Release to draw a loose line",
+            }
+        } else if link {
             "Drag to connect · Shift for 45° steps"
         } else if tool == "pencil" {
             "Drag to draw freehand"
+        } else if matches!(tool, "rectangle" | "diamond" | "ellipse" | "triangle") {
+            "Enter to place and label · Drag to size · Shift for equal sides"
         } else {
             "Click to place or drag to size · Shift for equal sides"
         };
@@ -367,6 +404,28 @@ impl Architecture {
             .occlude()
             .cursor(CursorStyle::Crosshair)
             .when_some(self.drag, |el, (a, b)| el.child(self.preview(a, b, cx)))
+            .when_some(drop, |mut el, drop| {
+                if let LinkDrop::Attached(c) = drop {
+                    for id in [&c.source, &c.target] {
+                        if let Some(n) = state.get_node(id) {
+                            let (x, y) = state.viewport.flow_to_screen(n.position);
+                            let (w, h) = n.dimensions();
+                            el = el.child(
+                                div()
+                                    .absolute()
+                                    .left(px(x - 4.))
+                                    .top(px(y - 4.))
+                                    .w(px(w * state.viewport.zoom + 8.))
+                                    .h(px(h * state.viewport.zoom + 8.))
+                                    .rounded_md()
+                                    .border_2()
+                                    .border_color(t.accent),
+                            );
+                        }
+                    }
+                }
+                el
+            })
             .child(
                 div()
                     .absolute()
@@ -420,16 +479,12 @@ impl Architecture {
                 cx.listener(move |s, e: &MouseUpEvent, w, cx| {
                     let Some((a, _)) = s.drag.take() else { return };
                     let b = constrained(a, s.point(e.position, cx), tool, e.modifiers.shift);
-                    let attach = link
-                        && node_at(s.core.state.read(cx), a).is_some()
-                        && node_at(s.core.state.read(cx), b).is_some();
-                    if attach {
-                        let mut ok = false;
-                        s.edit(cx, |st| ok = connect(st, a, b, tool == "arrow"));
-                        if !ok {
-                            cx.notify();
-                            return;
-                        }
+                    let drop = link.then(|| link_drop(s.core.state.read(cx), a, b));
+                    if let Some(LinkDrop::Attached(connection)) = drop {
+                        s.edit(cx, |st| connect(st, connection, tool == "arrow"));
+                    } else if matches!(drop, Some(LinkDrop::Blocked)) {
+                        cx.notify();
+                        return;
                     } else if link || tool == "pencil" {
                         if tool != "pencil" {
                             s.pen.push(a);
