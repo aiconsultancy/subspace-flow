@@ -1,0 +1,5 @@
+{
+  "title": "Draw · Turn a connected step into a decision",
+  "crop": [560, 510, 1950, 1070],
+  "panels": [{"image":"before.png"},{"image":"after.png"}]
+}

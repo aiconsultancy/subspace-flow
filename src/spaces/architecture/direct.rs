@@ -20,13 +20,12 @@ impl Direction {
         }
     }
 }
-pub(super) fn source_node(state: &FlowState) -> Option<&FlowNode> {
+fn selected_shape(state: &FlowState) -> Option<&FlowNode> {
     let mut nodes = state.nodes.iter().filter(|n| n.selected);
     let n = nodes.next()?;
     (state.interactive
         && !n.hidden
         && nodes.next().is_none()
-        && n.parent_id.is_none()
         && formats::simple(kind(n))
         && kind(n) != "text"
         && n.stroke_points.is_empty()
@@ -36,6 +35,39 @@ pub(super) fn source_node(state: &FlowState) -> Option<&FlowNode> {
         && state.selection_box.is_none())
     .then_some(n)
 }
+
+pub(super) fn source_node(state: &FlowState) -> Option<&FlowNode> {
+    selected_shape(state).filter(|n| n.parent_id.is_none())
+}
+
+pub(super) fn cycle_shape(state: &mut FlowState, backwards: bool) -> bool {
+    const CYCLE: [&str; 4] = ["rectangle", "diamond", "ellipse", "triangle"];
+    let Some(node) = selected_shape(state) else {
+        return false;
+    };
+    let Some(index) = CYCLE.iter().position(|&key| key == kind(node)) else {
+        return false;
+    };
+    if state.connecting.is_some()
+        || state.waypoint_drag.is_some()
+        || state.pan_drag.is_some()
+        || state.edges.iter().any(|e| e.selected)
+    {
+        return false;
+    }
+    let step = if backwards { CYCLE.len() - 1 } else { 1 };
+    let next = CYCLE[(index + step) % CYCLE.len()];
+    let id = node.id.clone();
+    // The implicit fill is different for each primitive.
+    let fill = node.fill_color.unwrap_or_else(|| paint::color(kind(node)));
+    state.push_undo();
+    let node = state.get_node_mut(&id).expect("selected shape");
+    node.fill_color = Some(fill);
+    node.node_type = Some(next.into());
+    node.shape = None;
+    true
+}
+
 pub(super) fn extend_flow(
     state: &mut FlowState,
     direction: Direction,

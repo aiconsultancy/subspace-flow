@@ -818,7 +818,19 @@ impl Render for Architecture {
             {
                 return;
             }
-            if key.key == "space" && this.drag.is_none() {
+            if matches!(key.key.as_str(), "[" | "]")
+                && !event.is_held
+                && this.tool == "select"
+                && !this.space_pan
+                && this.drag.is_none()
+                && (this.core.focus.is_focused(w) || this.core.flow.focus_handle(cx).is_focused(w))
+            {
+                let mut changed = false;
+                this.edit(cx, |s| changed = direct::cycle_shape(s, key.key == "["));
+                if changed {
+                    cx.stop_propagation();
+                }
+            } else if key.key == "space" && this.drag.is_none() {
                 this.space_pan = true;
                 cx.stop_propagation();
                 cx.notify();
@@ -1167,6 +1179,7 @@ impl Dashboard for Architecture {
                 KeyHelp::new("Shift / Option", "Resize proportionally / bypass snapping"),
                 KeyHelp::new("Enter / F2", "Edit selected label on canvas"),
                 KeyHelp::new("Shape key, Enter", "Place a shape and type its label"),
+                KeyHelp::new("[ / ]", "Cycle the selected basic shape backward / forward"),
                 KeyHelp::new(
                     "⌘Enter / ⌘Arrow",
                     "Add a connected step to the right / in a direction",

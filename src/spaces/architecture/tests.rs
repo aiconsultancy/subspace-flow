@@ -2,6 +2,79 @@ use super::{FlowState, SAMPLE, card, formats, kind, paint, stencils};
 use gpui_flow::MarkerType;
 
 #[test]
+fn cycle_preserves_connected_step_and_round_trips_through_drawing_and_svg() {
+    use super::direct::{Direction, cycle_shape, extend_flow};
+    let mut step = card("step", "Valid?", "rectangle")
+        .size(190., 110.)
+        .sketch(true);
+    step.selected = true;
+    step.position.x = 300.;
+    step.stroke_color = Some(0x147565);
+    step.shape_style.stroke_width = Some(3);
+    let mut edge = gpui_flow::FlowEdge::new("link", "start", "step");
+    edge.floating = true;
+    edge.label = Some("request".into());
+    let mut state = FlowState::new(
+        vec![card("start", "Receive", "rectangle"), step],
+        vec![edge],
+    );
+    assert!(cycle_shape(&mut state, false));
+    assert_eq!(state.undo_depth(), 1);
+    let lib = stencils::Library::new();
+    let json = formats::Drawing::snapshot(&state, &lib).encode().unwrap();
+    let (doc, lib) = formats::Drawing::decode(json.as_bytes()).unwrap();
+    let n = &doc.nodes[1];
+    assert_eq!(kind(n), "diamond");
+    assert_eq!(n.label, "Valid?");
+    assert_eq!(n.position.x, 300.);
+    assert_eq!(n.dimensions(), (190., 110.));
+    assert_eq!(n.fill_color, Some(paint::color("rectangle")));
+    assert_eq!(n.stroke_color, Some(0x147565));
+    assert_eq!(n.shape_style.stroke_width, Some(3));
+    assert!(n.sketch);
+    assert_eq!(doc.edges[0].target, n.id);
+    assert_eq!(doc.edges[0].label.as_deref(), Some("request"));
+    let scene = paint::fragment(n, &lib);
+    assert!(scene.contains("M95 3 187 55 95 107 3 55Z"));
+    assert!(paint::svg(&state, &lib).unwrap().contains(&scene));
+    assert!(state.undo());
+    assert_eq!(kind(&state.nodes[1]), "rectangle");
+    assert_eq!(state.nodes[1].fill_color, None);
+    assert!(state.redo());
+    let next = extend_flow(&mut state, Direction::Right, None).unwrap();
+    assert_eq!(kind(state.get_node(&next).unwrap()), "diamond");
+}
+
+#[test]
+fn cycle_wraps_both_ways_and_ignores_other_selections() {
+    use super::direct::cycle_shape;
+    let mut node = card("a", "", "rectangle");
+    node.selected = true;
+    node.fill_color = Some(0xabcdef);
+    let mut state = FlowState::new(vec![node], vec![]);
+    for (backwards, expected) in [
+        (true, "triangle"),
+        (false, "rectangle"),
+        (false, "diamond"),
+        (false, "ellipse"),
+    ] {
+        assert!(cycle_shape(&mut state, backwards));
+        assert_eq!(kind(&state.nodes[0]), expected);
+        assert_eq!(state.nodes[0].fill_color, Some(0xabcdef));
+    }
+    for k in ["text", "System", "Boundary", "cloud"] {
+        state.nodes[0].node_type = Some(k.into());
+        assert!(!cycle_shape(&mut state, false));
+    }
+    state.nodes[0].node_type = Some("ellipse".into());
+    let mut other = card("b", "", "diamond");
+    other.selected = true;
+    state.nodes.push(other);
+    assert!(!cycle_shape(&mut state, true));
+    assert_eq!(state.undo_depth(), 4);
+}
+
+#[test]
 fn reopened_shape_style_reaches_browser_and_svg_without_fading_text() {
     for sketch in [false, true] {
         let mut n = card("review", "Review", "rectangle")
