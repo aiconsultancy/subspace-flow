@@ -1,0 +1,160 @@
+{
+  "action": "save",
+  "name": "aws",
+  "nodes": [
+    {
+      "id": "aws-cloud",
+      "label": "AWS Cloud",
+      "kind": "Boundary",
+      "x": 210,
+      "y": 40,
+      "width": 830,
+      "height": 572,
+      "stroke": "#232F3E"
+    },
+    {
+      "id": "region",
+      "label": "Region · us-east-1",
+      "kind": "Boundary",
+      "parent": "aws-cloud",
+      "x": 234,
+      "y": 84,
+      "width": 782,
+      "height": 500,
+      "stroke": "#2563EB"
+    },
+    {
+      "id": "vpc",
+      "label": "VPC · 10.0.0.0/16",
+      "kind": "Boundary",
+      "parent": "region",
+      "x": 258,
+      "y": 128,
+      "width": 582,
+      "height": 428,
+      "stroke": "#7C3AED",
+      "fill": "#7C3AED"
+    },
+    {
+      "id": "az-1a",
+      "label": "Availability Zone · us-east-1a",
+      "kind": "Boundary",
+      "parent": "vpc",
+      "x": 456,
+      "y": 172,
+      "width": 356,
+      "height": 164,
+      "stroke": "#2563EB"
+    },
+    {
+      "id": "az-1b",
+      "label": "Availability Zone · us-east-1b",
+      "kind": "Boundary",
+      "parent": "vpc",
+      "x": 456,
+      "y": 364,
+      "width": 356,
+      "height": 164,
+      "stroke": "#2563EB"
+    },
+    {
+      "id": "customers",
+      "label": "Customers",
+      "kind": "AWS general:users",
+      "x": 48,
+      "y": 302,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "id": "alb",
+      "label": "Application LB",
+      "kind": "AWS network:elb application load balancer",
+      "parent": "vpc",
+      "x": 298,
+      "y": 302,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "id": "ec2-web-1a",
+      "label": "EC2 web server",
+      "kind": "AWS compute:ec2",
+      "parent": "az-1a",
+      "x": 492,
+      "y": 216,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "id": "ec2-api-1a",
+      "label": "EC2 orders API",
+      "kind": "AWS compute:ec2",
+      "parent": "az-1a",
+      "x": 672,
+      "y": 216,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "id": "ec2-web-1b",
+      "label": "EC2 web server",
+      "kind": "AWS compute:ec2",
+      "parent": "az-1b",
+      "x": 492,
+      "y": 408,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "id": "ec2-api-1b",
+      "label": "EC2 orders API",
+      "kind": "AWS compute:ec2",
+      "parent": "az-1b",
+      "x": 672,
+      "y": 408,
+      "width": 96,
+      "height": 96
+    },
+    {
+      "id": "dynamodb",
+      "label": "Amazon DynamoDB",
+      "kind": "AWS database:dynamodb",
+      "parent": "region",
+      "x": 884,
+      "y": 302,
+      "width": 96,
+      "height": 96
+    }
+  ],
+  "edges": [
+    {
+      "from": "customers",
+      "to": "alb"
+    },
+    {
+      "from": "alb",
+      "to": "ec2-web-1a"
+    },
+    {
+      "from": "alb",
+      "to": "ec2-web-1b"
+    },
+    {
+      "from": "ec2-web-1a",
+      "to": "ec2-api-1a"
+    },
+    {
+      "from": "ec2-web-1b",
+      "to": "ec2-api-1b"
+    },
+    {
+      "from": "ec2-api-1a",
+      "to": "dynamodb"
+    },
+    {
+      "from": "ec2-api-1b",
+      "to": "dynamodb"
+    }
+  ]
+}
