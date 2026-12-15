@@ -2,6 +2,48 @@ use super::{FlowState, SAMPLE, card, formats, kind, paint, stencils};
 use gpui_flow::MarkerType;
 
 #[test]
+fn inserting_a_decision_keeps_the_original_label_once_and_undo_rejoins_the_link() {
+    use gpui_flow::{FlowEdge, FlowPoint};
+    let a = card("a", "Receive", "rectangle");
+    let mut b = card("b", "Send", "ellipse");
+    b.position.x = 700.;
+    let mut edge = FlowEdge::new("request", "a", "b");
+    edge.floating = true;
+    edge.dashed = true;
+    edge.color = Some(0x334455);
+    edge.label = Some("approved".into());
+    let mut state = FlowState::new(vec![a, b], vec![edge]);
+    let mut decision = card("d", "", "diamond");
+    decision.position.x = 350.;
+    super::tools::place_shape(&mut state, decision, false);
+    assert_eq!(state.edges.len(), 2);
+    assert_eq!(state.edges[0].target, "d");
+    assert_eq!(state.edges[0].label.as_deref(), Some("approved"));
+    assert_eq!(state.edges[1].source, "d");
+    assert_eq!(state.edges[1].target, "b");
+    assert!(state.edges[1].label.is_none());
+    assert!(
+        state
+            .edges
+            .iter()
+            .all(|e| e.color == Some(0x334455) && e.dashed)
+    );
+    assert!(state.undo());
+    assert_eq!(state.nodes.len(), 2);
+    assert_eq!(state.edges.len(), 1);
+    assert_eq!(state.edges[0].target, "b");
+    super::eraser::erase(
+        &mut state,
+        &[FlowPoint::new(360., 0.), FlowPoint::new(360., 100.)],
+        false,
+    );
+    assert!(state.edges.is_empty());
+    assert_eq!(state.nodes.len(), 2);
+    assert!(state.undo());
+    assert_eq!(state.edges[0].id, "request");
+}
+
+#[test]
 fn extending_a_flow_avoids_occupied_space_and_undo_removes_the_link_too() {
     let mut start = card("start", "Start", "rectangle").sketch(true);
     start.selected = true;

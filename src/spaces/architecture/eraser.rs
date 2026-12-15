@@ -1,0 +1,177 @@
+use super::{FlowNode, FlowPoint, FlowState, ink, kind};
+use std::collections::HashSet;
+
+pub(super) const RADIUS: f32 = 10.;
+
+fn between(a: FlowPoint, b: FlowPoint, t: f32) -> FlowPoint {
+    FlowPoint::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+}
+
+// Intersect the segment with each brush disk. Input samples alone can be
+// many pixels apart on both a fast pencil stroke and a fast eraser sweep.
+fn cut(n: &FlowNode, brush: &[FlowPoint], radius: f32) -> Option<Vec<Vec<FlowPoint>>> {
+    let (w, h) = n.dimensions();
+    let p = n.position;
+    let nearby: Vec<_> = brush
+        .iter()
+        .filter(|q| {
+            q.x >= p.x - radius
+                && q.x <= p.x + w + radius
+                && q.y >= p.y - radius
+                && q.y <= p.y + h + radius
+        })
+        .collect();
+    if nearby.is_empty() {
+        return None;
+    }
+    let world = |q: FlowPoint| FlowPoint::new(p.x + q.x * w, p.y + q.y * h);
+    let mut parts = Vec::new();
+    let mut run = Vec::new();
+    let mut hit = false;
+    let mut cuts = Vec::new();
+    for pair in n.stroke_points.windows(2) {
+        let (a, b) = (world(pair[0]), world(pair[1]));
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let len = dx.hypot(dy);
+        if len <= f32::EPSILON {
+            continue;
+        }
+        cuts.clear();
+        for q in &nearby {
+            let (x, y) = (q.x - a.x, q.y - a.y);
+            let along = (x * dx + y * dy) / len;
+            let side = (x * dy - y * dx) / len;
+            if side.abs() >= radius {
+                continue;
+            }
+            let half = (radius * radius - side * side).sqrt();
+            let lo = ((along - half) / len).max(0.);
+            let hi = ((along + half) / len).min(1.);
+            if lo < hi {
+                cuts.push((lo, hi));
+            }
+        }
+        cuts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let mut start = 0_f32;
+        for &(lo, hi) in &cuts {
+            hit = true;
+            if lo > start {
+                if run.is_empty() {
+                    run.push(between(a, b, start));
+                }
+                run.push(between(a, b, lo));
+            }
+            if !run.is_empty() {
+                parts.push(std::mem::take(&mut run));
+            }
+            start = start.max(hi);
+        }
+        if start < 1. {
+            if run.is_empty() {
+                run.push(between(a, b, start));
+            }
+            run.push(b);
+        }
+    }
+    if !run.is_empty() {
+        parts.push(run);
+    }
+    hit.then_some(parts)
+}
+
+pub(super) fn erase(s: &mut FlowState, path: &[FlowPoint], whole: bool) {
+    let Some(first) = path.first() else { return };
+    let radius = RADIUS / s.viewport.zoom;
+    let mut brush = vec![*first];
+    for pair in path.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let steps = ((b.x - a.x).hypot(b.y - a.y) / (radius * 0.5)).ceil() as usize;
+        for i in 1..=steps {
+            brush.push(between(a, b, i as f32 / steps as f32));
+        }
+    }
+    let mut links = HashSet::new();
+    if !s.edges.is_empty() {
+        for &p in &brush {
+            let (x, y) = s.viewport.flow_to_screen(p);
+            if let Some(id) = gpui_flow::edges::hit_test_edges(s, x, y, RADIUS)
+                && s.edges.iter().any(|e| e.id == id && e.deletable)
+            {
+                links.insert(id);
+            }
+        }
+    }
+    let mut changes = vec![];
+    for (index, n) in s.nodes.iter().enumerate() {
+        if n.hidden || !n.deletable || n.stroke_points.is_empty() {
+            continue;
+        }
+        let Some(parts) = cut(n, &brush, radius) else {
+            continue;
+        };
+        let mut pieces = vec![];
+        if !whole && kind(n) == "pencil" {
+            for points in parts {
+                let id = if pieces.is_empty() {
+                    n.id.clone()
+                } else {
+                    s.unique_id("stroke")
+                };
+                let mut piece = ink::stroke(&id, "pencil", &points);
+                piece.stroke_color = n.stroke_color;
+                piece.sketch = n.sketch;
+                piece.parent_id = n.parent_id.clone();
+                piece.z_index = n.z_index;
+                pieces.push(piece);
+            }
+        }
+        changes.push((index, pieces));
+    }
+    if changes.is_empty() && links.is_empty() {
+        return;
+    }
+    s.push_undo();
+    for (i, pieces) in changes.into_iter().rev() {
+        if pieces.is_empty() {
+            let id = &s.nodes[i].id;
+            links.extend(
+                s.edges
+                    .iter()
+                    .filter(|e| e.source == *id || e.target == *id)
+                    .map(|e| e.id.clone()),
+            );
+        }
+        s.nodes.splice(i..=i, pieces);
+    }
+    s.rebuild_lookup();
+    s.edges.retain(|e| !links.contains(&e.id));
+    s.clear_selection();
+    s.clear_focus();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spaces::architecture::card;
+    #[test]
+    fn fast_sweep_splits_resized_ink_and_undo_recovers_original() {
+        let point = FlowPoint::new;
+        let mut stroke = ink::stroke("pen", "pencil", &[point(0., 50.), point(100., 50.)])
+            .stroke_color(0x778899);
+        stroke.width = Some(216.);
+        let mut state = FlowState::new(vec![stroke, card("box", "", "rectangle")], vec![]);
+        state.viewport.zoom = 2.;
+        let path = [point(104., 0.), point(104., 100.)];
+        erase(&mut state, &path, false);
+        assert_eq!(state.nodes.len(), 3);
+        assert_eq!(state.nodes[1].stroke_color, Some(0x778899));
+        assert_ne!(state.nodes[0].id, state.nodes[1].id);
+        assert!((state.nodes[1].position.x - 105.).abs() < 0.01);
+        assert!(state.undo());
+        assert_eq!(state.nodes.len(), 2);
+        assert_eq!(state.nodes[0].width, Some(216.));
+        erase(&mut state, &path, true);
+        assert_eq!(state.nodes.len(), 1);
+        assert_eq!(state.nodes[0].id, "box");
+    }
+}
