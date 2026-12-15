@@ -1,3 +1,4 @@
+mod branches;
 mod cloud;
 mod direct;
 mod eraser;
@@ -49,6 +50,7 @@ enum LabelTarget {
     Edge(SharedString),
 }
 pub struct Architecture {
+    branch: Option<branches::Branch>,
     pen: Vec<FlowPoint>,
     inline: Entity<InputState>,
     editing: Option<LabelTarget>,
@@ -619,6 +621,7 @@ impl Focusable for Architecture {
 }
 impl Render for Architecture {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.cancel_stale_branch(cx);
         if self.space_pan && !self.core.focus.contains_focused(window, cx) {
             self.space_pan = false;
             self.end_pan(cx);
@@ -673,6 +676,14 @@ impl Render for Architecture {
         )
         .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
             let key = &event.keystroke;
+            if this.branch.is_some() {
+                if key.key == "escape" {
+                    this.branch = None;
+                    cx.notify();
+                }
+                cx.stop_propagation();
+                return;
+            }
             if key.modifiers.platform
                 && !key.modifiers.alt
                 && !key.modifiers.shift
@@ -799,7 +810,10 @@ impl Render for Architecture {
         .when_some(self.inline_editor(cx), |el, editor| el.child(editor))
         .when(
             self.editing.is_none() && !self.space_pan && self.tool == "select",
-            |el| el.when_some(self.selection_bar(cx), |el, bar| el.child(bar)),
+            |el| {
+                el.when_some(self.selection_bar(cx), |el, bar| el.child(bar))
+                    .when_some(self.branch_controls(cx), |el, controls| el.child(controls))
+            },
         )
         .child(self.dock(cx))
         .id("drawing")
@@ -926,6 +940,7 @@ impl Dashboard for Architecture {
         .detach();
         cx.observe(&core.state, |_, _, cx| cx.notify()).detach();
         let mut space = Self {
+            branch: None,
             inline,
             editing: None,
             draft_text: None,
@@ -1038,6 +1053,10 @@ impl Dashboard for Architecture {
                 KeyHelp::new("T", "Place text"),
                 KeyHelp::new("P", "Draw freehand"),
                 KeyHelp::new("E", "Erase ink and links · Shift for whole strokes"),
+                KeyHelp::new(
+                    "Shape arrows",
+                    "Click to add · Drag to connect · Right-click to choose",
+                ),
                 KeyHelp::new("Drag", "Select shapes on the canvas"),
                 KeyHelp::new("H / Hold Space", "Pan the canvas"),
                 KeyHelp::new("Shift / Option", "Resize proportionally / bypass snapping"),
