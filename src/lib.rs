@@ -1,12 +1,14 @@
 //! Subspace Flow: a Subspace desktop demo application recreating React Flow
 //! examples as native Subspace Spaces using `gpui-flow`.
 
+mod diagram;
 mod flow_space;
 mod fonts;
 mod inspector;
 mod mcp;
 mod sketch;
 mod spaces;
+mod web;
 
 use std::process::ExitCode;
 
@@ -120,6 +122,9 @@ pub fn diagrams() -> ExitCode {
 }
 
 fn run(product: ProductDescriptor, boards: Vec<BoardRegistration>) -> ExitCode {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("web")) {
+        return web::launch();
+    }
     let info = match option_env!("DIAGRAMS_RELEASE_COMMIT") {
         Some(commit) => BuildInfo {
             repository: Some("aiconsultancy/subspace-flow"),

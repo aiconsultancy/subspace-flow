@@ -3,7 +3,7 @@
 mod files;
 pub(crate) mod mcp;
 mod model;
-mod render;
+pub(crate) mod render;
 #[cfg(test)]
 mod tests;
 

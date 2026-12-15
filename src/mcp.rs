@@ -1,3 +1,4 @@
+use crate::diagram::{Board, Diagram, digest, lock, read};
 use crate::spaces::{
     architecture, builder,
     builder::document::{Document, write_file},
@@ -6,7 +7,6 @@ use crate::spaces::{
 use gpui_flow::FlowNode;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -19,11 +19,11 @@ use subspace_framework::agent_tools::{
 
 macro_rules! register {
     ($board:ident) => {
-        const HELP_MARKDOWN: &'static str = crate::mcp::Board::$board.guide();
+        const HELP_MARKDOWN: &'static str = crate::diagram::Board::$board.guide();
         fn agent_tools(
             _: &subspace_framework::agent_tools::ToolEnvironment,
         ) -> Vec<std::sync::Arc<dyn subspace_framework::agent_tools::AgentTool>> {
-            crate::mcp::Board::$board.tools()
+            crate::diagram::Board::$board.tools()
         }
     };
 }
@@ -64,12 +64,6 @@ pub fn color(s: &str) -> Result<u32, String> {
     Err(format!("Expected #RRGGBB, got {s}"))
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Board {
-    Architecture,
-    Builder,
-    Mindmap,
-}
 struct Tool {
     board: Board,
     spec: ToolSpec,
@@ -203,10 +197,11 @@ impl Board {
         Document::new(state.nodes, state.edges, state.viewport).encode()
     }
     fn open(self, bytes: &[u8], export: bool) -> Result<Value, String> {
+        let drawing = Diagram::decode(self, bytes)?;
         if self == Self::Architecture {
-            return architecture::mcp::open(bytes, export);
+            return architecture::mcp::open(&drawing, export);
         }
-        let doc = Document::decode(bytes)?;
+        let doc = &drawing.state;
         if !export {
             if self == Self::Mindmap {
                 let parents: std::collections::HashMap<_, _> =
@@ -223,15 +218,14 @@ impl Board {
                     .collect();
                 return Ok(json!({"nodes":nodes}));
             }
-            return Ok(inspect(&doc, |n| {
+            return Ok(inspect(doc, |n| {
                 n.node_type.as_deref().unwrap_or_default().to_owned()
             }));
         }
-        let state = gpui_flow::FlowState::new(doc.nodes, doc.edges);
         Ok(Value::String(if self == Self::Builder {
-            builder::mcp::svg(&state)
+            builder::mcp::svg(doc)
         } else {
-            mindmap::mcp::svg(&state)
+            mindmap::mcp::svg(doc)
         }))
     }
 }
@@ -247,7 +241,7 @@ fn compact(mut object: Value) -> Value {
     object
 }
 
-pub fn inspect(doc: &Document, kind: impl Fn(&FlowNode) -> String) -> Value {
+pub fn inspect(doc: &gpui_flow::FlowState, kind: impl Fn(&FlowNode) -> String) -> Value {
     let nodes: Vec<_> = doc
         .nodes
         .iter()
@@ -296,9 +290,6 @@ fn root() -> Result<PathBuf, String> {
 }
 fn io(e: std::io::Error) -> String {
     e.to_string()
-}
-fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
 }
 
 #[async_trait::async_trait]
@@ -373,24 +364,11 @@ fn list(dir: &Path) -> Result<Value, String> {
 
 fn run(board: Board, path: &Path, args: Request) -> Result<Value, String> {
     let _lock = if matches!(args, Request::Save { .. } | Request::Export { .. }) {
-        let file = fs::File::options()
-            .create(true)
-            .append(true)
-            .open(path.with_extension("lock"))
-            .map_err(io)?;
-        file.try_lock().map_err(|_| "Document busy; retry")?;
-        Some(file)
+        Some(lock(path)?)
     } else {
         None
     };
-    let old = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() && meta.len() <= 24 * 1024 * 1024 => {
-            Some(fs::read(path).map_err(io)?)
-        }
-        Ok(_) => return Err("Expected a regular JSON document up to 24 MiB".into()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(io(e)),
-    };
+    let old = read(path)?;
     let revision = old.as_deref().map(digest);
     if let Request::Save {
         nodes,
