@@ -197,6 +197,7 @@ impl Architecture {
                     }
                     Ok(Opened::Drawing(graph, lib, source)) => {
                         if s.core.state.read(cx).interactive {
+                            s.clear_recovery(cx);
                             s.file = Default::default();
                             s.replace(graph, lib, source.is_none(), cx);
                             s.pending_source =
