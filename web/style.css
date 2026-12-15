@@ -179,6 +179,29 @@ main:focus-visible {
 main.painting .node {
   cursor: crosshair;
 }
+.node.editing {
+  opacity: 0.45;
+  outline: none;
+}
+.node.editing.note {
+  visibility: hidden;
+}
+#label-editor {
+  position: absolute;
+  border: 2px solid var(--accent);
+  border-radius: 8px;
+  background: white;
+  color: #172c47;
+  box-shadow: 0 4px 16px #172c471c;
+  padding: 10px 12px;
+  font:
+    500 16px/1.45 system-ui,
+    sans-serif;
+  text-align: center;
+  outline: none;
+  resize: none;
+  user-select: text;
+}
 .node.chosen,
 .node:hover,
 .node:focus-visible,

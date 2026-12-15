@@ -1,6 +1,11 @@
 //! Saved graph operations shared by transports. Coordinates are in world units.
 use crate::spaces::{
-    architecture::{brush::Appearance, formats::Drawing, stencils::Library},
+    architecture::{
+        brush::Appearance,
+        formats::{Drawing, kind},
+        notes,
+        stencils::Library,
+    },
     builder::document::{Document, write_file},
 };
 use gpui_flow::{FlowPoint, FlowState};
@@ -56,6 +61,16 @@ pub struct Layout {
     pub positions: HashMap<String, FlowPoint>,
     #[serde(default)]
     pub styles: HashMap<String, Appearance>,
+    #[serde(default)]
+    labels: HashMap<String, LabelEdit>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LabelEdit {
+    text: String,
+    // Undo can restore a smaller box even after a save.
+    size: Option<[f32; 2]>,
 }
 
 impl Diagram {
@@ -109,18 +124,38 @@ impl Diagram {
 
     pub fn apply_layout(&mut self, layout: Layout) -> Result<Vec<usize>, String> {
         let mut styles = layout.styles;
-        let mut painted = Vec::new();
+        let mut labels = layout.labels;
+        let mut changed = Vec::new();
         let mut positions = layout.positions;
         let mut updates = Vec::with_capacity(positions.len());
         for (index, node) in self.state.nodes.iter().enumerate() {
-            if let Some(style) = styles.remove(node.id.as_ref()) {
-                if self.board != Board::Architecture
+            let style = styles.remove(node.id.as_ref());
+            let label = labels.remove(node.id.as_ref());
+            if let Some(style) = style
+                && (self.board != Board::Architecture
                     || Appearance::read(node).is_none()
-                    || !style.valid()
+                    || !style.valid())
+            {
+                return Err(format!("Invalid style for {}", node.id));
+            }
+            if let Some(edit) = &label {
+                let note = kind(node) == "text";
+                if self.board != Board::Architecture
+                    || !notes::editable(node)
+                    || (!note && (edit.text.contains(['\n', '\r']) || edit.size.is_some()))
+                    || edit
+                        .text
+                        .chars()
+                        .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+                    || edit
+                        .size
+                        .is_some_and(|size| size.iter().any(|v| !(1.0..=1e6).contains(v)))
                 {
-                    return Err(format!("Invalid style for {}", node.id));
+                    return Err(format!("Invalid label for {}", node.id));
                 }
-                painted.push((index, style));
+            }
+            if style.is_some() || label.is_some() {
+                changed.push((index, style, label));
             }
             let Some(point) = positions.remove(node.id.as_ref()) else {
                 continue;
@@ -133,17 +168,31 @@ impl Diagram {
             }
             updates.push((index, point));
         }
-        if !positions.is_empty() || !styles.is_empty() || (updates.is_empty() && painted.is_empty())
+        if !positions.is_empty()
+            || !styles.is_empty()
+            || !labels.is_empty()
+            || (updates.is_empty() && changed.is_empty())
         {
-            return Err("Supply positions or styles keyed by existing node IDs".into());
+            return Err("Supply edits keyed by existing node IDs".into());
         }
         for (index, point) in updates {
             self.state.nodes[index].position = point;
         }
-        Ok(painted
+        Ok(changed
             .into_iter()
-            .map(|(index, style)| {
-                style.apply(&mut self.state.nodes[index]);
+            .map(|(index, style, label)| {
+                let node = &mut self.state.nodes[index];
+                if let Some(style) = style {
+                    style.apply(node);
+                }
+                if let Some(edit) = label {
+                    node.label = notes::replacement(node, &edit.text).into();
+                    if let Some([w, h]) = edit.size {
+                        node.width = Some(w);
+                        node.height = Some(h);
+                    }
+                    notes::fit(node);
+                }
                 index
             })
             .collect())
@@ -159,5 +208,59 @@ impl Diagram {
         };
         write_file(path, &bytes)?;
         Ok(digest(&bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spaces::architecture::formats::card;
+
+    #[test]
+    fn draw_label_batch_preserves_details_and_fits_notes_before_routing() {
+        let mut state = FlowState::new(
+            vec![
+                card("app", "Orders\nRust\nHandles payments", "Container"),
+                card("note", "Check", "text").size(110., 44.).sketch(true),
+                card("locked", "Locked", "rectangle"),
+            ],
+            vec![],
+        );
+        state.nodes[2].draggable = false;
+        let saved = Drawing::snapshot(&state, &Library::new()).encode().unwrap();
+        let mut diagram = Diagram::decode(Board::Architecture, saved.as_bytes()).unwrap();
+        let layout = |labels: Value| {
+            serde_json::from_value(
+                json!({"revision":"test","positions":{"app":{"x":40,"y":20}},"labels":labels}),
+            )
+            .unwrap()
+        };
+        let original = diagram.state.nodes.clone();
+        for bad in [
+            json!({"app":{"text":"Overwrite\ndetail"}}),
+            json!({"locked":{"text":"Edit"}}),
+            json!({"missing":{"text":"Edit"}}),
+            json!({"note":{"text":"Edit","size":[-1,44]}}),
+        ] {
+            assert!(diagram.apply_layout(layout(bad)).is_err());
+            assert_eq!(diagram.state.nodes, original);
+        }
+        let text = "Check & verify\nConfirm the customer's delivery address";
+        let changed = diagram
+            .apply_layout(layout(
+                json!({"app":{"text":"Checkout"},"note":{"text":text}}),
+            ))
+            .unwrap();
+        assert_eq!(changed, [0, 1]);
+        let nodes = &diagram.state.nodes;
+        assert_eq!(nodes[0].label, "Checkout\nRust\nHandles payments");
+        assert_eq!(nodes[0].position.x, 40.);
+        assert_eq!(nodes[1].label, text);
+        assert_eq!(nodes[1].dimensions().0, 110.);
+        assert!(nodes[1].dimensions().1 > 100.);
+        diagram
+            .apply_layout(layout(json!({"note":{"text":"Check","size":[110,44]}})))
+            .unwrap();
+        assert_eq!(diagram.state.nodes[1], original[1]);
     }
 }

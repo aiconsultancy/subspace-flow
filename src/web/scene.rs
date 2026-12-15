@@ -1,7 +1,7 @@
 use crate::{
     diagram::{Board, Diagram},
     spaces::{
-        architecture::{brush::Appearance, paint},
+        architecture::{brush::Appearance, notes, paint},
         mindmap,
     },
 };
@@ -23,6 +23,7 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
         }
         let fragment = match diagram.board {
             Board::Architecture => {
+                node["editableLabel"] = json!(notes::editable(n));
                 if let Some(style) = Appearance::read(n) {
                     node["appearance"] = json!(style);
                     node["resolved"] = json!(style.resolved(n));
@@ -51,9 +52,9 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
     graph
 }
 
-pub fn symbols(diagram: &Diagram, indices: Vec<usize>) -> Value {
+pub fn symbols(diagram: &Diagram, indices: &[usize]) -> Value {
     let mut result = serde_json::Map::new();
-    for i in indices {
+    for &i in indices {
         let n = &diagram.state.nodes[i];
         result.insert(
             n.id.to_string(),

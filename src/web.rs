@@ -167,9 +167,18 @@ impl Server {
         } else {
             diagram.revision.clone()
         };
+        let mut bounds = serde_json::Map::new();
+        for &index in &painted {
+            let n = &diagram.state.nodes[index];
+            let (width, height) = n.dimensions();
+            bounds.insert(
+                n.id.to_string(),
+                json!({"x":n.position.x,"y":n.position.y,"width":width,"height":height}),
+            );
+        }
         Ok(json_reply(
             200,
-            json!({"revision":revision,"connections":scene::connections(&diagram),"symbols":scene::symbols(&diagram,painted)}),
+            json!({"revision":revision,"connections":scene::connections(&diagram),"symbols":scene::symbols(&diagram,&painted),"bounds":bounds}),
         ))
     }
 }
