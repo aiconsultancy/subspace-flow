@@ -2,7 +2,7 @@
 use crate::spaces::{
     architecture::{
         brush::Appearance,
-        formats::{Drawing, kind},
+        formats::{Drawing, card, kind},
         notes,
         stencils::Library,
     },
@@ -12,7 +12,11 @@ use gpui_flow::{FlowPoint, FlowState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, fs, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::Path,
+};
 
 #[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -63,6 +67,34 @@ pub struct Layout {
     pub styles: HashMap<String, Appearance>,
     #[serde(default)]
     labels: HashMap<String, LabelEdit>,
+    #[serde(default)]
+    add_notes: Vec<NewNote>,
+    #[serde(default)]
+    remove_notes: HashSet<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewNote {
+    id: String,
+    position: FlowPoint,
+    size: [f32; 2],
+    text: String,
+    sketch: bool,
+}
+
+fn valid_text(text: &str) -> bool {
+    !text
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+}
+
+fn valid_size(size: [f32; 2]) -> bool {
+    size.iter().all(|v| (1.0..=1e6).contains(v))
+}
+
+fn valid_position(point: FlowPoint) -> bool {
+    (-1e6..=1e6).contains(&point.x) && (-1e6..=1e6).contains(&point.y)
 }
 
 #[derive(Deserialize)]
@@ -123,6 +155,109 @@ impl Diagram {
     }
 
     pub fn apply_layout(&mut self, layout: Layout) -> Result<Vec<usize>, String> {
+        if !layout.add_notes.is_empty() || !layout.remove_notes.is_empty() {
+            return self.apply_note_batch(layout);
+        }
+        self.apply_properties(layout)
+    }
+
+    fn apply_note_batch(&mut self, mut layout: Layout) -> Result<Vec<usize>, String> {
+        let remove = &layout.remove_notes;
+        let state = &self.state;
+        if self.board != Board::Architecture
+            || remove.len() > state.nodes.len()
+            || state.nodes.len() - remove.len() + layout.add_notes.len() > 2000
+        {
+            return Err("Expected a Draw document with at most 2,000 nodes".into());
+        }
+        let removing = |id: &str| remove.contains(id);
+        if state
+            .edges
+            .iter()
+            .any(|e| removing(&e.source) || removing(&e.target))
+            || state
+                .nodes
+                .iter()
+                .any(|n| n.parent_id.as_deref().is_some_and(removing))
+        {
+            return Err("Cannot remove a connected note".into());
+        }
+        let mut ids: HashSet<_> = state
+            .nodes
+            .iter()
+            .map(|n| n.id.as_ref())
+            .chain(state.edges.iter().map(|e| e.id.as_ref()))
+            .collect();
+        let mut removed = Vec::new();
+        for (index, n) in state
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| removing(&n.id))
+        {
+            if !n.id.starts_with("note-")
+                || kind(n) != "text"
+                || !notes::editable(n)
+                || !n.deletable
+                || n.parent_id.is_some()
+            {
+                return Err("Only standalone browser notes can be removed".into());
+            }
+            removed.push(index);
+        }
+        if removed.len() != remove.len() {
+            return Err("Unknown note".into());
+        }
+        let mut additions = Vec::new();
+        for draft in &layout.add_notes {
+            if !draft.id.starts_with("note-")
+                || draft.id.len() > 80
+                || !ids.insert(&draft.id)
+                || !valid_position(draft.position)
+                || !valid_size(draft.size)
+                || !valid_text(&draft.text)
+            {
+                return Err("Invalid or duplicate note".into());
+            }
+            let [w, h] = draft.size;
+            let mut note = card(&draft.id, &draft.text, "text")
+                .size(w, h)
+                .sketch(draft.sketch);
+            note.position = draft.position;
+            notes::fit(&mut note);
+            additions.push(note);
+        }
+        // Validate property edits against the original graph before installing the new nodes.
+        if remove.iter().any(|id| {
+            layout.positions.contains_key(id)
+                || layout.styles.contains_key(id)
+                || layout.labels.contains_key(id)
+        }) {
+            return Err("Cannot edit a removed note".into());
+        }
+        let remove = std::mem::take(&mut layout.remove_notes);
+        let mut changed = if layout.positions.is_empty()
+            && layout.styles.is_empty()
+            && layout.labels.is_empty()
+        {
+            Vec::new()
+        } else {
+            self.apply_properties(layout)?
+        };
+        let nodes = &mut self.state.nodes;
+        if !remove.is_empty() {
+            for index in &mut changed {
+                *index -= removed.partition_point(|i| *i < *index);
+            }
+            nodes.retain(|n| !remove.contains(n.id.as_ref()));
+        }
+        changed.extend(nodes.len()..nodes.len() + additions.len());
+        nodes.extend(additions);
+        self.state.rebuild_lookup();
+        Ok(changed)
+    }
+
+    fn apply_properties(&mut self, layout: Layout) -> Result<Vec<usize>, String> {
         let mut styles = layout.styles;
         let mut labels = layout.labels;
         let mut changed = Vec::new();
@@ -143,13 +278,8 @@ impl Diagram {
                 if self.board != Board::Architecture
                     || !notes::editable(node)
                     || (!note && (edit.text.contains(['\n', '\r']) || edit.size.is_some()))
-                    || edit
-                        .text
-                        .chars()
-                        .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
-                    || edit
-                        .size
-                        .is_some_and(|size| size.iter().any(|v| !(1.0..=1e6).contains(v)))
+                    || !valid_text(&edit.text)
+                    || edit.size.is_some_and(|s| !valid_size(s))
                 {
                     return Err(format!("Invalid label for {}", node.id));
                 }
@@ -160,10 +290,7 @@ impl Diagram {
             let Some(point) = positions.remove(node.id.as_ref()) else {
                 continue;
             };
-            if !node.draggable
-                || !(-1e6..=1e6).contains(&point.x)
-                || !(-1e6..=1e6).contains(&point.y)
-            {
+            if !node.draggable || !valid_position(point) {
                 return Err(format!("Invalid move for {}", node.id));
             }
             updates.push((index, point));
@@ -215,6 +342,52 @@ impl Diagram {
 mod tests {
     use super::*;
     use crate::spaces::architecture::formats::card;
+
+    #[test]
+    fn note_creation_and_undo_are_atomic_with_existing_edits() {
+        let state = FlowState::new(
+            vec![
+                card("note-old", "Old", "text"),
+                card("shape", "Title", "rectangle"),
+            ],
+            vec![],
+        );
+        let saved = Drawing::snapshot(&state, &Library::new()).encode().unwrap();
+        let mut diagram = Diagram::decode(Board::Architecture, saved.as_bytes()).unwrap();
+        let batch = json!({"revision":"test","positions":{},"labels":{"shape":{"text":"Updated"}},
+            "remove_notes":["note-old"],"add_notes":[{"id":"note-new","position":{"x":20,"y":30},"size":[160,44],"text":"One\nTwo\nThree","sketch":true}]});
+        let before = diagram.state.nodes.clone();
+        for id in ["note-old", "shape", "bad"] {
+            let mut invalid = batch.clone();
+            invalid["add_notes"][0]["id"] = json!(id);
+            assert!(
+                diagram
+                    .apply_layout(serde_json::from_value(invalid).unwrap())
+                    .is_err()
+            );
+            assert_eq!(diagram.state.nodes, before);
+        }
+        let indices = diagram
+            .apply_layout(serde_json::from_value(batch).unwrap())
+            .unwrap();
+        assert_eq!(indices, [0, 1]);
+        assert_eq!(diagram.state.nodes[0].label, "Updated");
+        let note = diagram.state.get_node(&"note-new".into()).unwrap();
+        assert_eq!(note.dimensions(), (160., 96.));
+        assert_eq!(note.position, FlowPoint::new(20., 30.));
+        assert!(diagram.state.get_node(&"note-old".into()).is_none());
+        diagram
+            .state
+            .edges
+            .push(gpui_flow::FlowEdge::new("link", "shape", "note-new"));
+        let remove = json!({"revision":"test","positions":{},"remove_notes":["note-new"]});
+        assert!(
+            diagram
+                .apply_layout(serde_json::from_value(remove).unwrap())
+                .is_err()
+        );
+        assert_eq!(diagram.state.nodes.len(), 2);
+    }
 
     #[test]
     fn draw_label_batch_preserves_details_and_fits_notes_before_routing() {
