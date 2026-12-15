@@ -14,6 +14,7 @@ mod mcp_evaluation;
 mod notes;
 pub(crate) mod paint;
 mod palette;
+mod recent;
 mod recognition;
 mod recovery;
 pub(crate) mod stencils;
@@ -57,6 +58,7 @@ enum LabelTarget {
     Edge(SharedString),
 }
 pub struct Architecture {
+    recent: recent::History,
     recovery: recovery::Recovery,
     file: canvas_file::Session,
     paint_channel: palette::Channel,
@@ -474,7 +476,7 @@ impl Architecture {
                         "Import SVG, PNG, ZIP or Visio",
                         false,
                         cx,
-                        |s, _, cx| s.open(true, cx),
+                        |s, _, cx| s.open(files::Source::Stencils, cx),
                     ))
                     .child(Input::new(&self.search).small());
                 let entries = &self.index;
@@ -538,7 +540,7 @@ impl Architecture {
                         "Import Visio stencils…",
                         false,
                         cx,
-                        |s, _, cx| s.open(true, cx),
+                        |s, _, cx| s.open(files::Source::Stencils, cx),
                     ));
                 }
             }
@@ -1137,6 +1139,7 @@ impl Dashboard for Architecture {
         })
         .detach();
         let mut space = Self {
+            recent: Default::default(),
             recovery: Default::default(),
             file: Default::default(),
             paint_channel: palette::Channel::Fill,
@@ -1174,6 +1177,7 @@ impl Dashboard for Architecture {
         };
         Self::load_packs(cx);
         space.find_recovery(cx);
+        space.update_recent(recent::Change::Load, cx);
         if stencils::cloud_path().is_ok_and(|p| p.exists()) {
             space.cloud(false, cx);
         }

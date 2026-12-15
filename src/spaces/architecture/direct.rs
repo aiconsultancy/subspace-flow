@@ -234,7 +234,7 @@ impl Architecture {
                         "Open file…",
                         false,
                         cx,
-                        |s, w, cx| s.switch_document(true, w, cx),
+                        |s, w, cx| s.switch_document(canvas_file::Destination::Picker, w, cx),
                     )),
             )
             .into_any_element()
