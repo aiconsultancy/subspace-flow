@@ -2,6 +2,9 @@ mod cloud;
 mod files;
 mod formats;
 mod inspector;
+pub(crate) mod mcp;
+#[cfg(test)]
+mod mcp_evaluation;
 mod paint;
 mod stencils;
 #[cfg(test)]
@@ -632,6 +635,7 @@ impl Render for Architecture {
     }
 }
 impl Dashboard for Architecture {
+    crate::mcp::register!(Architecture);
     const ID: &'static str = ID;
     const TITLE: &'static str = "Architecture";
     const DESCRIPTION: &'static str = "C4 and D2 diagrams, Visio stencils and cloud architecture";

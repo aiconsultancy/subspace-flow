@@ -12,9 +12,10 @@ use gpui_kit::{
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
 };
-pub(super) mod document;
+pub(crate) mod document;
 mod drop;
 mod insertion;
+pub(crate) mod mcp;
 
 use document::Document;
 use std::path::Path;
@@ -462,6 +463,7 @@ impl Render for BuilderSpace {
 }
 
 impl Dashboard for BuilderSpace {
+    crate::mcp::register!(Builder);
     const ID: &'static str = ID;
     const TITLE: &'static str = "Flow Builder";
     const DESCRIPTION: &'static str =

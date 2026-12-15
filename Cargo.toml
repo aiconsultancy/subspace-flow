@@ -1,7 +1,7 @@
 [package]
 name = "subspace-flow"
 default-run = "subspace-flow"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -12,6 +12,7 @@ default = []
 capture = ["subspace-framework/capture"]
 
 [dependencies]
+async-trait = "0.1"
 base64 = "0.22"
 d2-little = "0.7.1-1"
 dirs = "6"
