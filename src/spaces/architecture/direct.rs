@@ -1,8 +1,43 @@
 use super::*;
 use gpui_flow::{EdgeType, FlowEdge, MarkerType};
+use subspace_framework::dashboard::action::{self, Intent};
 
-pub(super) fn extend_flow(state: &mut FlowState) -> Option<SharedString> {
-    let source = state.nodes.iter().find(|n| n.selected)?;
+#[derive(Clone, Copy)]
+pub(super) enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+impl Direction {
+    pub(super) fn shortcut(key: &str) -> Option<Self> {
+        match key {
+            "enter" | "right" => Some(Self::Right),
+            "left" => Some(Self::Left),
+            "up" => Some(Self::Up),
+            "down" => Some(Self::Down),
+            _ => None,
+        }
+    }
+}
+pub(super) fn source_node(state: &FlowState) -> Option<&FlowNode> {
+    let mut nodes = state.nodes.iter().filter(|n| n.selected);
+    let n = nodes.next()?;
+    (state.interactive
+        && !n.hidden
+        && nodes.next().is_none()
+        && n.parent_id.is_none()
+        && formats::simple(kind(n))
+        && kind(n) != "text"
+        && n.stroke_points.is_empty()
+        && state.context_menu.is_none()
+        && state.drag_state.is_none()
+        && state.resize_state.is_none()
+        && state.selection_box.is_none())
+    .then_some(n)
+}
+pub(super) fn extend_flow(state: &mut FlowState, direction: Direction) -> Option<SharedString> {
+    let source = source_node(state)?;
     let (w, h) = source.dimensions();
     let id = state.unique_id("shape");
     let mut next = card(&id, "", kind(source)).size(w, h);
@@ -13,13 +48,24 @@ pub(super) fn extend_flow(state: &mut FlowState) -> Option<SharedString> {
     link.sketch = source.sketch;
     link.edge_type = EdgeType::Straight;
     link.marker_end = MarkerType::ArrowClosed;
-    insert(state, next);
+    insert_toward(state, next, direction);
     state.edges.push(link);
     Some(id)
 }
-use subspace_framework::dashboard::action::{self, Intent};
 
 impl Architecture {
+    pub(super) fn add_step(
+        &mut self,
+        direction: Direction,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut next = None;
+        self.edit(cx, |st| next = extend_flow(st, direction));
+        if let Some(id) = next {
+            self.begin_label(id, w, cx);
+        }
+    }
     pub(super) fn load_sample(&mut self, cx: &mut Context<Self>) {
         self.request += 1;
         self.tool = "select";
@@ -251,6 +297,10 @@ impl Architecture {
         let width = width.clamp(160., 380.).min(cw);
         let left = (x - width / 2.).clamp(0., (cw - width).max(0.));
         let top = (y - 17.).clamp(0., (ch - 34.).max(0.));
+        let show_next = matches!(&self.editing,Some(LabelTarget::Node(id)) if source_node(s).is_some_and(|n| n.id==*id))
+            && top + 64. < ch
+            && width >= 170.;
+        let t = flow_tokens(cx);
         Some(
             div()
                 .absolute()
@@ -265,6 +315,17 @@ impl Architecture {
                     cx.listener(|s, _, _, cx| s.commit_label(s.inline.read(cx).value(), cx)),
                 )
                 .child(Input::new(&self.inline))
+                .when(show_next, |el| {
+                    el.child(
+                        h_flex()
+                            .justify_center()
+                            .w_full()
+                            .py_1()
+                            .text_xs()
+                            .text_color(t.fg)
+                            .child("↵ Done     ⌘↵ Next step"),
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -285,6 +346,11 @@ impl Architecture {
         let frame = kind(n) == "Boundary";
         let editable = n.stroke_points.is_empty();
         let colors = !kind(n).starts_with("icon:");
+        let current = if !editable || frame {
+            n.stroke_color
+        } else {
+            Some(n.fill_color.unwrap_or_else(|| paint::color(kind(n))))
+        };
         let id = n.id.clone();
         let (left, top, right, bottom) = state.visible_nodes_bounds(true)?;
         let (x, y) = state.viewport.flow_to_screen(FlowPoint::new(left, top));
@@ -294,16 +360,15 @@ impl Architecture {
         if x + w * z < 0. || x > cw || y + h * z < 0. || y > ch {
             return None;
         }
-        let extend =
-            !multiple && n.parent_id.is_none() && formats::simple(kind(n)) && kind(n) != "text";
+        let extend = source_node(state).is_some();
         let width = if multiple {
-            338.
+            354.
         } else if extend || frame {
-            252.
+            350.
         } else if editable {
-            218.
+            264.
         } else {
-            184.
+            198.
         };
         let left = (x + (w * z - width) / 2.).clamp(8., (cw - width - 12.).max(8.));
         let top = if y > 126. {
@@ -326,34 +391,22 @@ impl Architecture {
             .p_1()
             .gap_1();
         if !multiple && editable {
-            bar = bar.child(
-                action::toolbar_button(
-                    "rename",
-                    IconName::TextCursorInput,
-                    "Edit label · Enter",
-                    (Intent::Neutral, false),
-                    cx,
-                )
-                .on_click(cx.listener(move |s, _, w, cx| s.begin_label(id.clone(), w, cx))),
-            );
+            bar = bar.child(Self::button(
+                "rename",
+                "Label ↵",
+                false,
+                cx,
+                move |s, w, cx| s.begin_label(id.clone(), w, cx),
+            ));
         }
         if extend {
-            bar = bar.child(
-                action::toolbar_button(
-                    "next-shape",
-                    IconName::Plus,
-                    "Add a connected shape to the right",
-                    (Intent::Neutral, false),
-                    cx,
-                )
-                .on_click(cx.listener(|s, _, w, cx| {
-                    let mut next = None;
-                    s.edit(cx, |state| next = extend_flow(state));
-                    if let Some(id) = next {
-                        s.begin_label(id, w, cx);
-                    }
-                })),
-            );
+            bar = bar.child(Self::button(
+                "next-shape",
+                "+ Next ⌘↵",
+                false,
+                cx,
+                |s, w, cx| s.add_step(Direction::Right, w, cx),
+            ));
         }
         if multiple || frame {
             bar = bar.child(tb(
@@ -382,11 +435,14 @@ impl Architecture {
             ));
         }
         if colors {
+            if editable || multiple {
+                bar = bar.child(div().w(px(1.)).h(px(18.)).bg(t.line));
+            }
             for (label, color) in [
-                ("Sky", 0xbad9ff),
-                ("Mint", 0xa6e8d0),
-                ("Honey", 0xffdf8c),
-                ("Coral", 0xffb9ac),
+                ("Sky", 0xdceaff),
+                ("Mint", 0xcaf1df),
+                ("Honey", 0xffedb5),
+                ("Coral", 0xfbd9d0),
                 ("Lilac", 0xd8c2ff),
             ] {
                 bar = bar.child(
@@ -399,6 +455,14 @@ impl Architecture {
                         .bg(rgb(color))
                         .border_1()
                         .border_color(t.line)
+                        .when(!multiple && current == Some(color), |el| {
+                            el.flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(rgb(0x263752))
+                                .text_xs()
+                                .child("✓")
+                        })
                         .cursor_pointer()
                         .hover(|el| el.border_color(t.fg_strong))
                         .on_click(cx.listener(move |s, _, w, cx| {
@@ -422,35 +486,36 @@ impl Architecture {
             }
         }
         Some(
-            bar.child(tb(
-                "duplicate-object",
-                IconName::Copy,
-                "",
-                "Duplicate",
-                false,
-                |s, cx| {
-                    s.edit(cx, |st| {
-                        if st.copy_selected() > 0 {
-                            st.paste_clipboard();
-                        }
-                    })
-                },
-                cx,
-            ))
-            .child(tb(
-                "delete-object",
-                IconName::Trash,
-                "",
-                "Delete",
-                false,
-                |s, cx| {
-                    s.edit(cx, |st| {
-                        st.delete_selected();
-                    })
-                },
-                cx,
-            ))
-            .into_any_element(),
+            bar.child(div().w(px(1.)).h(px(18.)).bg(t.line))
+                .child(tb(
+                    "duplicate-object",
+                    IconName::Copy,
+                    "",
+                    "Duplicate",
+                    false,
+                    |s, cx| {
+                        s.edit(cx, |st| {
+                            if st.copy_selected() > 0 {
+                                st.paste_clipboard();
+                            }
+                        })
+                    },
+                    cx,
+                ))
+                .child(tb(
+                    "delete-object",
+                    IconName::Trash,
+                    "",
+                    "Delete",
+                    false,
+                    |s, cx| {
+                        s.edit(cx, |st| {
+                            st.delete_selected();
+                        })
+                    },
+                    cx,
+                ))
+                .into_any_element(),
         )
     }
 }

@@ -113,20 +113,29 @@ fn fit(s: &mut FlowState) {
     s.fit_view(44., w, h - dock);
     s.viewport.y += dock;
 }
-fn insert(s: &mut FlowState, mut n: FlowNode) {
+fn insert(s: &mut FlowState, n: FlowNode) {
+    insert_toward(s, n, direct::Direction::Right);
+}
+fn insert_toward(s: &mut FlowState, mut n: FlowNode, direction: direct::Direction) {
     if !s.interactive {
         return;
     }
     let (w, h) = s.canvas_size().unwrap_or((920., 600.));
     let mid = s.viewport.screen_to_flow(w / 2., h / 2.);
     let (nw, nh) = n.dimensions();
-    let origin = s
-        .nodes
-        .iter()
-        .find(|n| n.selected)
-        .map_or(FlowPoint::new(mid.x - nw / 2., mid.y - nh / 2.), |old| {
-            FlowPoint::new(old.position.x + old.dimensions().0 + 64., old.position.y)
-        });
+    let origin = s.nodes.iter().find(|n| n.selected).map_or(
+        FlowPoint::new(mid.x - nw / 2., mid.y - nh / 2.),
+        |old| {
+            let (x, y) = (old.position.x, old.position.y);
+            let (ow, oh) = old.dimensions();
+            match direction {
+                direct::Direction::Right => FlowPoint::new(x + ow + 64., y),
+                direct::Direction::Left => FlowPoint::new(x - nw - 64., y),
+                direct::Direction::Up => FlowPoint::new(x, y - nh - 64.),
+                direct::Direction::Down => FlowPoint::new(x, y + oh + 64.),
+            }
+        },
+    );
     let mut p = origin;
     for _ in 0..=s.nodes.len() {
         let Some(hit) = s.nodes.iter().find(|a| {
@@ -139,14 +148,20 @@ fn insert(s: &mut FlowState, mut n: FlowNode) {
         }) else {
             break;
         };
-        p.y = hit.position.y + hit.dimensions().1 + 32.;
+        match direction {
+            direct::Direction::Up | direct::Direction::Down => {
+                p.x = hit.position.x + hit.dimensions().0 + 32.
+            }
+            _ => p.y = hit.position.y + hit.dimensions().1 + 32.,
+        }
     }
     n.position = p;
     place(s, n);
     let (x, y) = s.viewport.flow_to_screen(p);
-    if x < 0. || y < 0. || x + nw * s.viewport.zoom > w || y + nh * s.viewport.zoom > h {
-        fit(s);
-    }
+    let mut view = s.viewport;
+    view.x += x.clamp(16., (w - nw * view.zoom - 16.).max(16.)) - x;
+    view.y += y.clamp(84., (h - nh * view.zoom - 48.).max(84.)) - y;
+    s.set_viewport(view);
 }
 fn place(s: &mut FlowState, mut n: FlowNode) {
     if !s.nodes.is_empty() {
@@ -657,8 +672,35 @@ impl Render for Architecture {
         )
         .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
             let key = &event.keystroke;
+            if key.modifiers.platform
+                && !key.modifiers.alt
+                && !key.modifiers.shift
+                && !key.modifiers.control
+                && this.tool == "select"
+                && !this.space_pan
+                && this.drag.is_none()
+                && let Some(direction) = direct::Direction::shortcut(&key.key)
+                && (this.editing.is_none()
+                    || (key.key == "enter"
+                        && matches!(this.editing, Some(LabelTarget::Node(_)))
+                        && this.draft_text.is_none()))
+                && direct::source_node(this.core.state.read(cx)).is_some()
+            {
+                cx.stop_propagation();
+                if !event.is_held {
+                    if this.editing.is_some() {
+                        this.commit_label(this.inline.read(cx).value(), cx);
+                    }
+                    this.add_step(direction, w, cx);
+                }
+                return;
+            }
             if this.editing.is_some() {
-                if key.key == "escape" {
+                if key.key == "enter" && this.core.focus.is_focused(w) && !event.is_held {
+                    this.commit_label(this.inline.read(cx).value(), cx);
+                    w.focus(&this.core.flow.focus_handle(cx), cx);
+                    cx.stop_propagation();
+                } else if key.key == "escape" {
                     this.editing = None;
                     this.draft_text = None;
                     w.focus(&this.core.flow.focus_handle(cx), cx);
@@ -691,6 +733,22 @@ impl Render for Architecture {
                     cx.notify();
                 });
                 this.select_tool("select", w, cx);
+                cx.stop_propagation();
+            } else if key.key == "enter"
+                && matches!(this.tool, "rectangle" | "diamond" | "ellipse" | "triangle")
+                && this.drag.is_none()
+                && !event.is_held
+            {
+                let mut next = None;
+                this.edit(cx, |st| {
+                    let id = st.unique_id("shape");
+                    insert(st, card(&id, "", this.tool).sketch(this.empty_sketch));
+                    next = Some(id);
+                });
+                if let Some(id) = next {
+                    this.select_tool("select", w, cx);
+                    this.begin_label(id, w, cx);
+                }
                 cx.stop_propagation();
             } else if key.key == "enter" || key.key == "f2" {
                 if let Some(id) = this.core.state.read(cx).selected_node_id() {
@@ -965,6 +1023,11 @@ impl Dashboard for Architecture {
                 KeyHelp::new("H / Hold Space", "Pan the canvas"),
                 KeyHelp::new("Shift / Option", "Resize proportionally / bypass snapping"),
                 KeyHelp::new("Enter / F2", "Edit selected label on canvas"),
+                KeyHelp::new("Shape key, Enter", "Place a shape and type its label"),
+                KeyHelp::new(
+                    "⌘Enter / ⌘Arrow",
+                    "Add a connected step to the right / in a direction",
+                ),
                 KeyHelp::new(
                     "Right-click",
                     "Show actions for a shape, connection or canvas",

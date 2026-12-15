@@ -10,7 +10,9 @@ Run `cargo run --bin subspace-diagrams` for Draw and Mind Map. `cargo run --bin 
 |---|---|---|---|---|---|---|---|---|
 | V / Esc | R | D | O | Y | A | L | T | P |
 
-Double-click a shape or press Enter or F2 on a selection to edit its label. Press Enter or click away to commit, or Escape to cancel. Use **+** above a shape to add a connected step and type its label. Drag an arrow or line between shapes to link them, or draw it on open canvas as a separate object. Right-click a connection to remove it without deleting either shape.
+To draw a flow from the keyboard, press **R** then **Enter**, type `Receive`, press **⌘Enter**, type `Validate`, press **⌘Enter**, type `Dispatch`, then press **Enter**. Each new step inherits the shape and colours of the previous one. With a single basic shape selected, use **⌘** plus an arrow key to branch in that direction, or click **+ Next** to continue right.
+
+Double-click a shape or press Enter or F2 on a selection to edit its label. Press Enter or click away to commit, or Escape to cancel. Drag an arrow or line from a shape toward another. Both shapes get an outline when the connection will attach. Release on open canvas for a loose stroke. Right-click a connection to remove it without deleting either shape.
 
 In Select mode, drag across empty canvas to select several shapes. **Row** aligns their tops and spaces them evenly. Press **H** for the hand tool or hold **Space** to pan temporarily. **V** returns to Select.
 
