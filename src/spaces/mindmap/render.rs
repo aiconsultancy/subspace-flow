@@ -107,6 +107,11 @@ pub fn render_node(node: &FlowNode, state: &Entity<FlowState>, cx: &App) -> AnyE
                 FontWeight::MEDIUM
             })
             .text_color(rgb(palette.ink))
+            .when(node.sketch, |el| {
+                el.font_family("Kalam")
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(scaled(if palette.is_root { 20. } else { 17. }))
+            })
             .child(label),
     );
 

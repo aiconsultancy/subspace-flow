@@ -1,0 +1,94 @@
+use super::*;
+use std::fmt::Write as _;
+
+pub fn stroke(id: &str, tool: &str, samples: &[FlowPoint]) -> FlowNode {
+    let first = samples[0];
+    let (mut x, mut y, mut right, mut bottom) = (first.x, first.y, first.x, first.y);
+    for p in samples {
+        x = x.min(p.x);
+        y = y.min(p.y);
+        right = right.max(p.x);
+        bottom = bottom.max(p.y);
+    }
+    let pad = if tool == "arrow" { 10. } else { 4. };
+    let (width, height) = (right - x + pad * 2., bottom - y + pad * 2.);
+    let mut n = FlowNode::new(id, x - pad, y - pad)
+        .size(width, height)
+        .node_type(tool)
+        .resizable(true)
+        .min_size(8., 8.);
+    n.connectable = false;
+    n.stroke_points = samples
+        .iter()
+        .map(|p| FlowPoint::new((p.x - x + pad) / width, (p.y - y + pad) / height))
+        .collect();
+    n
+}
+
+pub fn render(n: &FlowNode, default: u32) -> String {
+    let (w, h) = n.dimensions();
+    let color = n.stroke_color.unwrap_or(default);
+    let mut pts = n.stroke_points.iter().map(|p| (p.x * w, p.y * h));
+    let Some((x, y)) = pts.next() else {
+        return String::new();
+    };
+    let mut d = format!("M{x:.2} {y:.2}");
+    let mut last = (x, y);
+    for (u, v) in pts {
+        let (a, b) = last;
+        write!(d, "Q{a:.2} {b:.2} {:.2} {:.2}", (a + u) / 2., (b + v) / 2.).unwrap();
+        last = (u, v);
+    }
+    let (u, v) = last;
+    write!(d, "L{u:.2} {v:.2}").unwrap();
+    if kind(n) == "arrow" {
+        let angle = (v - y).atan2(u - x);
+        let len = ((v - y).hypot(u - x) * 0.4).min(14.);
+        for delta in [0.48, -0.48] {
+            write!(
+                d,
+                "M{u:.2} {v:.2}l{:.2} {:.2}",
+                -len * (angle + delta).cos(),
+                -len * (angle + delta).sin()
+            )
+            .unwrap();
+        }
+    }
+    if n.sketch && kind(n) != "pencil" {
+        return sketch::contour(&d, "none", color, &n.id);
+    }
+    format!(
+        r##"<path d="{d}" fill="none" stroke="#{color:06x}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>"##
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stroke;
+    use crate::spaces::architecture::{formats::Drawing, stencils::Library};
+    use gpui_flow::{FlowPoint, FlowState};
+
+    #[test]
+    fn reverse_stroke_survives_move_resize_and_reopen() {
+        let mut n = stroke(
+            "p",
+            "pencil",
+            &[
+                FlowPoint::new(90., 90.),
+                FlowPoint::new(2., 8.),
+                FlowPoint::new(60., 38.),
+            ],
+        );
+        let before = super::render(&n, 0);
+        n.position.x += 80.;
+        assert_eq!(before, super::render(&n, 0));
+        n.width = Some(220.);
+        let resized = super::render(&n, 0);
+        assert_ne!(before, resized);
+        let bytes = Drawing::snapshot(&FlowState::new(vec![n], vec![]), &Library::new())
+            .encode()
+            .unwrap();
+        let (doc, _) = Drawing::decode(bytes.as_bytes()).unwrap();
+        assert_eq!(resized, super::render(&doc.nodes[0], 0));
+    }
+}

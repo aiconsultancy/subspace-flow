@@ -1,6 +1,8 @@
 mod cloud;
+mod direct;
 mod files;
 pub(crate) mod formats;
+mod ink;
 mod inspector;
 pub(crate) mod mcp;
 #[cfg(test)]
@@ -42,6 +44,11 @@ enum Pane {
     Source,
 }
 pub struct Architecture {
+    pen: Vec<FlowPoint>,
+    inline: Entity<InputState>,
+    editing: Option<SharedString>,
+    draft_text: Option<FlowNode>,
+    keep_tool: bool,
     tool: &'static str,
     drag: Option<(FlowPoint, FlowPoint)>,
     empty_sketch: bool,
@@ -97,7 +104,9 @@ fn target(s: &FlowState) -> Option<(bool, SharedString, SharedString)> {
 }
 fn fit(s: &mut FlowState) {
     let (w, h) = s.canvas_size().unwrap_or((920., 600.));
-    s.fit_view(44., w, h);
+    let dock = 68_f32.min(h / 3.);
+    s.fit_view(44., w, h - dock);
+    s.viewport.y += dock;
 }
 fn insert(s: &mut FlowState, mut n: FlowNode) {
     if !s.interactive {
@@ -620,12 +629,29 @@ impl Render for Architecture {
         )
         .relative()
         .track_focus(&self.core.focus)
+        .key_context(subspace_framework::dashboard::RAW_KEYS_CONTEXT)
+        .when(
+            self.core.state.read(cx).nodes.is_empty()
+                && self.tool == "select"
+                && self.editing.is_none(),
+            |el| el.child(self.welcome(cx)),
+        )
         .when(
             self.tool != "select" && self.core.state.read(cx).interactive,
             |el| el.child(self.drawing_layer(cx)),
         )
         .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
             let key = &event.keystroke;
+            if this.editing.is_some() {
+                if key.key == "escape" {
+                    this.editing = None;
+                    this.draft_text = None;
+                    w.focus(&this.core.flow.focus_handle(cx), cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                return;
+            }
             if key.modifiers.platform
                 || key.modifiers.control
                 || key.modifiers.alt
@@ -633,13 +659,23 @@ impl Render for Architecture {
             {
                 return;
             }
-            if let Some(tool) = tools::shortcut(&key.key) {
+            if key.key == "enter" || key.key == "f2" {
+                if let Some(id) = this.core.state.read(cx).selected_node_id() {
+                    this.begin_label(id, w, cx);
+                    cx.stop_propagation();
+                }
+            } else if let Some(tool) = tools::shortcut(&key.key) {
                 cx.stop_propagation();
                 if !event.is_held {
                     this.select_tool(tool, w, cx);
                 }
             }
         }))
+        .when_some(self.inline_editor(cx), |el, editor| el.child(editor))
+        .when(self.editing.is_none() && self.tool == "select", |el| {
+            el.when_some(self.selection_bar(cx), |el, bar| el.child(bar))
+        })
+        .child(self.dock(cx))
         .id("drawing")
         .on_drop(cx.listener(|this, d: &ShapeDrag, w, cx| {
             let mouse = w.mouse_position();
@@ -687,16 +723,34 @@ impl Dashboard for Architecture {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let lib = Rc::new(RefCell::new(Library::new()));
         let library = lib.clone();
-        let graph = formats::parse(SAMPLE).expect("valid bundled C4");
+        let owner = cx.weak_entity();
         let core = FlowSpaceCore::new_fit(
-            graph.nodes,
-            graph.edges,
+            vec![],
+            vec![],
             move |g, state| {
                 let state = state.clone();
                 g.no_node_chrome()
+                    .quiet_ports()
                     .context_menu(|menu, state, _, cx| tools::context(menu, state, cx))
                     .default_renderer(move |n, _, cx| {
-                        paint::node(n, &lib.borrow(), state.read(cx).viewport.zoom, cx)
+                        let id = n.id.clone();
+                        let owner = owner.clone();
+                        div()
+                            .size_full()
+                            .child(paint::node(
+                                n,
+                                &lib.borrow(),
+                                state.read(cx).viewport.zoom,
+                                cx,
+                            ))
+                            .on_mouse_down(MouseButton::Left, move |e, w, cx| {
+                                if e.click_count == 2 {
+                                    let _ =
+                                        owner.update(cx, |s, cx| s.begin_label(id.clone(), w, cx));
+                                    cx.stop_propagation();
+                                }
+                            })
+                            .into_any_element()
                     })
                     .on_connect(|_, id, s| {
                         let sketch = sketch::active(s);
@@ -709,13 +763,18 @@ impl Dashboard for Architecture {
             },
             cx,
         );
-        let state = core.state.clone();
-        window.on_next_frame(move |_, cx| {
-            state.update(cx, |s, cx| {
-                fit(s);
-                cx.notify();
-            })
-        });
+        let inline = cx.new(|cx| InputState::new(window, cx).placeholder("Label"));
+        cx.subscribe_in(&inline, window, |s, input, event: &InputEvent, w, cx| {
+            if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. })
+                && s.editing.is_some()
+            {
+                s.commit_label(input.read(cx).value(), cx);
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    w.focus(&s.core.flow.focus_handle(cx), cx);
+                }
+            }
+        })
+        .detach();
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search AWS, Azure, SQL…"));
         cx.subscribe(&search, |s, _, event: &InputEvent, cx| {
@@ -727,9 +786,14 @@ impl Dashboard for Architecture {
         .detach();
         cx.observe(&core.state, |_, _, cx| cx.notify()).detach();
         let mut space = Self {
+            inline,
+            editing: None,
+            draft_text: None,
+            pen: Vec::new(),
+            keep_tool: false,
             tool: "select",
             drag: None,
-            empty_sketch: false,
+            empty_sketch: true,
             show_library: false,
             core,
             library,
@@ -737,18 +801,14 @@ impl Dashboard for Architecture {
             search,
             page: 0,
             label: cx.new(|cx| TextareaState::new(window, cx).rows(3)),
-            source: cx.new(|cx| {
-                TextareaState::new(window, cx)
-                    .rows(16)
-                    .default_value(SAMPLE)
-            }),
+            source: cx.new(|cx| TextareaState::new(window, cx).rows(16)),
             target: None,
             pending_source: None,
             toast: "Click to insert or drag a shape onto the canvas.".into(),
             installing: false,
             installed: false,
             request: 0,
-            properties: window.viewport_size().width.as_f32() >= 1100.,
+            properties: false,
             packs: vec![],
             index: vec![],
             refresh: false,
@@ -766,8 +826,6 @@ impl Dashboard for Architecture {
     ) -> Option<AnyElement> {
         let sketch = self.sketch_on(cx);
         let compact = window.viewport_size().width.as_f32() < 1100.;
-        let t = flow_tokens(cx);
-        let divider = || div().mx_1().w(px(1.)).h(px(16.)).bg(t.line);
         let bar = h_flex()
             .items_center()
             .gap_1()
@@ -792,9 +850,6 @@ impl Dashboard for Architecture {
                 },
                 cx,
             ))
-            .child(divider())
-            .children(self.tools(cx))
-            .child(divider())
             .child(tb(
                 "arch-sketch",
                 IconName::Palette,
@@ -840,6 +895,8 @@ impl Dashboard for Architecture {
                 KeyHelp::new("R / D / O / Y", "Rectangle / diamond / ellipse / triangle"),
                 KeyHelp::new("A / L", "Drag between shapes for an arrow / line"),
                 KeyHelp::new("T", "Place text"),
+                KeyHelp::new("P", "Draw freehand"),
+                KeyHelp::new("Enter / F2", "Edit selected label on canvas"),
                 KeyHelp::new(
                     "Right-click",
                     "Show actions for a shape, connection or canvas",
@@ -860,8 +917,6 @@ impl Dashboard for Architecture {
         self.core.status(cx)
     }
     fn reload(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.request += 1;
-        self.pending_source = Some(SAMPLE.into());
-        self.replace(formats::parse(SAMPLE).unwrap(), Library::new(), false, cx);
+        Self::load_packs(cx);
     }
 }

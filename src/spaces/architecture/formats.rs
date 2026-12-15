@@ -155,6 +155,13 @@ fn validate(graph: &Document) -> Result<(), String> {
     }
     graph.validate()?;
     for n in &graph.nodes {
+        if n.stroke_points.len() > 4096
+            || n.stroke_points
+                .iter()
+                .any(|p| !(0.0..=1.0).contains(&p.x) || !(0.0..=1.0).contains(&p.y))
+        {
+            return Err("Drawing strokes require at most 4096 points inside the shape".into());
+        }
         let mut parent = n.parent_id.as_ref();
         for depth in 0..=32 {
             let Some(id) = parent else {

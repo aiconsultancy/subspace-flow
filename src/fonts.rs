@@ -8,52 +8,80 @@ const JETBRAINS_MONO: &str = "JetBrains Mono";
 pub fn bundled() -> &'static [BundledFont] {
     const FONTS: &[BundledFont] = &[
         BundledFont::new(
-            INTER,
-            include_bytes!("../../subspace/main/subspace-desktop/products/subspace/assets/fonts/Inter-Regular.ttf"),
+            "Kalam",
+            include_bytes!("../assets/fonts/kalam/Kalam-Regular.ttf"),
         ),
         BundledFont::new(
             INTER,
-            include_bytes!("../../subspace/main/subspace-desktop/products/subspace/assets/fonts/Inter-Italic.ttf"),
+            include_bytes!(
+                "../../subspace/main/subspace-desktop/products/subspace/assets/fonts/Inter-Regular.ttf"
+            ),
         ),
         BundledFont::new(
             INTER,
-            include_bytes!("../../subspace/main/subspace-desktop/products/subspace/assets/fonts/Inter-Medium.ttf"),
+            include_bytes!(
+                "../../subspace/main/subspace-desktop/products/subspace/assets/fonts/Inter-Italic.ttf"
+            ),
         ),
         BundledFont::new(
             INTER,
-            include_bytes!("../../subspace/main/subspace-desktop/products/subspace/assets/fonts/Inter-SemiBold.ttf"),
+            include_bytes!(
+                "../../subspace/main/subspace-desktop/products/subspace/assets/fonts/Inter-Medium.ttf"
+            ),
         ),
         BundledFont::new(
             INTER,
-            include_bytes!("../../subspace/main/subspace-desktop/products/subspace/assets/fonts/Inter-Bold.ttf"),
+            include_bytes!(
+                "../../subspace/main/subspace-desktop/products/subspace/assets/fonts/Inter-SemiBold.ttf"
+            ),
         ),
         BundledFont::new(
             INTER,
-            include_bytes!("../../subspace/main/subspace-desktop/products/subspace/assets/fonts/Inter-BoldItalic.ttf"),
+            include_bytes!(
+                "../../subspace/main/subspace-desktop/products/subspace/assets/fonts/Inter-Bold.ttf"
+            ),
+        ),
+        BundledFont::new(
+            INTER,
+            include_bytes!(
+                "../../subspace/main/subspace-desktop/products/subspace/assets/fonts/Inter-BoldItalic.ttf"
+            ),
         ),
         BundledFont::new(
             JETBRAINS_MONO,
-            include_bytes!("../../subspace/main/subspace-desktop/products/subspace/assets/fonts/JetBrainsMono-Regular.ttf"),
+            include_bytes!(
+                "../../subspace/main/subspace-desktop/products/subspace/assets/fonts/JetBrainsMono-Regular.ttf"
+            ),
         ),
         BundledFont::new(
             JETBRAINS_MONO,
-            include_bytes!("../../subspace/main/subspace-desktop/products/subspace/assets/fonts/JetBrainsMono-Italic.ttf"),
+            include_bytes!(
+                "../../subspace/main/subspace-desktop/products/subspace/assets/fonts/JetBrainsMono-Italic.ttf"
+            ),
         ),
         BundledFont::new(
             JETBRAINS_MONO,
-            include_bytes!("../../subspace/main/subspace-desktop/products/subspace/assets/fonts/JetBrainsMono-Medium.ttf"),
+            include_bytes!(
+                "../../subspace/main/subspace-desktop/products/subspace/assets/fonts/JetBrainsMono-Medium.ttf"
+            ),
         ),
         BundledFont::new(
             JETBRAINS_MONO,
-            include_bytes!("../../subspace/main/subspace-desktop/products/subspace/assets/fonts/JetBrainsMono-SemiBold.ttf"),
+            include_bytes!(
+                "../../subspace/main/subspace-desktop/products/subspace/assets/fonts/JetBrainsMono-SemiBold.ttf"
+            ),
         ),
         BundledFont::new(
             JETBRAINS_MONO,
-            include_bytes!("../../subspace/main/subspace-desktop/products/subspace/assets/fonts/JetBrainsMono-Bold.ttf"),
+            include_bytes!(
+                "../../subspace/main/subspace-desktop/products/subspace/assets/fonts/JetBrainsMono-Bold.ttf"
+            ),
         ),
         BundledFont::new(
             JETBRAINS_MONO,
-            include_bytes!("../../subspace/main/subspace-desktop/products/subspace/assets/fonts/JetBrainsMono-BoldItalic.ttf"),
+            include_bytes!(
+                "../../subspace/main/subspace-desktop/products/subspace/assets/fonts/JetBrainsMono-BoldItalic.ttf"
+            ),
         ),
     ];
     FONTS

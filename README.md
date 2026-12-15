@@ -4,11 +4,13 @@
 
 Run `cargo run --bin subspace-diagrams` for Draw and Mind Map. `cargo run --bin subspace-flow` opens the full example gallery. Both binaries share the editors and installed shape libraries.
 
-In **Draw**, choose **File → New drawing** for an empty canvas. Pick a tool, then click to place a default shape or drag to set its size. The tool returns to Select after one drawing. Drag an arrow or line from one object to another. Right-click a connection to remove it without deleting either object.
+**Draw** opens on a blank canvas. Choose **Try an example** for an editable C4 drawing. Click to place a shape or drag to size it. Hold Shift for equal sides or to snap a line to 45° increments. The padlock on the tool strip keeps a tool active. Pencil stays active until you switch tools.
 
-| Select | Rectangle | Diamond | Ellipse | Triangle | Arrow | Line | Text |
-|---|---|---|---|---|---|---|---|
-| V / Esc | R | D | O | Y | A | L | T |
+| Select | Rectangle | Diamond | Ellipse | Triangle | Arrow | Line | Text | Pencil |
+|---|---|---|---|---|---|---|---|---|
+| V / Esc | R | D | O | Y | A | L | T | P |
+
+Double-click a shape or press Enter or F2 on a selection to edit its label. Press Enter or click away to commit, or Escape to cancel. Use **+** above a shape to add a connected step and type its label. Drag an arrow or line between shapes to link them, or draw it on open canvas as a separate object. Right-click a connection to remove it without deleting either shape.
 
 **Shapes** opens the C4, Visio and cloud libraries. Use the **Inspector** to change labels, colors, alignment and routing. **File → Export** offers SVG, Mermaid C4 and D2. The API board ID for Draw is `architecture`.
 

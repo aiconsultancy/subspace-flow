@@ -92,6 +92,16 @@ pub fn node(n: &FlowNode, lib: &Library, zoom: f32, cx: &App) -> AnyElement {
     let t = flow_tokens(cx);
     let k = kind(n);
     let label = n.label.lines().next().unwrap_or("").to_owned();
+    if !n.stroke_points.is_empty() {
+        let (w, h) = n.dimensions();
+        return sketch::image(
+            w,
+            h,
+            super::ink::render(n, crate::flow_space::hsla_to_u32(t.fg_strong)),
+        )
+        .size_full()
+        .into_any_element();
+    }
     let z = zoom.clamp(0.5, 1.4);
     let text = div()
         .text_size(px(if n.stroke_color.is_some() {
@@ -101,6 +111,12 @@ pub fn node(n: &FlowNode, lib: &Library, zoom: f32, cx: &App) -> AnyElement {
         }))
         .line_height(px(17. * z))
         .font_weight(FontWeight::SEMIBOLD)
+        .when(n.sketch && !lib.contains_key(k), |el| {
+            el.font_family("Kalam")
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(if k == "text" { 22. } else { 17. } * z))
+                .line_height(px(22. * z))
+        })
         .truncate()
         .child(label);
     let base = v_flex().size_full().relative().overflow_hidden();
@@ -257,7 +273,9 @@ pub(crate) fn fragment(n: &FlowNode, lib: &Library) -> String {
     let k = kind(n);
     let text = escape(n.label.lines().next().unwrap_or(""));
     let cx = w / 2.;
-    let content = if k == "Boundary" {
+    let content = if !n.stroke_points.is_empty() {
+        super::ink::render(n, 0x273449)
+    } else if k == "Boundary" {
         let stroke = n.stroke_color.unwrap_or(0x72859b);
         let frame = if n.sketch {
             sketch::frame(w, h, "none", stroke, &n.id)
@@ -318,5 +336,10 @@ pub(crate) fn fragment(n: &FlowNode, lib: &Library) -> String {
             cy + 14
         )
     };
-    format!(r#"<g transform="translate({x} {y})">{content}</g>"#)
+    let font = if n.sketch && !lib.contains_key(k) {
+        r#" font-family="Kalam, Chalkboard SE, cursive" font-size="17""#
+    } else {
+        ""
+    };
+    format!(r#"<g transform="translate({x} {y})"{font}>{content}</g>"#)
 }
