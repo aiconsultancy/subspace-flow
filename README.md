@@ -40,6 +40,10 @@ In Mind Map, right-click a topic to edit its branches. **Tidy** lays out the tre
 
 **Sketch** switches between precise and hand-drawn outlines and connectors. It keeps text and service artwork sharp. JSON preserves the style and SVG includes the pen strokes.
 
+In Draw, **⌘S** saves the current JSON drawing. Choose a location the first time. **⇧⌘S** or **File → Save As** saves a separate copy and makes it the current drawing. The toolbar shows the filename and whether you have unsaved changes. Hover over the name for the full path.
+
+If the file changes on disk, Draw stops the save so you can keep your edits with **Save As**. Opening an SVG, D2 or C4 file creates an untitled drawing. Use **File → Export** to write those formats.
+
 ### Create diagrams over MCP
 
 For the macOS app, use `/Applications/Subspace Diagrams.app/Contents/MacOS/subspace-diagrams` as the MCP command and `["mcp"]` as its arguments. The full `subspace-flow mcp` build also includes Flow Builder. To restrict the server to one board, append `--board architecture`, `--board mindmap` or `--board builder`.
