@@ -1,0 +1,5 @@
+{
+  "title": "Draw · Start a note in Flexoki Light",
+  "crop": [640, 490, 1960, 1110],
+  "panels": [{"image":"light-before.png"},{"image":"light-after.png"}]
+}

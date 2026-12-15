@@ -1,0 +1,5 @@
+{
+  "title": "Draw · Double-click blank canvas to type",
+  "crop": [640, 490, 1960, 1110],
+  "panels": [{"image":"before.png"},{"image":"after.png"}]
+}

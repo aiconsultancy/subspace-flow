@@ -14,7 +14,9 @@ To draw a flow from the keyboard, press **R** then **Enter**, type `Receive`, pr
 
 Select a single ungrouped basic shape to see four round arrows. Click one to add a connected step on that side and type its label. Right-click the arrow to choose a rectangle, diamond, ellipse or triangle. Drag it onto an existing shape to connect the two. Releasing over empty space cancels the connection.
 
-Double-click a shape or press Enter or F2 on a selection to edit its label. Press Enter or click away to commit, or Escape to cancel. Drag an arrow or line from a shape toward another. Both shapes get an outline when the connection will attach. Release on open canvas for a loose stroke. Right-click a connection to remove it without deleting either shape.
+In Select mode, double-click blank canvas to type a note. Press Enter or click away to save it. Escape discards the draft. A longer note widens its box around the original centre. Double-click a shape or press Enter or F2 on a selection to replace its label.
+
+Drag an arrow or line from a shape toward another. Both shapes get an outline when the connection will attach. Release on open canvas for a loose stroke. Right-click a connection to remove it without deleting either shape.
 
 To insert a decision, press **D** and click a connector where there’s room for the diamond. You can also centre a new shape or a library item on a link. Both links inherit the original styling, and the incoming link keeps the label. Hold **Option** to place an independent shape. Links with manual bends stay intact.
 

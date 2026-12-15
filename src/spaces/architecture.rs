@@ -676,6 +676,28 @@ impl Render for Architecture {
                 && self.core.state.read(cx).interactive,
             |el| el.child(self.drawing_layer(window.modifiers().alt, cx)),
         )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                // Only a press on empty graph space starts a marquee.
+                if e.click_count == 2
+                    && e.modifiers == Modifiers::default()
+                    && s.tool == "select"
+                    && !s.space_pan
+                    && s.editing.is_none()
+                    && s.core.state.read(cx).interactive
+                    && s.core.state.read(cx).selection_box.is_some()
+                {
+                    s.core.state.update(cx, |st, cx| {
+                        st.selection_box = None;
+                        cx.notify();
+                    });
+                    let p = s.point(e.position, cx);
+                    s.start_text(p, p, w, cx);
+                    cx.stop_propagation();
+                }
+            }),
+        )
         .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
             let key = &event.keystroke;
             if this.branch.is_some() {
@@ -703,7 +725,7 @@ impl Render for Architecture {
                 cx.stop_propagation();
                 if !event.is_held {
                     if this.editing.is_some() {
-                        this.commit_label(this.inline.read(cx).value(), cx);
+                        this.commit_label(this.inline.read(cx).value(), w, cx);
                     }
                     this.add_step(direction, w, cx);
                 }
@@ -711,7 +733,7 @@ impl Render for Architecture {
             }
             if this.editing.is_some() {
                 if key.key == "enter" && this.core.focus.is_focused(w) && !event.is_held {
-                    this.commit_label(this.inline.read(cx).value(), cx);
+                    this.commit_label(this.inline.read(cx).value(), w, cx);
                     w.focus(&this.core.flow.focus_handle(cx), cx);
                     cx.stop_propagation();
                 } else if key.key == "escape" {
@@ -924,7 +946,7 @@ impl Dashboard for Architecture {
             if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. })
                 && s.editing.is_some()
             {
-                s.commit_label(input.read(cx).value(), cx);
+                s.commit_label(input.read(cx).value(), w, cx);
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     w.focus(&s.core.flow.focus_handle(cx), cx);
                 }
@@ -1053,7 +1075,7 @@ impl Dashboard for Architecture {
                 KeyHelp::new("V / Esc", "Select or cancel drawing"),
                 KeyHelp::new("R / D / O / Y", "Rectangle / diamond / ellipse / triangle"),
                 KeyHelp::new("A / L", "Drag between shapes for an arrow / line"),
-                KeyHelp::new("T", "Place text"),
+                KeyHelp::new("T", "Place text or double-click blank canvas"),
                 KeyHelp::new(
                     "P",
                     "Draw freehand · Pause on a loop to shape it · Option keeps ink",
