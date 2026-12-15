@@ -55,6 +55,17 @@ function connections(svg) {
   lines.src = image(svg);
 }
 
+function artwork(button, src) {
+  let img = button.firstChild;
+  if (!(img instanceof HTMLImageElement)) {
+    img = new Image();
+    img.alt = "";
+    img.draggable = false;
+    button.replaceChildren(img);
+  }
+  img.src = src;
+}
+
 function mount(node) {
   const button = document.createElement("button");
   button.className = "node";
@@ -69,12 +80,10 @@ function mount(node) {
     height: `${node.height}px`,
     zIndex: node.z,
   });
-  if (node.asset || node.symbol) {
-    const img = new Image();
-    img.alt = "";
-    img.draggable = false;
-    img.src = node.asset ? graph.assets[node.asset] : image(node.symbol);
-    button.append(img);
+  if (node.kind === "text" && node.editableLabel && !node.symbol) {
+    button.textContent = node.label;
+  } else if (node.asset || node.symbol) {
+    artwork(button, node.asset ? graph.assets[node.asset] : image(node.symbol));
     if (node.asset) {
       button.classList.add("icon");
       const label = document.createElement("span");
@@ -158,10 +167,16 @@ function snapshot(nodes) {
 }
 
 function changes() {
+  const added = new Set(graph.nodes);
+  const remove_notes = [];
   const positions = Object.create(null),
     labels = Object.create(null),
     styles = Object.create(null);
   for (const { n, x, y, width, height, label, appearance } of original) {
+    if (!added.delete(n)) {
+      remove_notes.push(n.id);
+      continue;
+    }
     if (n.x !== x || n.y !== y) positions[n.id] = { x: n.x, y: n.y };
     if (n.label !== label || n.width !== width || n.height !== height) {
       labels[n.id] = { text: editableText(n) };
@@ -173,7 +188,14 @@ function changes() {
     )
       styles[n.id] = n.appearance;
   }
-  return { positions, styles, labels };
+  const add_notes = Array.from(added, (n) => ({
+    id: n.id,
+    position: { x: n.x, y: n.y },
+    size: [n.width, n.height],
+    text: n.label,
+    sketch: n.sketch,
+  }));
+  return { positions, styles, labels, add_notes, remove_notes };
 }
 
 function dirty(edits) {
@@ -184,13 +206,40 @@ function editableText(n) {
   return n.kind === "text" ? n.label : n.label.split("\n", 1)[0];
 }
 
-function editLabel(n) {
+function newNote(e) {
+  const box = canvas.getBoundingClientRect();
+  const width = 160,
+    height = 44;
+  const n = {
+    id: `note-${crypto.randomUUID()}`,
+    kind: "text",
+    label: "",
+    x: (e.clientX - box.left - tx) / zoom - width / 2,
+    y: (e.clientY - box.top - ty) / zoom - height / 2,
+    width,
+    height,
+    z: 0,
+    sketch: graph.nodes[0]?.sketch ?? true,
+    draggable: true,
+    editableLabel: true,
+  };
+  mount(n);
+  editLabel(n, true);
+}
+
+function unmount(n) {
+  buttons.get(n.id).remove();
+  buttons.delete(n.id);
+}
+
+function editLabel(n, draft = false) {
   if (!n?.editableLabel || editor || saving || drag || brushing || conflict)
     return;
   const button = buttons.get(n.id);
   const note = n.kind === "text";
   const field = document.createElement(note ? "textarea" : "input");
   field.id = "label-editor";
+  if (draft) field.placeholder = "Type a note";
   field.setAttribute("aria-label", note ? "Note text" : "Shape label");
   field.value = editableText(n);
   const box = button.getBoundingClientRect();
@@ -213,11 +262,24 @@ function editLabel(n) {
     editor = null;
     field.remove();
     button.classList.remove("editing");
+    if (draft && (!commit || !field.value.trim())) {
+      unmount(n);
+      if (focus) canvas.focus({ preventScroll: true });
+      controls();
+      return;
+    }
     if (focus) button.focus({ preventScroll: true });
     if (commit && field.value !== editableText(n)) {
       const group = snapshot([n]);
       n.label = field.value + n.label.slice(editableText(n).length);
-      record(group);
+      if (draft) {
+        graph.nodes.push(n);
+        button.textContent = n.label;
+        button.setAttribute("aria-label", n.label);
+        undo.push({ created: n });
+        redo.length = 0;
+        controls();
+      } else record(group);
       preview();
     } else controls();
   }
@@ -306,7 +368,7 @@ function controls(message) {
           : changed
             ? "Unsaved changes"
             : graph.board === "architecture"
-              ? "Double-click a label to edit · Drag to move"
+              ? "Double-click blank space to add a note · Double-click a label to edit"
               : "Drag a box or use the arrow keys to move it."),
   );
 }
@@ -360,7 +422,7 @@ function renderNodes(result) {
         ? result.symbols[n.id]
         : n.symbol;
     if (svg !== (n.preview ?? n.symbol)) {
-      buttons.get(n.id).firstChild.src = image(svg);
+      artwork(button, image(svg));
       n.preview = svg;
     }
     if (saving) n.symbol = svg;
@@ -407,10 +469,24 @@ function record(group) {
 function restore(from, to) {
   if (saving || drag || !from.length) return;
   const group = from.pop();
-  to.push(snapshot(group.map((item) => item.n)));
-  for (const { n, appearance, resolved, label, width, height } of group)
-    Object.assign(n, { appearance, resolved, label, width, height });
-  move(group, 0, 0);
+  if (group.created) {
+    const n = group.created;
+    if (from === undo) {
+      graph.nodes.splice(graph.nodes.indexOf(n), 1);
+      unmount(n);
+    } else {
+      graph.nodes.push(n);
+      mount(n);
+      n.preview = undefined;
+    }
+    to.push(group);
+    preview();
+  } else {
+    to.push(snapshot(group.map((item) => item.n)));
+    for (const { n, appearance, resolved, label, width, height } of group)
+      Object.assign(n, { appearance, resolved, label, width, height });
+    move(group, 0, 0);
+  }
   controls();
 }
 
@@ -468,6 +544,16 @@ canvas.onpointerdown = (e) => {
 canvas.ondblclick = (e) => {
   const button = e.target.closest(".node");
   if (button) editLabel(graph.nodes.find((n) => n.id === button.dataset.id));
+  else if (
+    graph?.board === "architecture" &&
+    !saving &&
+    !drag &&
+    !editor &&
+    !brushing &&
+    !conflict &&
+    (e.target === canvas || e.target === world)
+  )
+    newNote(e);
 };
 canvas.onkeydown = (e) => {
   if (
@@ -606,7 +692,11 @@ try {
   original = snapshot(graph.nodes);
   for (const node of graph.nodes) if (!node.hidden) mount(node);
   fit();
-  controls(buttons.size ? "" : "This document has no visible nodes.");
+  controls(
+    buttons.size || graph.board === "architecture"
+      ? ""
+      : "This document has no visible nodes.",
+  );
 } catch (e) {
   $("name").textContent = "Unable to open";
   status(e.message);
