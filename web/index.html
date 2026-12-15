@@ -23,10 +23,15 @@
     <h1 id="name">Opening…</h1>
     <button id="undo" disabled>Undo</button>
     <button id="redo" disabled>Redo</button>
-    <button id="save" disabled>Save layout</button>
+    <button id="save" disabled>Save</button>
   </header>
   <main aria-label="Diagram canvas" tabindex="0">
     <div id="world"><img id="lines" alt="" draggable="false" /></div>
+    <div id="format" hidden role="group" aria-label="Shape style">
+      <button id="copy" title="Copy style (⌥⌘C)">Copy style</button>
+      <button id="paste" title="Paste style (⌥⌘V)">Paste style</button>
+      <button id="brush" aria-pressed="false">Brush</button>
+    </div>
   </main>
   <footer>
     <div role="group" aria-label="Zoom">

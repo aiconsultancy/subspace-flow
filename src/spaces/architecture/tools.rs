@@ -514,7 +514,9 @@ impl Architecture {
             .shape
             .as_ref()
             .filter(|_| tool == "pencil" && !raw);
-        let hint = if recognized.is_some() {
+        let hint = if tool == "brush" {
+            "Format brush · Click shapes to apply the copied style"
+        } else if recognized.is_some() {
             "Release for an editable shape · Option to keep ink"
         } else if let Some(ref drop) = drop {
             match drop {
@@ -611,6 +613,14 @@ impl Architecture {
                 cx.listener(|s, e: &MouseDownEvent, w, cx| {
                     w.focus(&s.core.flow.focus_handle(cx), cx);
                     let p = s.point(e.position, cx);
+                    if s.tool == "brush" {
+                        if let Some(style) = s.copied_style
+                            && let Some(id) = node_at(s.core.state.read(cx), p, 0.)
+                        {
+                            s.edit(cx, |st| style.paint(st, Some(&id)));
+                        }
+                        return;
+                    }
                     s.pen.clear();
                     s.pause = Default::default();
                     if matches!(s.tool, "pencil" | "eraser") {

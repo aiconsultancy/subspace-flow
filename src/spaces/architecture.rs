@@ -1,4 +1,5 @@
 mod branches;
+pub(crate) mod brush;
 mod canvas_file;
 mod cloud;
 mod direct;
@@ -64,6 +65,7 @@ pub struct Architecture {
     file: canvas_file::Session,
     paint_channel: palette::Channel,
     show_style: bool,
+    copied_style: Option<brush::Appearance>,
     branch: Option<branches::Branch>,
     pen: Vec<FlowPoint>,
     pause: recognition::Pause,
@@ -821,6 +823,25 @@ impl Render for Architecture {
                 return;
             }
             // The canvas itself can hold focus instead of its graph child.
+            if key.modifiers.platform
+                && key.modifiers.alt
+                && !key.modifiers.shift
+                && !key.modifiers.control
+                && matches!(key.key.as_str(), "c" | "v")
+                && this.tool == "select"
+                && !this.space_pan
+                && (this.core.focus.is_focused(w) || this.core.flow.focus_handle(cx).is_focused(w))
+            {
+                cx.stop_propagation();
+                if !event.is_held {
+                    if key.key == "c" {
+                        this.copy_style(false, w, cx);
+                    } else if let Some(style) = this.copied_style {
+                        this.edit(cx, |st| style.paint(st, None));
+                    }
+                }
+                return;
+            }
             if this.core.focus.is_focused(w)
                 && key.modifiers.platform
                 && key.key == "z"
@@ -1155,6 +1176,7 @@ impl Dashboard for Architecture {
             file: Default::default(),
             paint_channel: palette::Channel::Fill,
             show_style: false,
+            copied_style: None,
             branch: None,
             inline,
             note,

@@ -3,6 +3,9 @@ const $ = (id) => document.getElementById(id);
 const canvas = document.querySelector("main");
 const world = $("world");
 const buttons = new Map();
+const selection = new Set();
+let copied,
+  brushing = false;
 const undo = [],
   redo = [];
 let graph,
@@ -21,11 +24,11 @@ const image = (svg) =>
   `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 const rgb = (n) => `#${n.toString(16).padStart(6, "0")}`;
 
-async function request(path, method = "GET", positions, signal) {
+async function request(path, method = "GET", edits, signal) {
   const options = { method, signal };
-  if (positions) {
+  if (edits) {
     options.headers = { "Content-Type": "application/json" };
-    options.body = JSON.stringify({ revision: graph.revision, positions });
+    options.body = JSON.stringify({ revision: graph.revision, ...edits });
   }
   const response = await fetch(path, options);
   const result = await response.json();
@@ -140,29 +143,85 @@ function scale(
 }
 
 function snapshot(nodes) {
-  return nodes.map((n) => ({ n, x: n.x, y: n.y }));
+  return nodes.map((n) => ({
+    n,
+    x: n.x,
+    y: n.y,
+    appearance: n.appearance,
+    resolved: n.resolved,
+  }));
 }
 
 function changes() {
-  return Object.fromEntries(
-    original
-      .filter(({ n, x, y }) => n.x !== x || n.y !== y)
-      .map(({ n }) => [n.id, { x: n.x, y: n.y }]),
+  const positions = Object.create(null),
+    styles = Object.create(null);
+  for (const { n, x, y, appearance } of original) {
+    if (n.x !== x || n.y !== y) positions[n.id] = { x: n.x, y: n.y };
+    if (
+      appearance !== n.appearance &&
+      JSON.stringify(appearance) !== JSON.stringify(n.appearance)
+    )
+      styles[n.id] = n.appearance;
+  }
+  return { positions, styles };
+}
+
+function dirty({ positions, styles }) {
+  return Object.keys(positions).length || Object.keys(styles).length;
+}
+
+function select(node, toggle = false) {
+  if (!toggle) selection.clear();
+  if (node?.appearance) {
+    if (selection.has(node)) selection.delete(node);
+    else selection.add(node);
+  }
+  for (const n of graph.nodes)
+    buttons.get(n.id)?.classList.toggle("chosen", selection.has(n));
+  controls();
+}
+
+function copyStyle(sticky) {
+  if (saving || drag || selection.size !== 1) return;
+  copied = [...selection][0].resolved;
+  brushing = sticky;
+  controls(sticky ? "" : "Style copied. Select shapes to paste.");
+}
+
+function paint(nodes) {
+  if (saving || drag || !copied || conflict) return;
+  const group = snapshot(
+    [...nodes].filter(
+      (n) =>
+        n.appearance && JSON.stringify(n.resolved) !== JSON.stringify(copied),
+    ),
   );
+  if (!group.length) return;
+  for (const { n } of group) n.appearance = n.resolved = copied;
+  record(group);
+  preview();
 }
 
 function controls(message) {
-  const dirty = Object.keys(changes()).length > 0;
-  $("save").disabled = saving || conflict || !dirty || Boolean(drag);
+  const changed = dirty(changes());
+  $("format").hidden = !selection.size;
+  $("copy").disabled = $("brush").disabled = saving || selection.size !== 1;
+  $("paste").disabled = saving || !copied || conflict;
+  $("brush").setAttribute("aria-pressed", String(brushing));
+  $("brush").textContent = brushing ? "Done" : "Brush";
+  canvas.classList.toggle("painting", brushing);
+  $("save").disabled = saving || conflict || !changed || Boolean(drag);
   $("undo").disabled = saving || Boolean(drag) || !undo.length;
   $("redo").disabled = saving || Boolean(drag) || !redo.length;
   status(
     message ||
       (conflict
         ? "File changed. Reload before saving."
-        : dirty
-          ? "Unsaved layout"
-          : "Drag a box or use the arrow keys to move it."),
+        : brushing
+          ? "Click shapes to paint · Esc to finish"
+          : changed
+            ? "Unsaved changes"
+            : "Drag a box or use the arrow keys to move it."),
   );
 }
 
@@ -176,17 +235,34 @@ async function preview() {
     let version;
     do {
       version = generation;
-      const positions = changes();
-      const svg = Object.keys(positions).length
-        ? (await request("/api/preview", "POST", positions, pending.signal))
-            .connections
-        : graph.connections;
-      if (!saving) connections(svg);
+      const edits = changes();
+      const result = dirty(edits)
+        ? await request("/api/preview", "POST", edits, pending.signal)
+        : graph;
+      if (!saving) {
+        connections(result.connections);
+        if (version === generation) renderStyles(result);
+      }
     } while (version !== generation && !saving);
   } catch (e) {
     if (e.name !== "AbortError") controls(e.message);
   } finally {
     previewing = false;
+  }
+}
+
+function renderStyles(result) {
+  for (const n of graph.nodes) {
+    if (!n.appearance) continue;
+    const svg =
+      result.symbols && Object.hasOwn(result.symbols, n.id)
+        ? result.symbols[n.id]
+        : n.symbol;
+    if (svg !== (n.preview ?? n.symbol)) {
+      buttons.get(n.id).firstChild.src = image(svg);
+      n.preview = svg;
+    }
+    if (saving) n.symbol = svg;
   }
 }
 
@@ -212,7 +288,12 @@ function groupFor(id) {
 }
 
 function record(group) {
-  if (group.some(({ n, x, y }) => n.x !== x || n.y !== y)) {
+  if (
+    group.some(
+      ({ n, x, y, appearance }) =>
+        n.x !== x || n.y !== y || n.appearance !== appearance,
+    )
+  ) {
     undo.push(group);
     redo.length = 0;
   }
@@ -223,6 +304,8 @@ function restore(from, to) {
   if (saving || drag || !from.length) return;
   const group = from.pop();
   to.push(snapshot(group.map((item) => item.n)));
+  for (const { n, appearance, resolved } of group)
+    Object.assign(n, { appearance, resolved });
   move(group, 0, 0);
   controls();
 }
@@ -239,8 +322,9 @@ async function save() {
     graph.revision = result.revision;
     graph.connections = result.connections;
     connections(result.connections);
+    renderStyles(result);
     original = snapshot(graph.nodes);
-    message = "Layout saved";
+    message = "Saved";
   } catch (e) {
     message = e.message;
   } finally {
@@ -251,8 +335,16 @@ async function save() {
 
 canvas.onpointerdown = (e) => {
   if (!graph || saving || drag || e.button !== 0) return;
+  if (e.target.closest("#format")) return;
   const button = e.target.closest(".node");
   if (button?.disabled) return;
+  const node = button && graph.nodes.find((n) => n.id === button.dataset.id);
+  if (brushing && button) {
+    paint([node]);
+    return;
+  }
+  if (!brushing) select(node, e.shiftKey);
+  if (e.shiftKey && node?.appearance) return;
   button?.focus({ preventScroll: true });
   button?.classList.add("active");
   canvas.setPointerCapture(e.pointerId);
@@ -266,6 +358,19 @@ canvas.onpointerdown = (e) => {
     group: button && groupFor(button.dataset.id),
   };
   controls();
+};
+canvas.onkeydown = (e) => {
+  if (
+    e.target.matches(".node") &&
+    ["Enter", " "].includes(e.key) &&
+    !drag &&
+    !saving
+  ) {
+    e.preventDefault();
+    const node = graph.nodes.find((n) => n.id === e.target.dataset.id);
+    if (brushing) paint([node]);
+    else select(node, e.shiftKey);
+  }
 };
 canvas.onpointermove = (e) => {
   if (drag?.id !== e.pointerId) return;
@@ -315,7 +420,23 @@ document.onkeydown = (e) => {
     if (e.key === "Escape") finish(true);
     return;
   }
+  if (e.key === "Escape") {
+    if (brushing) brushing = false;
+    else select(null);
+    controls();
+    return;
+  }
   if (e.metaKey || e.ctrlKey) {
+    if (
+      e.altKey &&
+      ["KeyC", "KeyV"].includes(e.code) &&
+      graph.board === "architecture"
+    ) {
+      e.preventDefault();
+      if (e.code === "KeyC") copyStyle(false);
+      else paint(selection);
+      return;
+    }
     if (e.key.toLowerCase() === "s") {
       e.preventDefault();
       save();
@@ -339,6 +460,15 @@ document.onkeydown = (e) => {
   record(group);
 };
 $("undo").onclick = () => restore(undo, redo);
+$("copy").onclick = () => copyStyle(false);
+$("paste").onclick = () => paint(selection);
+$("brush").onclick = () => {
+  if (!brushing) copyStyle(true);
+  else {
+    brushing = false;
+    controls();
+  }
+};
 $("redo").onclick = () => restore(redo, undo);
 $("save").onclick = save;
 $("fit").onclick = fit;
@@ -346,7 +476,7 @@ $("minus").onclick = () => scale(0.8);
 $("plus").onclick = () => scale(1.25);
 window.onresize = fit;
 window.onbeforeunload = (e) => {
-  if (original && Object.keys(changes()).length) {
+  if (original && dirty(changes())) {
     e.preventDefault();
     e.returnValue = true;
   }

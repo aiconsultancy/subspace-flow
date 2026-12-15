@@ -161,7 +161,7 @@ impl Server {
         if diagram.revision != layout.revision {
             return Ok(error(409, "This file changed. Reload before editing."));
         }
-        diagram.reposition(layout)?;
+        let painted = diagram.apply_layout(layout)?;
         let revision = if save {
             diagram.save(&self.path)?
         } else {
@@ -169,7 +169,7 @@ impl Server {
         };
         Ok(json_reply(
             200,
-            json!({"revision":revision,"connections":scene::connections(&diagram)}),
+            json!({"revision":revision,"connections":scene::connections(&diagram),"symbols":scene::symbols(&diagram,painted)}),
         ))
     }
 }

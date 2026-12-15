@@ -20,7 +20,7 @@ impl Direction {
         }
     }
 }
-fn selected_shape(state: &FlowState) -> Option<&FlowNode> {
+pub(super) fn selected_shape(state: &FlowState) -> Option<&FlowNode> {
     let mut nodes = state.nodes.iter().filter(|n| n.selected);
     let n = nodes.next()?;
     (state.interactive
@@ -459,10 +459,10 @@ impl Architecture {
         }
         let extend = source_node(state).is_some();
         let shape = !multiple && editable && formats::simple(kind(n)) && kind(n) != "text";
-        let show_next = extend && cw >= 570.;
-        let show_label = !multiple && editable && (!shape || cw >= 490.);
+        let show_next = extend && cw >= 630.;
+        let show_label = !multiple && editable && (!shape || cw >= 550.);
         let width = if shape {
-            404. + if show_label { 66. } else { 0. } + if show_next { 76. } else { 0. }
+            460. + if show_label { 66. } else { 0. } + if show_next { 76. } else { 0. }
         } else if multiple {
             354.
         } else if extend || frame {
@@ -568,6 +568,13 @@ impl Architecture {
             } else {
                 self.shape_palette(id, cx)
             });
+            bar = bar.child(Self::button(
+                "format-brush",
+                "Brush",
+                false,
+                cx,
+                |s, w, cx| s.copy_style(true, w, cx),
+            ));
         } else if colors {
             if editable || multiple {
                 bar = bar.child(div().w(px(1.)).h(px(18.)).bg(t.line));
