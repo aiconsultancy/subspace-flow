@@ -1,6 +1,6 @@
 # Subspace Diagrams
 
-Architects and teams use Diagrams to turn system descriptions and ideas into editable diagrams, from sketch discussions to service-level cloud designs. The two workspaces are Architecture and Mind Map. Saved files must travel with their artwork.
+Teams use Draw for freeform sketches, flowcharts and cloud architectures. Mind Map keeps topics in a tree and can export an editable Draw copy. Saved files must travel with their artwork.
 
 ## Platform
 
