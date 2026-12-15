@@ -1,4 +1,4 @@
-use super::{formats::*, stencils::Library};
+use super::{formats::*, notes, stencils::Library};
 use crate::flow_space::flow_tokens;
 use crate::sketch;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -134,11 +134,31 @@ pub fn node(n: &FlowNode, lib: &Library, zoom: f32, cx: &App) -> AnyElement {
         )
         .into_any_element();
     }
-    let z = if k == "text" {
-        zoom
-    } else {
-        zoom.clamp(0.5, 1.4)
-    };
+    if k == "text" {
+        let height = px(notes::leading(n) * zoom);
+        return v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .text_size(px(notes::size(n) * zoom))
+            .line_height(height)
+            .font_family(if n.sketch { "Kalam" } else { "Inter" })
+            .font_weight(if n.sketch {
+                FontWeight::NORMAL
+            } else {
+                FontWeight::SEMIBOLD
+            })
+            .text_color(n.fill_color.map_or(t.fg_strong, |c| rgb(c).into()))
+            .children(notes::lines(n).into_iter().map(|line| {
+                div()
+                    .h(height)
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .child(line.to_owned())
+            }))
+            .into_any_element();
+    }
+    let z = zoom.clamp(0.5, 1.4);
     let text = div()
         .text_size(px(if n.stroke_color.is_some() {
             (13. * z).max(10.5)
@@ -150,7 +170,7 @@ pub fn node(n: &FlowNode, lib: &Library, zoom: f32, cx: &App) -> AnyElement {
         .when(n.sketch && !lib.contains_key(k), |el| {
             el.font_family("Kalam")
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(if k == "text" { 22. } else { 17. } * z))
+                .text_size(px(17. * z))
                 .line_height(px(22. * z))
         })
         .truncate()
@@ -221,14 +241,6 @@ pub fn node(n: &FlowNode, lib: &Library, zoom: f32, cx: &App) -> AnyElement {
                     .rounded_sm()
                     .px_1(),
             )
-            .into_any_element();
-    }
-    if k == "text" {
-        return base
-            .justify_center()
-            .items_center()
-            .text_color(n.fill_color.map_or(t.fg_strong, |c| rgb(c).into()))
-            .child(text)
             .into_any_element();
     }
     let fill = n.fill_color.unwrap_or_else(|| color(k));
@@ -332,10 +344,16 @@ pub(crate) fn fragment(n: &FlowNode, lib: &Library) -> String {
         format!(r#"{wash}{frame}{badge}<text x="{x}" y="22" text-anchor="start">{text}</text>"#)
     } else if k == "text" {
         let ink = n.fill_color.unwrap_or(0x263752);
-        format!(
-            r##"<text x="{cx}" y="{}" fill="#{ink:06x}">{text}</text>"##,
-            h / 2. + 4.
-        )
+        let lines = notes::lines(n);
+        let lead = notes::leading(n);
+        let size = notes::size(n);
+        let first = (h - (lines.len() - 1) as f32 * lead) / 2. + size * 0.32;
+        lines.into_iter().enumerate().map(|(i, line)| {
+            let y = first + i as f32 * lead;
+            let width = notes::width(n, line);
+            let line = escape(line);
+            format!(r##"<text x="{cx}" y="{y}" font-size="{size}" fill="#{ink:06x}" xml:space="preserve" textLength="{width}" lengthAdjust="spacingAndGlyphs">{line}</text>"##)
+        }).collect::<String>()
     } else if simple(k) {
         let fill = n.fill_color.unwrap_or_else(|| color(k));
         let ink = gpui_flow::readable_ink(fill);

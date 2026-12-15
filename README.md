@@ -14,7 +14,7 @@ To draw a flow from the keyboard, press **R** then **Enter**, type `Receive`, pr
 
 Select a single ungrouped basic shape to see four round arrows. Click one to add a connected step on that side and type its label. Right-click the arrow to choose a rectangle, diamond, ellipse or triangle. Drag it onto an existing shape to connect the two. Releasing over empty space cancels the connection.
 
-In Select mode, double-click blank canvas to type a note. Press Enter or click away to save it. Escape discards the draft. A longer note widens its box around the original centre. Double-click a shape or press Enter or F2 on a selection to replace its label.
+In Select mode, double-click blank canvas to type a note. **Shift+Enter** starts a new line. Press Enter or click away to save, or Escape to discard the draft. A single line widens its box up to 420 units before wrapping. Drag a side handle to rewrap the note. The box grows taller when needed, and the browser and SVG export use the same line breaks. Double-click a shape or press Enter or F2 on a selection to replace its label.
 
 Drag an arrow or line from a shape toward another. Both shapes get an outline when the connection will attach. Release on open canvas for a loose stroke. Right-click a connection to remove it without deleting either shape.
 

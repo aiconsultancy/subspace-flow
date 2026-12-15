@@ -2,32 +2,6 @@ use super::*;
 use gpui_flow::{EdgeType, FlowEdge, MarkerType};
 use subspace_framework::dashboard::action::{self, Intent};
 
-fn fit_text(node: &mut FlowNode, window: &Window) {
-    if kind(node) != "text" {
-        return;
-    }
-    let Some(line) = node.label.lines().next() else {
-        return;
-    };
-    let mut run = window.text_style().to_run(line.len());
-    let size = if node.sketch {
-        run.font = font("Kalam");
-        22.
-    } else {
-        run.font.weight = FontWeight::SEMIBOLD;
-        13.
-    };
-    let layout = window
-        .text_system()
-        .layout_line(line, px(size), &[run], None);
-    let width = layout.width.as_f32().ceil() + 16.;
-    let (current, _) = node.dimensions();
-    if width > current {
-        node.position.x -= (width - current) / 2.;
-        node.width = Some(width);
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Direction {
     Left,
@@ -234,6 +208,18 @@ impl Architecture {
         if !st.interactive || !n.stroke_points.is_empty() {
             return;
         }
+        if kind(n) == "text" {
+            let label = n.label.clone();
+            self.editing = Some(LabelTarget::Note(id));
+            self.core.flow.update(cx, |_, cx| cx.notify());
+            self.note.update(cx, |input, cx| {
+                input.set_value(label, w, cx);
+                input.focus(w, cx);
+                input.select_all(w, cx);
+            });
+            cx.notify();
+            return;
+        }
         let name = n.label.lines().next().unwrap_or_default().to_owned();
         self.start_editor(LabelTarget::Node(id), name, w, cx);
     }
@@ -275,12 +261,21 @@ impl Architecture {
         cx.notify();
     }
 
-    pub(super) fn commit_label(&mut self, value: SharedString, w: &Window, cx: &mut Context<Self>) {
+    pub(super) fn editing_note(&self) -> bool {
+        matches!(self.editing, Some(LabelTarget::Note(_)))
+    }
+
+    pub(super) fn commit_label(&mut self, cx: &mut Context<Self>) {
+        let value = if self.editing_note() {
+            self.note.read(cx).value()
+        } else {
+            self.inline.read(cx).value()
+        };
         let Some(target) = self.editing.take() else {
             return;
         };
         let id = match target {
-            LabelTarget::Node(id) => id,
+            LabelTarget::Node(id) | LabelTarget::Note(id) => id,
             LabelTarget::Edge(id) => {
                 self.edit(cx, |st| {
                     crate::inspector::edit_edge(st, &id, |e| {
@@ -293,7 +288,7 @@ impl Architecture {
         if let Some(mut draft) = self.draft_text.take() {
             if !value.trim().is_empty() {
                 draft.label = value;
-                fit_text(&mut draft, w);
+                notes::fit(&mut draft);
                 self.edit(cx, |st| place(st, draft));
             }
             cx.notify();
@@ -302,7 +297,9 @@ impl Architecture {
         self.edit(cx, |st| {
             let Some(n) = st.get_node(&id) else { return };
             let mut label = value.to_string();
-            if let Some((_, tail)) = n.label.split_once('\n') {
+            if kind(n) != "text"
+                && let Some((_, tail)) = n.label.split_once('\n')
+            {
                 label.push('\n');
                 label.push_str(tail);
             }
@@ -310,7 +307,7 @@ impl Architecture {
                 st.push_undo();
                 if let Some(n) = st.get_node_mut(&id) {
                     n.label = label.into();
-                    fit_text(n, w);
+                    notes::fit(n);
                 }
             }
         });
@@ -319,7 +316,7 @@ impl Architecture {
     pub(super) fn inline_editor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let s = self.core.state.read(cx);
         let (x, y, width) = match self.editing.as_ref()? {
-            LabelTarget::Node(id) => {
+            LabelTarget::Node(id) | LabelTarget::Note(id) => {
                 let n = self.draft_text.as_ref().or_else(|| s.get_node(id))?;
                 let (x, y) = s.viewport.flow_to_screen(n.position);
                 let (w, h) = n.dimensions();
@@ -337,14 +334,12 @@ impl Architecture {
             }
         };
         let (cw, ch) = s.canvas_size()?;
-        let min_width = if self.draft_text.is_some() {
-            260.
-        } else {
-            160.
-        };
+        let note = self.editing_note();
+        let min_width = if note { 260. } else { 160. };
         let width = width.clamp(min_width, 380.).min(cw);
         let left = (x - width / 2.).clamp(0., (cw - width).max(0.));
-        let top = (y - 17.).clamp(0., (ch - 34.).max(0.));
+        let height = if note { 90. } else { 34. };
+        let top = (y - height / 2.).clamp(0., (ch - height).max(0.));
         let show_next = matches!(&self.editing,Some(LabelTarget::Node(id)) if source_node(s).is_some_and(|n| n.id==*id))
             && top + 64. < ch
             && width >= 170.;
@@ -353,16 +348,30 @@ impl Architecture {
             div()
                 .absolute()
                 .left(px(left))
-                .top(px(top))
+                .map(|el| {
+                    if note && top + 220. > ch {
+                        el.bottom(px((ch - top - height).max(0.)))
+                    } else {
+                        el.top(px(top))
+                    }
+                })
                 .w(px(width))
                 .occlude()
                 .shadow_md()
                 .bg(flow_tokens(cx).surface)
                 .rounded_md()
-                .on_mouse_down_out(
-                    cx.listener(|s, _, w, cx| s.commit_label(s.inline.read(cx).value(), w, cx)),
-                )
-                .child(Input::new(&self.inline))
+                .on_mouse_down_out(cx.listener(|s, _, _, cx| s.commit_label(cx)))
+                .when(note, |el| {
+                    el.child(Textarea::new(&self.note)).child(
+                        div()
+                            .py_1()
+                            .text_center()
+                            .text_xs()
+                            .text_color(t.muted)
+                            .child("Enter to save · Shift+Enter for a new line"),
+                    )
+                })
+                .when(!note, |el| el.child(Input::new(&self.inline)))
                 .when(show_next, |el| {
                     el.child(
                         h_flex()

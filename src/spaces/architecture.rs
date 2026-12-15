@@ -9,6 +9,7 @@ mod inspector;
 pub(crate) mod mcp;
 #[cfg(test)]
 mod mcp_evaluation;
+mod notes;
 pub(crate) mod paint;
 mod recognition;
 pub(crate) mod stencils;
@@ -48,6 +49,7 @@ enum Pane {
 }
 enum LabelTarget {
     Node(SharedString),
+    Note(SharedString),
     Edge(SharedString),
 }
 pub struct Architecture {
@@ -55,6 +57,7 @@ pub struct Architecture {
     pen: Vec<FlowPoint>,
     pause: recognition::Pause,
     inline: Entity<InputState>,
+    note: Entity<TextareaState>,
     editing: Option<LabelTarget>,
     draft_text: Option<FlowNode>,
     keep_tool: bool,
@@ -248,7 +251,10 @@ impl Architecture {
         self.edit(cx, |s| {
             s.push_undo();
             if node {
-                s.set_node_label(&id, text);
+                if let Some(n) = s.get_node_mut(&id) {
+                    n.label = text;
+                    notes::fit(n);
+                }
             } else {
                 s.set_edge_label(&id, (!text.is_empty()).then_some(text));
             }
@@ -698,6 +704,33 @@ impl Render for Architecture {
                 }
             }),
         )
+        .on_mouse_move(cx.listener(|s, _, _, cx| {
+            let state = s.core.state.read(cx);
+            let Some(resize) = &state.resize_state else {
+                return;
+            };
+            let Some(n) = state.get_node(&resize.node_id) else {
+                return;
+            };
+            if kind(n) != "text" {
+                return;
+            }
+            let id = n.id.clone();
+            let top = resize.direction.1 < 0;
+            s.core.state.update(cx, |st, cx| {
+                let Some(n) = st.get_node_mut(&id) else {
+                    return;
+                };
+                let height = n.dimensions().1;
+                notes::grow(n);
+                if top {
+                    n.position.y -= n.dimensions().1 - height;
+                }
+                if height != n.dimensions().1 {
+                    cx.notify();
+                }
+            });
+        }))
         .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
             let key = &event.keystroke;
             if this.branch.is_some() {
@@ -725,7 +758,7 @@ impl Render for Architecture {
                 cx.stop_propagation();
                 if !event.is_held {
                     if this.editing.is_some() {
-                        this.commit_label(this.inline.read(cx).value(), w, cx);
+                        this.commit_label(cx);
                     }
                     this.add_step(direction, w, cx);
                 }
@@ -733,10 +766,21 @@ impl Render for Architecture {
             }
             if this.editing.is_some() {
                 if key.key == "enter" && this.core.focus.is_focused(w) && !event.is_held {
-                    this.commit_label(this.inline.read(cx).value(), w, cx);
+                    if key.modifiers.shift && this.editing_note() {
+                        this.note.update(cx, |input, cx| {
+                            input.replace("\n", w, cx);
+                            input.focus(w, cx);
+                        });
+                        cx.stop_propagation();
+                        return;
+                    }
+                    this.commit_label(cx);
                     w.focus(&this.core.flow.focus_handle(cx), cx);
                     cx.stop_propagation();
                 } else if key.key == "escape" {
+                    if this.editing_note() {
+                        this.core.flow.update(cx, |_, cx| cx.notify());
+                    }
                     this.editing = None;
                     this.draft_text = None;
                     w.focus(&this.core.flow.focus_handle(cx), cx);
@@ -900,6 +944,11 @@ impl Dashboard for Architecture {
                     .default_renderer(move |n, _, cx| {
                         let id = n.id.clone();
                         let owner = owner.clone();
+                        if kind(n) == "text" && owner.upgrade().is_some_and(|editor| {
+                            matches!(&editor.read(cx).editing, Some(LabelTarget::Note(active)) if active == &id)
+                        }) {
+                            return div().size_full().into_any_element();
+                        }
                         div()
                             .size_full()
                             .child(paint::node(
@@ -942,11 +991,31 @@ impl Dashboard for Architecture {
         );
         core.state.update(cx, |st, _| st.selection_on_drag = true);
         let inline = cx.new(|cx| InputState::new(window, cx).placeholder("Label"));
-        cx.subscribe_in(&inline, window, |s, input, event: &InputEvent, w, cx| {
+        let note = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(2, 8)
+                .submit_on_enter(true)
+                .placeholder("Type a note")
+        });
+        cx.subscribe_in(&note, window, |s, _, event: &InputEvent, w, cx| {
+            if matches!(
+                event,
+                InputEvent::Blur | InputEvent::PressEnter { shift: false, .. }
+            ) && s.editing_note()
+            {
+                s.commit_label(cx);
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    w.focus(&s.core.flow.focus_handle(cx), cx);
+                }
+            }
+        })
+        .detach();
+        cx.subscribe_in(&inline, window, |s, _, event: &InputEvent, w, cx| {
             if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. })
                 && s.editing.is_some()
+                && !s.editing_note()
             {
-                s.commit_label(input.read(cx).value(), w, cx);
+                s.commit_label(cx);
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     w.focus(&s.core.flow.focus_handle(cx), cx);
                 }
@@ -966,6 +1035,7 @@ impl Dashboard for Architecture {
         let mut space = Self {
             branch: None,
             inline,
+            note,
             editing: None,
             draft_text: None,
             pen: Vec::new(),
