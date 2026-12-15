@@ -1,6 +1,6 @@
 //! Saved graph operations shared by transports. Coordinates are in world units.
 use crate::spaces::{
-    architecture::{formats::Drawing, stencils::Library},
+    architecture::{brush::Appearance, formats::Drawing, stencils::Library},
     builder::document::{Document, write_file},
 };
 use gpui_flow::{FlowPoint, FlowState};
@@ -54,6 +54,8 @@ pub struct Diagram {
 pub struct Layout {
     pub revision: String,
     pub positions: HashMap<String, FlowPoint>,
+    #[serde(default)]
+    pub styles: HashMap<String, Appearance>,
 }
 
 impl Diagram {
@@ -105,10 +107,21 @@ impl Diagram {
             "edges":self.state.edges,"assets":artwork,"viewport":self.state.viewport})
     }
 
-    pub fn reposition(&mut self, layout: Layout) -> Result<(), String> {
+    pub fn apply_layout(&mut self, layout: Layout) -> Result<Vec<usize>, String> {
+        let mut styles = layout.styles;
+        let mut painted = Vec::new();
         let mut positions = layout.positions;
         let mut updates = Vec::with_capacity(positions.len());
         for (index, node) in self.state.nodes.iter().enumerate() {
+            if let Some(style) = styles.remove(node.id.as_ref()) {
+                if self.board != Board::Architecture
+                    || Appearance::read(node).is_none()
+                    || !style.valid()
+                {
+                    return Err(format!("Invalid style for {}", node.id));
+                }
+                painted.push((index, style));
+            }
             let Some(point) = positions.remove(node.id.as_ref()) else {
                 continue;
             };
@@ -120,13 +133,20 @@ impl Diagram {
             }
             updates.push((index, point));
         }
-        if !positions.is_empty() || updates.is_empty() {
-            return Err("Supply positions keyed by existing node IDs".into());
+        if !positions.is_empty() || !styles.is_empty() || (updates.is_empty() && painted.is_empty())
+        {
+            return Err("Supply positions or styles keyed by existing node IDs".into());
         }
         for (index, point) in updates {
             self.state.nodes[index].position = point;
         }
-        Ok(())
+        Ok(painted
+            .into_iter()
+            .map(|(index, style)| {
+                style.apply(&mut self.state.nodes[index]);
+                index
+            })
+            .collect())
     }
 
     pub fn save(&self, path: &Path) -> Result<String, String> {

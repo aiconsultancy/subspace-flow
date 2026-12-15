@@ -1,0 +1,17 @@
+{
+  "title": "Draw · Format brush in Flexoki Light",
+  "crop": [
+    290,
+    470,
+    1570,
+    668
+  ],
+  "panels": [
+    {
+      "image": "Flexoki-before.png"
+    },
+    {
+      "image": "Flexoki-after.png"
+    }
+  ]
+}

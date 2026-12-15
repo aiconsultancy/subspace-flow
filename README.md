@@ -18,6 +18,8 @@ Select a basic or flowchart shape and choose **Fill** or **Stroke** above it. Pi
 
 Choose **Style** to cycle through outline widths and opacity levels. Rectangles also have a **Radius** control for square, slightly rounded or deeply rounded corners. The label stays fully opaque. Choose **Colours** to return to the swatches.
 
+Select a basic or flowchart shape and choose **Brush**. Click other shapes to match its fill, outline, opacity, corner setting and sketch style. **Escape** puts the brush away. To style a selection in one undo step, copy with **⌥⌘C**, select the targets and press **⌥⌘V**. Labels, sizes and links stay in place.
+
 Select a single ungrouped basic shape to see four round arrows. Click one to add a connected step on that side and type its label. Right-click the arrow to choose a rectangle, diamond, ellipse or triangle. Drag it onto an existing shape to connect the two. Releasing over empty space cancels the connection.
 
 In Select mode, double-click blank canvas to type a note. **Shift+Enter** starts a new line. Press Enter or click away to save, or Escape to discard the draft. A single line widens its box up to 420 units before wrapping. Drag a side handle to rewrap the note. The box grows taller when needed, and the browser and SVG export use the same line breaks. Double-click a shape or press Enter or F2 on a selection to replace its label.
@@ -84,14 +86,18 @@ target/debug/subspace-diagrams web architecture "$HOME/Documents/Subspace Diagra
 
 Open the printed URL (default `http://127.0.0.1:7332/`). The server exposes one file on loopback. Use port `0` for an available port. Stop it with Ctrl+C.
 
-Drag a box, drag a boundary header to move its contents, or focus a box and press the arrow keys (Shift moves ten units). Drag the background to pan and use the wheel to zoom. **Save layout** writes positions back to the same file. Reopen it in the desktop editor to see the changes. Pan and zoom are local to the browser.
+Drag a box, drag a boundary header to move its contents, or focus a box and press the arrow keys (Shift moves ten units). Drag the background to pan and use the wheel to zoom. **Save** writes positions and style edits back to the same file. Reopen it in the desktop editor to see the changes. Pan and zoom are local to the browser.
+
+In Draw, click a shape and choose **Brush**, or **Copy style** then Shift-click multiple targets and choose **Paste style**. The browser also accepts the desktop shortcuts (Ctrl+Alt+C/V on Windows and Linux). Drawing new shapes, editing labels and connectors, and managing files still require the desktop editor.
 
 | HTTP request | Result |
 |---|---|
 | `GET /api/diagram` | Renderer-independent JSON: board, revision, viewport, nodes, handles, edges and embedded artwork keyed by asset ID. |
 | `GET /api/scene` | The same graph with SVG symbols and the routed connection layer used by the HTML client. |
-| `POST /api/preview` | Recalculate connections for proposed positions without writing the file. |
-| `PATCH /api/diagram` | Save positions atomically and return the new revision and connections. |
+| `POST /api/preview` | Return routed connections and updated SVG symbols without writing the file. |
+| `PATCH /api/diagram` | Save positions and styles atomically and return the new revision, connections and updated symbols. |
+
+For Draw, include an optional `styles` object keyed by target ID. Use a source node’s `resolved` value from `/api/scene` to copy its visible colours, or its `appearance` to preserve automatic colours. Send `positions: {}` for a style-only edit.
 
 Both writes and previews take `Content-Type: application/json` with a body like `{"revision":"<revision from GET>","positions":{"api":{"x":40,"y":80}}}`. Positions are absolute top-left coordinates in diagram units. Include each moved child explicitly. A stale revision returns `409`; fetch the current graph before reapplying changes. Unknown IDs and invalid moves reject the entire batch with `422`.
 

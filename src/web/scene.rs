@@ -1,6 +1,9 @@
 use crate::{
     diagram::{Board, Diagram},
-    spaces::{architecture::paint, mindmap},
+    spaces::{
+        architecture::{brush::Appearance, paint},
+        mindmap,
+    },
 };
 use serde_json::{Value, json};
 
@@ -19,7 +22,13 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
             continue;
         }
         let fragment = match diagram.board {
-            Board::Architecture => paint::fragment(n, &diagram.assets),
+            Board::Architecture => {
+                if let Some(style) = Appearance::read(n) {
+                    node["appearance"] = json!(style);
+                    node["resolved"] = json!(style.resolved(n));
+                }
+                paint::fragment(n, &diagram.assets)
+            }
             Board::Mindmap => mindmap::render::node_svg_fragment(n, state, false),
             Board::Builder => {
                 if n.sketch {
@@ -36,12 +45,28 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
                 continue;
             }
         };
-        let (width, height) = n.dimensions();
-        let (x, y) = (n.position.x, n.position.y);
-        node["symbol"] = json!(format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{x} {y} {width} {height}" font-family="sans-serif" font-size="13" text-anchor="middle">{fragment}</svg>"#
-        ));
+        node["symbol"] = json!(symbol(n, fragment));
     }
     graph["connections"] = json!(connections(diagram));
     graph
+}
+
+pub fn symbols(diagram: &Diagram, indices: Vec<usize>) -> Value {
+    let mut result = serde_json::Map::new();
+    for i in indices {
+        let n = &diagram.state.nodes[i];
+        result.insert(
+            n.id.to_string(),
+            json!(symbol(n, paint::fragment(n, &diagram.assets))),
+        );
+    }
+    Value::Object(result)
+}
+
+fn symbol(n: &gpui_flow::FlowNode, fragment: String) -> String {
+    let (width, height) = n.dimensions();
+    let (x, y) = (n.position.x, n.position.y);
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{x} {y} {width} {height}" font-family="sans-serif" font-size="13" text-anchor="middle">{fragment}</svg>"#
+    )
 }

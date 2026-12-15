@@ -160,6 +160,26 @@ main:focus-visible {
   border: 0;
   box-shadow: none;
 }
+#format {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 4px;
+  white-space: nowrap;
+  box-shadow: 0 3px 12px #21344b16;
+}
+#brush[aria-pressed="true"] {
+  background: var(--accent);
+  color: white;
+}
+main.painting .node {
+  cursor: crosshair;
+}
+.node.chosen,
 .node:hover,
 .node:focus-visible,
 .node.active {
