@@ -271,6 +271,7 @@ impl Architecture {
         cx.notify();
     }
     pub(super) fn file_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        use canvas_file::Destination;
         let owner = cx.weak_entity();
         anchored::dropdown_menu(
             action::menu_button("draw-file", IconName::File, "File", false),
@@ -282,14 +283,50 @@ impl Architecture {
                     })
                 };
                 let export = owner.clone();
-                let switch = |label: &'static str, open| {
+                let switch = |label: &'static str, destination: Destination| {
                     let owner = owner.clone();
                     PopupMenuItem::new(label).on_click(move |_, w, cx| {
-                        let _ = owner.update(cx, |s, cx| s.switch_document(open, w, cx));
+                        let _ =
+                            owner.update(cx, |s, cx| s.switch_document(destination.clone(), w, cx));
                     })
                 };
-                menu.item(switch("New drawing", false))
-                    .item(switch("Open…", true))
+                let recent_owner = owner.clone();
+                menu.item(switch("New drawing", Destination::New))
+                    .item(switch("Open…", Destination::Picker))
+                    .submenu("Open Recent", w, cx, move |mut menu, _, cx| {
+                        let Some(space) = recent_owner.upgrade() else {
+                            return menu;
+                        };
+                        let space = space.read(cx);
+                        if space.recent.entries.is_empty() {
+                            return menu
+                                .item(PopupMenuItem::new("No recent drawings").disabled(true));
+                        }
+                        for (label, path) in &space.recent.entries {
+                            let owner = recent_owner.clone();
+                            let current = space.file.current_path() == Some(path.as_path());
+                            let path = path.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(label.clone()).checked(current).on_click(
+                                    move |_, w, cx| {
+                                        _ = owner.update(cx, |s, cx| {
+                                            s.switch_document(
+                                                Destination::Recent(path.clone()),
+                                                w,
+                                                cx,
+                                            )
+                                        });
+                                    },
+                                ),
+                            );
+                        }
+                        let owner = recent_owner.clone();
+                        menu.separator()
+                            .item(PopupMenuItem::new("Clear Menu").on_click(move |_, _, cx| {
+                                _ = owner
+                                    .update(cx, |s, cx| s.update_recent(recent::Change::Clear, cx));
+                            }))
+                    })
                     .item(item("Save  ⌘S", |s, cx| s.save_drawing(false, cx)))
                     .item(item("Save As…  ⇧⌘S", |s, cx| {
                         s.save_drawing(true, cx)

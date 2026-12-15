@@ -31,13 +31,7 @@ struct Slot {
 }
 
 fn directory() -> Result<PathBuf, String> {
-    #[cfg(feature = "capture")]
-    if let Some(out) = std::env::var_os("SUBSPACE_CAPTURE_DIR") {
-        return Ok(PathBuf::from(out).join("recovery"));
-    }
-    dirs::data_local_dir()
-        .map(|root| root.join("subspace-diagrams/recovery"))
-        .ok_or_else(|| "No local data directory.".into())
+    Ok(canvas_file::data_directory()?.join("recovery"))
 }
 
 impl Slot {

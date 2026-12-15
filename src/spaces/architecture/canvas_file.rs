@@ -4,6 +4,23 @@ use gpui_flow::FlowEdge;
 use gpui_kit::component::tooltip::Tooltip;
 use std::path::{Path, PathBuf};
 
+#[derive(Clone)]
+pub(super) enum Destination {
+    New,
+    Picker,
+    Recent(PathBuf),
+}
+
+pub(super) fn data_directory() -> Result<PathBuf, String> {
+    #[cfg(feature = "capture")]
+    if let Some(out) = std::env::var_os("SUBSPACE_CAPTURE_DIR") {
+        return Ok(PathBuf::from(out));
+    }
+    dirs::data_local_dir()
+        .map(|root| root.join("subspace-diagrams"))
+        .ok_or_else(|| "No local data directory.".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{File, FlowState, Session, card, formats::Drawing, stencils::Library, write};
@@ -90,6 +107,10 @@ pub(super) struct Session {
 }
 
 impl Session {
+    pub(super) fn current_path(&self) -> Option<&Path> {
+        self.current.as_ref().map(|file| file.path.as_path())
+    }
+
     pub(super) fn untitled(&self) -> bool {
         self.current.is_none() && self.saving.is_none()
     }
@@ -278,6 +299,7 @@ impl Architecture {
                 s.file.saving = None;
                 match result {
                     Ok(Some((file, graph))) => {
+                        s.update_recent(recent::Change::Remember(file.path.clone()), cx);
                         s.file.saved(file, graph);
                         s.file.refresh(s.core.state.read(cx));
                         s.queue_recovery(cx);
@@ -323,16 +345,21 @@ impl Architecture {
         self.pending_source = Some(formats::source(st, false));
     }
 
-    pub(super) fn switch_document(&mut self, open: bool, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn switch_document(
+        &mut self,
+        destination: Destination,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.file.saving.is_some() || !self.core.state.read(cx).interactive {
             return;
         }
         self.commit_label(cx);
         self.file.refresh(self.core.state.read(cx));
-        let proceed = move |s: &mut Self, cx: &mut Context<Self>| {
-            if open {
-                s.open(false, cx)
-            } else {
+        let proceed = move |s: &mut Self, cx: &mut Context<Self>| match destination {
+            Destination::Picker => s.open(files::Source::Drawing, cx),
+            Destination::Recent(path) => s.open(files::Source::Recent(path), cx),
+            Destination::New => {
                 s.empty_sketch = s.sketch_on(cx);
                 s.start_document(
                     None,

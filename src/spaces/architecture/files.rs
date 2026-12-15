@@ -1,6 +1,12 @@
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub(super) enum Source {
+    Stencils,
+    Drawing,
+    Recent(PathBuf),
+}
 
 pub(super) enum Opened {
     Shapes(Library),
@@ -18,7 +24,13 @@ pub(super) fn open_path(path: &Path, stencil: bool) -> Result<Opened, String> {
         return stencils::import(path).map(Opened::Shapes);
     }
     let bytes = stencils::read(
-        std::fs::File::open(path).map_err(|e| e.to_string())?,
+        std::fs::File::open(path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "File not found. If it moved, use File → Open to locate it.".to_owned()
+            } else {
+                e.to_string()
+            }
+        })?,
         64 * 1024 * 1024,
     )?;
     let native = |bytes: &[u8]| {
@@ -147,25 +159,38 @@ impl Architecture {
         })
         .detach();
     }
-    pub(super) fn open(&mut self, stencil: bool, cx: &mut Context<Self>) {
+    pub(super) fn open(&mut self, source: Source, cx: &mut Context<Self>) {
         self.request += 1;
         let ticket = self.request;
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: stencil,
-            prompt: Some(
-                if stencil {
-                    "Import shapes"
-                } else {
-                    "Open drawing"
-                }
-                .into(),
-            ),
+        let (stencil, recent_path) = match source {
+            Source::Stencils => (true, None),
+            Source::Drawing => (false, None),
+            Source::Recent(path) => (false, Some(path)),
+        };
+        let picker = recent_path.is_none().then(|| {
+            cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: stencil,
+                prompt: Some(
+                    if stencil {
+                        "Import shapes"
+                    } else {
+                        "Open drawing"
+                    }
+                    .into(),
+                ),
+            })
         });
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picker.await else {
-                return;
+            let paths = match picker {
+                Some(picker) => {
+                    let Ok(Ok(Some(paths))) = picker.await else {
+                        return;
+                    };
+                    paths
+                }
+                None => recent_path.clone().into_iter().collect(),
             };
             let result = cx
                 .background_spawn(async move {
@@ -191,6 +216,7 @@ impl Architecture {
                 match result {
                     Ok(Opened::Json(graph, lib, file)) => {
                         if s.core.state.read(cx).interactive {
+                            s.update_recent(recent::Change::Remember(file.path.clone()), cx);
                             s.start_document(Some(file), graph, lib, cx);
                             s.toast = "Drawing opened.".into();
                         }
@@ -228,6 +254,11 @@ impl Architecture {
                     }
                     Err(e) => {
                         s.toast = format!("Open failed: {e}").into();
+                        if let Some(path) = recent_path {
+                            let name = path.file_name().unwrap_or_default().to_string_lossy();
+                            s.toast = format!("Couldn’t open “{name}”: {e}").into();
+                            s.update_recent(recent::Change::ForgetMissing(path), cx);
+                        }
                         if !stencil {
                             s.file.save_failed = false;
                             s.file.error = Some(s.toast.clone());
