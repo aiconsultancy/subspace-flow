@@ -88,9 +88,11 @@ Open the printed URL (default `http://127.0.0.1:7332/`). The server exposes one 
 
 Drag a box, drag a boundary header to move its contents, or focus a box and press the arrow keys (Shift moves ten units). Drag the background to pan and use the wheel to zoom. **Save** writes positions, labels and style edits back to the same file. Reopen it in the desktop editor to see the changes. Pan and zoom are local to the browser.
 
-In Draw, double-click a shape or note, or focus it and press **Enter**. Type to replace the selected text. **Shift+Enter** adds a line in a note. Press **Enter** or click away to apply the edit, or **Escape** to cancel. Editing a C4 title preserves the technology and description. Notes grow to fit the text and attached connectors follow.
+In Draw, **double-click blank canvas** to start a note at the pointer. Type your text and press **Enter** or click away to keep it. **Shift+Enter** adds a line. Escape and empty drafts leave the drawing and undo history untouched. Undo and redo work across saves until you reload.
 
-Click a shape and choose **Brush**, or **Copy style** then Shift-click multiple targets and choose **Paste style**. The browser also accepts the desktop shortcuts (Ctrl+Alt+C/V on Windows and Linux). Creating shapes and notes, editing connectors and managing files still require the desktop editor.
+To edit a shape or note, double-click it or focus it and press **Enter**. Type to replace the selected text. Editing a C4 title preserves the technology and description. Notes grow to fit the text and attached connectors follow.
+
+Click a shape and choose **Brush**, or **Copy style** then Shift-click multiple targets and choose **Paste style**. The browser also accepts the desktop shortcuts (Ctrl+Alt+C/V on Windows and Linux). Creating shapes, editing connectors and managing files still require the desktop editor.
 
 | HTTP request | Result |
 |---|---|
@@ -100,6 +102,8 @@ Click a shape and choose **Brush**, or **Copy style** then Shift-click multiple 
 | `PATCH /api/diagram` | Save positions, labels and styles atomically and return the new revision, connections, updated symbols and bounds. |
 
 For Draw nodes with `editableLabel: true` in `/api/scene`, send `labels` keyed by node ID, for example `{"revision":"…","positions":{},"labels":{"api":{"text":"Checkout"}}}`. Supply the title only for shapes and the full text for notes. A note can include `size: [width, height]` to restore its previous box before fitting the text.
+
+To create a Draw note, include `"add_notes":[{"id":"note-123","position":{"x":80,"y":40},"size":[160,44],"text":"Check address","sketch":true}]`. Use a unique `note-` ID. The server fits the text and returns the resulting bounds. To undo a saved creation, send `"remove_notes":["note-123"]`. Only editable, deletable, standalone notes with that prefix can be removed.
 
 For Draw, include an optional `styles` object keyed by target ID. Use a source node’s `resolved` value from `/api/scene` to copy its visible colours, or its `appearance` to preserve automatic colours. Send `positions: {}` for a style-only edit.
 
