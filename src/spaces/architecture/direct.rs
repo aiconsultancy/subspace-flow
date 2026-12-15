@@ -47,6 +47,7 @@ pub(super) fn extend_flow(
     let mut next = card(&id, "", shape.unwrap_or_else(|| kind(source))).size(w, h);
     next.fill_color = source.fill_color;
     next.stroke_color = source.stroke_color;
+    next.shape_style = source.shape_style;
     let mut link = FlowEdge::new(state.unique_id("link"), source.id.clone(), id.clone());
     link.floating = true;
     link.sketch = source.sketch;
@@ -419,10 +420,10 @@ impl Architecture {
         }
         let extend = source_node(state).is_some();
         let shape = !multiple && editable && formats::simple(kind(n)) && kind(n) != "text";
-        let show_next = extend && cw >= 510.;
-        let show_label = !multiple && editable && (!shape || cw >= 430.);
+        let show_next = extend && cw >= 570.;
+        let show_label = !multiple && editable && (!shape || cw >= 490.);
         let width = if shape {
-            344. + if show_label { 66. } else { 0. } + if show_next { 76. } else { 0. }
+            404. + if show_label { 66. } else { 0. } + if show_next { 76. } else { 0. }
         } else if multiple {
             354.
         } else if extend || frame {
@@ -512,7 +513,22 @@ impl Architecture {
             ));
         }
         if shape {
-            bar = bar.child(self.shape_palette(id, cx));
+            bar = bar.child(Self::button(
+                "shape-style",
+                if self.show_style { "Colours" } else { "Style" },
+                self.show_style,
+                cx,
+                |s, w, cx| {
+                    s.show_style = !s.show_style;
+                    w.focus(&s.core.flow.focus_handle(cx), cx);
+                    cx.notify();
+                },
+            ));
+            bar = bar.child(if self.show_style {
+                self.style_palette(id, cx)
+            } else {
+                self.shape_palette(id, cx)
+            });
         } else if colors {
             if editable || multiple {
                 bar = bar.child(div().w(px(1.)).h(px(18.)).bg(t.line));

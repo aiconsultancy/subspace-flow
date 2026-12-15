@@ -61,6 +61,81 @@ impl Channel {
 }
 
 impl Architecture {
+    pub(super) fn style_palette(&self, id: SharedString, cx: &mut Context<Self>) -> AnyElement {
+        let Some(n) = self.core.state.read(cx).get_node(&id) else {
+            return div().into_any_element();
+        };
+        let style = n.shape_style;
+        let rectangle = kind(n) == "rectangle";
+        let mut row = h_flex().gap_1();
+        let mut add = |key, width, label: String, next| {
+            let id = id.clone();
+            div().w(px(width)).text_center().child(Self::button(
+                key,
+                label,
+                false,
+                cx,
+                move |s, w, cx| {
+                    s.edit(cx, |state| {
+                        if !state
+                            .get_node(&id)
+                            .is_some_and(|n| n.selected && n.shape_style != next)
+                        {
+                            return;
+                        }
+                        state.push_undo();
+                        if let Some(n) = state.get_node_mut(&id) {
+                            n.shape_style = next;
+                        }
+                    });
+                    w.focus(&s.core.flow.focus_handle(cx), cx);
+                },
+            ))
+        };
+        let mut next = style;
+        next.stroke_width = match style.stroke_width {
+            None => Some(3),
+            Some(3) => Some(5),
+            Some(5) => Some(1),
+            _ => None,
+        };
+        row = row.child(add(
+            "outline-width",
+            80.,
+            style
+                .stroke_width
+                .map_or_else(|| "Width Auto".into(), |v| format!("Width {v} px")),
+            next,
+        ));
+        next = style;
+        next.opacity = match style.opacity {
+            100 => 75,
+            75 => 50,
+            _ => 100,
+        };
+        row = row.child(add(
+            "shape-opacity",
+            96.,
+            format!("Opacity {}%", style.opacity),
+            next,
+        ));
+        if rectangle {
+            next = style;
+            next.radius = match style.radius {
+                None | Some(0) => Some(12),
+                Some(12) => Some(32),
+                _ => None,
+            };
+            row = row.child(add(
+                "corner-radius",
+                76.,
+                format!("Radius {}", style.radius.unwrap_or_default()),
+                next,
+            ));
+        }
+        row.into_any_element()
+    }
+
     pub(super) fn shape_palette(&self, id: SharedString, cx: &mut Context<Self>) -> AnyElement {
         let t = flow_tokens(cx);
         let Some(n) = self.core.state.read(cx).get_node(&id) else {

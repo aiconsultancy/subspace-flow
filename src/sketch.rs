@@ -26,6 +26,10 @@ pub fn toggle(state: &mut FlowState) {
 
 /// Seed by object, not position, so the pen marks travel with the shape.
 pub fn contour(path: &str, fill: &str, stroke: u32, id: &str) -> String {
+    weighted_contour(path, fill, stroke, id, 1.65)
+}
+
+pub fn weighted_contour(path: &str, fill: &str, stroke: u32, id: &str, weight: f32) -> String {
     let seed = id
         .bytes()
         .fold(17u64, |s, b| s.wrapping_mul(31).wrapping_add(u64::from(b)));
@@ -44,7 +48,7 @@ pub fn contour(path: &str, fill: &str, stroke: u32, id: &str) -> String {
     let mut svg = format!(r#"<path d="{path}" fill="{fill}"/>"#);
     for set in drawing.sets {
         let (width, opacity) = match set.op_set_type {
-            OpSetType::Path => (1.65, 1.0),
+            OpSetType::Path => (weight, 1.0),
             OpSetType::FillSketch => (1.2, 0.28),
             OpSetType::FillPath => continue,
         };
