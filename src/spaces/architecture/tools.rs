@@ -80,47 +80,11 @@ fn bounds(a: FlowPoint, b: FlowPoint, tool: &str) -> (FlowPoint, f32, f32) {
     )
 }
 
-fn insertion(s: &FlowState, p: FlowPoint, w: f32, h: f32) -> Option<usize> {
-    let (x, y) = s
-        .viewport
-        .flow_to_screen(FlowPoint::new(p.x + w / 2., p.y + h / 2.));
-    let id = gpui_flow::edges::hit_test_edges(s, x, y, 10.)?;
-    if s.nodes.iter().any(|n| {
-        let (nw, nh) = n.dimensions();
-        !n.hidden
-            && kind(n) != "Boundary"
-            && n.stroke_points.is_empty()
-            && p.x < n.position.x + nw + 8.
-            && p.x + w + 8. > n.position.x
-            && p.y < n.position.y + nh + 8.
-            && p.y + h + 8. > n.position.y
-    }) {
-        return None;
-    }
-    s.edges
-        .iter()
-        .position(|e| e.id == id && e.deletable && !e.temporary && e.waypoints.is_empty())
-}
-
 pub(super) fn place_shape(s: &mut FlowState, n: FlowNode, bypass: bool) {
-    let (w, h) = n.dimensions();
-    let split = if bypass || !n.connectable || kind(&n) == "Boundary" || kind(&n) == "text" {
-        None
-    } else {
-        insertion(s, n.position, w, h)
-    };
-    let id = n.id.clone();
+    let split = insertion::plan(s, &n, bypass);
     place(s, n);
-    if let Some(i) = split {
-        let mut outgoing = s.edges[i].clone();
-        outgoing.id = s.unique_id("link");
-        outgoing.source = id.clone();
-        outgoing.source_handle = None;
-        outgoing.marker_start = MarkerType::None;
-        outgoing.label = None;
-        s.edges[i].target = id;
-        s.edges[i].target_handle = None;
-        s.edges.push(outgoing);
+    if let Some(plan) = split {
+        plan.apply(s);
     }
 }
 
@@ -527,7 +491,7 @@ impl Architecture {
             .occlude()
             .cursor(CursorStyle::Crosshair)
             .on_modifiers_changed(cx.listener(|s, _, _, cx| {
-                if s.pause.shape.is_some() {
+                if s.drag.is_some() {
                     cx.notify();
                 }
             }))
@@ -546,7 +510,16 @@ impl Architecture {
                             .child(paint::node(n, &self.library.borrow(), z, cx)),
                     )
                 } else {
-                    el.child(self.preview(a, b, cx))
+                    let mut el = el.child(self.preview(a, b, cx));
+                    if matches!(tool, "rectangle" | "diamond" | "ellipse" | "triangle") {
+                        let (p, w, h) = bounds(a, b, tool);
+                        let mut n = card(&state.unique_id("shape"), "", tool).size(w, h);
+                        n.position = p;
+                        if let Some(plan) = insertion::plan(state, &n, raw) {
+                            el = el.child(plan.preview(state, cx));
+                        }
+                    }
+                    el
                 }
             })
             .when_some(drop, |mut el, drop| {
