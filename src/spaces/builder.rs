@@ -12,7 +12,7 @@ use gpui_kit::{
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
 };
-mod document;
+pub(super) mod document;
 mod drop;
 mod insertion;
 

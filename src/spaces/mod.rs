@@ -1,3 +1,4 @@
+pub mod architecture;
 pub mod builder;
 pub mod computing;
 pub mod custom_nodes;
