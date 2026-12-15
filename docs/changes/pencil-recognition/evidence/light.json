@@ -1,0 +1,5 @@
+{
+  "title": "Pencil · Recognition in Flexoki Light",
+  "crop": [285,510,2255,1050],
+  "panels": [{"image":"light-before.png"},{"image":"light-after.png"}]
+}

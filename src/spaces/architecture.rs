@@ -10,6 +10,7 @@ pub(crate) mod mcp;
 #[cfg(test)]
 mod mcp_evaluation;
 pub(crate) mod paint;
+mod recognition;
 pub(crate) mod stencils;
 #[cfg(test)]
 mod tests;
@@ -52,6 +53,7 @@ enum LabelTarget {
 pub struct Architecture {
     branch: Option<branches::Branch>,
     pen: Vec<FlowPoint>,
+    pause: recognition::Pause,
     inline: Entity<InputState>,
     editing: Option<LabelTarget>,
     draft_text: Option<FlowNode>,
@@ -672,7 +674,7 @@ impl Render for Architecture {
                 && self.tool != "select"
                 && self.tool != "hand"
                 && self.core.state.read(cx).interactive,
-            |el| el.child(self.drawing_layer(cx)),
+            |el| el.child(self.drawing_layer(window.modifiers().alt, cx)),
         )
         .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
             let key = &event.keystroke;
@@ -945,6 +947,7 @@ impl Dashboard for Architecture {
             editing: None,
             draft_text: None,
             pen: Vec::new(),
+            pause: Default::default(),
             keep_tool: false,
             space_pan: false,
             tool: "select",
@@ -1051,7 +1054,10 @@ impl Dashboard for Architecture {
                 KeyHelp::new("R / D / O / Y", "Rectangle / diamond / ellipse / triangle"),
                 KeyHelp::new("A / L", "Drag between shapes for an arrow / line"),
                 KeyHelp::new("T", "Place text"),
-                KeyHelp::new("P", "Draw freehand"),
+                KeyHelp::new(
+                    "P",
+                    "Draw freehand · Pause on a loop to shape it · Option keeps ink",
+                ),
                 KeyHelp::new("E", "Erase ink and links · Shift for whole strokes"),
                 KeyHelp::new(
                     "Shape arrows",
