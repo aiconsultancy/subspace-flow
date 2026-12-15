@@ -8,13 +8,48 @@ fn extending_a_flow_avoids_occupied_space_and_undo_removes_the_link_too() {
     let mut other = card("other", "Busy", "ellipse");
     other.position.x = 240.;
     let mut state = FlowState::new(vec![start, other], vec![]);
-    let next = super::direct::extend_flow(&mut state).unwrap();
+    let next = super::direct::extend_flow(&mut state, super::direct::Direction::Right).unwrap();
     assert!(state.get_node(&next).unwrap().position.y >= 88.);
     assert_eq!(state.edges[0].target, next);
     assert!(state.edges[0].sketch && state.edges[0].floating);
     assert!(state.undo());
     assert!(state.edges.is_empty());
     assert_eq!(state.nodes.len(), 2);
+}
+
+#[test]
+fn branching_preserves_style_zoom_and_direction_without_overlapping_siblings() {
+    use super::direct::{Direction, extend_flow};
+    let mut start = card("start", "Receive", "diamond").size(210., 94.);
+    start.selected = true;
+    start.fill_color = Some(0xffedb5);
+    let mut state = FlowState::new(vec![start], vec![]);
+    state.viewport.zoom = 1.5;
+    for direction in [
+        Direction::Up,
+        Direction::Down,
+        Direction::Left,
+        Direction::Down,
+    ] {
+        let next = extend_flow(&mut state, direction).unwrap();
+        let n = state.get_node(&next).unwrap();
+        assert_eq!(n.fill_color, Some(0xffedb5));
+        assert_eq!(n.dimensions(), (210., 94.));
+        assert_eq!(state.viewport.zoom, 1.5);
+        match direction {
+            Direction::Up => assert!(n.position.y < -94.),
+            Direction::Down => assert!(n.position.y > 94.),
+            Direction::Left => assert!(n.position.x < -210.),
+            Direction::Right => unreachable!(),
+        }
+        for n in &mut state.nodes {
+            n.selected = n.id == "start";
+        }
+    }
+    assert!(state.nodes[4].position.x >= 210.);
+    assert!(state.edges.iter().all(|e| e.source == "start"));
+    state.nodes[1].selected = true;
+    assert!(extend_flow(&mut state, Direction::Right).is_none());
 }
 
 #[test]
