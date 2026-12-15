@@ -1,0 +1,739 @@
+mod files;
+mod formats;
+mod paint;
+mod stencils;
+#[cfg(test)]
+mod tests;
+use super::builder::document;
+use crate::flow_space::{
+    FlowSpaceCore, STANDARD_KEYS, flow_tokens, render_edge_toolbar, sidebar_footer_toast,
+    sidebar_heading, sidebar_panel, tb,
+};
+use formats::{C4, SAMPLE, VISIO, arrange, card, connector, kind};
+use gpui_flow::{FlowNode, FlowPoint, FlowState};
+use gpui_kit::{
+    component::{
+        Sizable as _, h_flex,
+        input::{Input, InputEvent, InputState, Textarea, TextareaState},
+        v_flex,
+    },
+    *,
+};
+use std::{cell::RefCell, rc::Rc};
+use stencils::Library;
+use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp, settings::BoardSettings};
+use subspace_framework::lucide::IconName;
+
+pub const ID: &str = "architecture";
+#[derive(Clone, Copy, PartialEq)]
+enum Pane {
+    C4,
+    Visio,
+    Icons,
+    Packs,
+    Source,
+}
+pub struct Architecture {
+    core: FlowSpaceCore,
+    library: Rc<RefCell<Library>>,
+    pane: Pane,
+    label: Entity<TextareaState>,
+    target: Option<(bool, SharedString, SharedString)>,
+    search: Entity<InputState>,
+    source: Entity<TextareaState>,
+    pending_source: Option<String>,
+    page: usize,
+    toast: SharedString,
+    installing: bool,
+    installed: bool,
+    packs: Vec<&'static str>,
+    index: Vec<String>,
+    refresh: bool,
+    request: u64,
+}
+
+fn target(s: &FlowState) -> Option<(bool, SharedString, SharedString)> {
+    if let Some(n) = s.nodes.iter().find(|n| n.selected) {
+        return Some((true, n.id.clone(), n.label.clone()));
+    }
+    s.edges
+        .iter()
+        .find(|e| e.selected)
+        .map(|e| (false, e.id.clone(), e.label.clone().unwrap_or_default()))
+}
+fn fit(s: &mut FlowState) {
+    let (w, h) = s.canvas_size().unwrap_or((920., 600.));
+    s.fit_view(44., w, h);
+}
+fn insert(s: &mut FlowState, mut n: FlowNode) {
+    if !s.interactive {
+        return;
+    }
+    let (w, h) = s.canvas_size().unwrap_or((920., 600.));
+    let mid = s.viewport.screen_to_flow(w / 2., h / 2.);
+    let (nw, nh) = n.dimensions();
+    let origin = s
+        .nodes
+        .iter()
+        .find(|n| n.selected)
+        .map_or(FlowPoint::new(mid.x - nw / 2., mid.y - nh / 2.), |old| {
+            FlowPoint::new(old.position.x + old.dimensions().0 + 64., old.position.y)
+        });
+    let mut p = origin;
+    for _ in 0..=s.nodes.len() {
+        let Some(hit) = s.nodes.iter().find(|a| {
+            let (aw, ah) = a.dimensions();
+            a.z_index >= 0
+                && p.x < a.position.x + aw + 12.
+                && p.x + nw + 12. > a.position.x
+                && p.y < a.position.y + ah + 12.
+                && p.y + nh + 12. > a.position.y
+        }) else {
+            break;
+        };
+        p.y = hit.position.y + hit.dimensions().1 + 32.;
+    }
+    n.position = p;
+    s.push_undo();
+    for a in &mut s.nodes {
+        a.selected = false;
+    }
+    for e in &mut s.edges {
+        e.selected = false;
+    }
+    n.selected = true;
+    s.nodes.push(n);
+    s.rebuild_lookup();
+    let (x, y) = s.viewport.flow_to_screen(p);
+    if x < 0. || y < 0. || x + nw * s.viewport.zoom > w || y + nh * s.viewport.zoom > h {
+        fit(s);
+    }
+}
+impl Architecture {
+    fn filter(&mut self, cx: &App) {
+        let lib = self.library.borrow();
+        let query = self.search.read(cx).value().to_lowercase();
+        let mut entries: Vec<_> = lib
+            .iter()
+            .filter(|(_, s)| {
+                let tag = format!("{} {}", s.asset.family, s.asset.name).to_lowercase();
+                query.split_whitespace().all(|q| tag.contains(q))
+            })
+            .collect();
+        entries.sort_by_key(|(_, s)| (&s.asset.family, &s.asset.name));
+        self.index = entries.into_iter().map(|(id, _)| id.clone()).collect();
+        self.page = 0;
+    }
+    fn edit(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut FlowState)) {
+        self.core.state.update(cx, |s, cx| {
+            if s.interactive {
+                f(s);
+                cx.notify();
+            }
+        });
+        cx.notify();
+    }
+    fn replace(
+        &mut self,
+        graph: document::Document,
+        assets: Library,
+        native: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.core.state.read(cx).interactive {
+            self.toast = "Unlock the drawing to make changes.".into();
+            return;
+        }
+        self.library.borrow_mut().extend(assets);
+        self.filter(cx);
+        self.edit(cx, |s| {
+            s.push_document_undo();
+            s.set_nodes(graph.nodes);
+            s.set_edges(graph.edges);
+            if native {
+                s.viewport = graph.viewport;
+            } else {
+                fit(s);
+            }
+        });
+        self.toast = if native {
+            "Drawing opened."
+        } else {
+            "Converted to editable objects. Layout and styling may differ. Undo to restore."
+        }
+        .into();
+    }
+    fn apply_label(&mut self, cx: &mut Context<Self>) {
+        let Some((node, id, previous)) = self.target.clone() else {
+            return;
+        };
+        let text = self.label.read(cx).value();
+        if text == previous {
+            return;
+        }
+        self.edit(cx, |s| {
+            s.push_undo();
+            if node {
+                s.set_node_label(&id, text);
+            } else {
+                s.set_edge_label(&id, (!text.is_empty()).then_some(text));
+            }
+        });
+    }
+    fn group(&mut self, cx: &mut Context<Self>) {
+        let result = self.core.state.update(cx, |s, cx| {
+            cx.notify();
+            let selected: Vec<_> = s.nodes.iter().filter(|n| n.selected && !n.hidden).collect();
+            if let [n] = selected.as_slice()
+                && kind(n) == "Boundary"
+            {
+                let id = n.id.clone();
+                return s
+                    .ungroup(&id)
+                    .then_some("Ungrouped. The objects are still selected.");
+            }
+            s.group_selected(card(&s.unique_id("group"), "Boundary", "Boundary"))
+                .then_some("Drag the boundary header to move its contents.")
+        });
+        self.toast = result
+            .unwrap_or("Select two or more objects in the same parent, or one group to ungroup.")
+            .into();
+        cx.notify();
+    }
+    fn button(
+        id: &'static str,
+        name: impl Into<SharedString>,
+        active: bool,
+        cx: &mut Context<Self>,
+        click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let name: SharedString = name.into();
+        let t = flow_tokens(cx);
+        div()
+            .id(id)
+            .role(Role::Button)
+            .focusable()
+            .tab_stop(true)
+            .cursor_pointer()
+            .rounded_md()
+            .px_2()
+            .py_1()
+            .text_xs()
+            .text_color(if active { t.fg_strong } else { t.fg })
+            .border_1()
+            .border_color(if active { t.accent } else { t.line })
+            .focus_visible(|s| s.border_color(t.fg_strong))
+            .bg(if active { t.button_on } else { t.pane })
+            .hover(|s| s.bg(t.button_hover))
+            .on_click(cx.listener(move |this, _, w, cx| click(this, w, cx)))
+            .child(name)
+            .into_any_element()
+    }
+    fn palette(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = flow_tokens(cx);
+        let mut side = sidebar_panel(256., true, &t)
+            .flex_shrink_0()
+            .child(sidebar_heading("SHAPES", true, &t))
+            .child(
+                h_flex().gap_1().children(
+                    [
+                        ("C4", Pane::C4),
+                        ("Visio", Pane::Visio),
+                        ("Library", Pane::Icons),
+                        ("Packs", Pane::Packs),
+                    ]
+                    .map(|(name, pane)| {
+                        Self::button(name, name, self.pane == pane, cx, move |s, _, cx| {
+                            s.pane = pane;
+                            cx.notify();
+                        })
+                    }),
+                ),
+            );
+        if self.pane == Pane::Packs {
+            let cloud = if self.installed {
+                "✓ Cloud · 17 libraries"
+            } else {
+                "↓ Cloud · 17 libraries · 33 MB"
+            };
+            let help = "Select a pack to install it. Select an installed pack to browse. Visio needs libvisio.";
+            let packs = stencils::PACKS
+                .iter()
+                .map(|pack| {
+                    let installed = self.packs.contains(&pack.key);
+                    let caption = format!("{}  {}", if installed { "✓" } else { "↓" }, pack.name);
+                    Self::button(pack.key, caption, installed, cx, move |s, w, cx| {
+                        if installed {
+                            s.search
+                                .update(cx, |input, cx| input.set_value(pack.name, w, cx));
+                            s.pane = Pane::Icons;
+                            s.filter(cx);
+                        } else {
+                            s.install(pack, cx);
+                        }
+                        cx.notify();
+                    })
+                })
+                .collect::<Vec<_>>();
+            let content = v_flex()
+                .id("pack-list")
+                .gap_2()
+                .overflow_y_scroll()
+                .min_h_0()
+                .child(sidebar_heading("ONE-CLICK INSTALLS", true, &t))
+                .child(Self::button(
+                    "pack-cloud",
+                    cloud,
+                    self.installed,
+                    cx,
+                    |s, _, cx| s.cloud(true, cx),
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.muted)
+                        .child("AWS, Azure, Google Cloud, Oracle, IBM, Kubernetes and more."),
+                )
+                .children(packs)
+                .child(div().text_xs().text_color(t.muted).child(help));
+            side = side.child(content);
+        } else if self.pane == Pane::Source {
+            let help = "Replaces the drawing in one undo step. Save JSON first to keep layout and artwork.";
+            let load = h_flex()
+                .gap_1()
+                .child(Self::button(
+                    "read-d2",
+                    "Canvas → D2",
+                    false,
+                    cx,
+                    |s, w, cx| s.read_canvas(false, w, cx),
+                ))
+                .child(Self::button(
+                    "read-c4",
+                    "Canvas → C4",
+                    false,
+                    cx,
+                    |s, w, cx| s.read_canvas(true, w, cx),
+                ));
+            side = side
+                .child(sidebar_heading("D2 or Mermaid C4", false, &t))
+                .child(load)
+                .child(Textarea::new(&self.source).h(px(320.)).small())
+                .child(Self::button(
+                    "apply-source",
+                    "Apply to canvas",
+                    true,
+                    cx,
+                    |s, _, cx| s.apply_source(cx),
+                ))
+                .child(div().text_xs().text_color(t.muted).child(help));
+        } else {
+            let lib = self.library.borrow();
+            let mut shapes = Vec::new();
+            if self.pane == Pane::Icons {
+                if !self.installed {
+                    side = side.child(Self::button(
+                        "cloud-pack",
+                        if self.installing {
+                            "Installing…"
+                        } else {
+                            "Install 17 libraries · 33 MB"
+                        },
+                        true,
+                        cx,
+                        |s, _, cx| s.cloud(true, cx),
+                    ));
+                }
+                side = side
+                    .child(Self::button(
+                        "import-icons",
+                        "Import SVG, PNG, ZIP or Visio",
+                        false,
+                        cx,
+                        |s, _, cx| s.open(true, cx),
+                    ))
+                    .child(Input::new(&self.search).small());
+                let entries = &self.index;
+                let start = self.page * 40;
+                side = side.child(
+                    h_flex()
+                        .gap_1()
+                        .child(sidebar_heading(
+                            format!("{} shapes", entries.len()),
+                            false,
+                            &t,
+                        ))
+                        .children((start > 0).then(|| {
+                            Self::button("back", "Prev", false, cx, |s, _, cx| {
+                                s.page = s.page.saturating_sub(1);
+                                cx.notify();
+                            })
+                        }))
+                        .children((entries.len() > start + 40).then(|| {
+                            Self::button("next", "Next", false, cx, |s, _, cx| {
+                                s.page += 1;
+                                cx.notify();
+                            })
+                        })),
+                );
+                if entries.is_empty() {
+                    let help = if lib.is_empty() {
+                        "Search by provider or service after installation."
+                    } else {
+                        "No matches. Try a shorter name."
+                    };
+                    side = side.child(div().text_xs().text_color(t.muted).child(help));
+                }
+                for id in entries.iter().skip(start).take(40) {
+                    let s = &lib[id];
+                    shapes.push((
+                        id.clone(),
+                        s.asset.name.clone(),
+                        s.asset.family.clone(),
+                        img(s.image.clone())
+                            .object_fit(ObjectFit::Contain)
+                            .size(px(32.))
+                            .into_any_element(),
+                    ));
+                }
+            } else {
+                for &(k, title) in if self.pane == Pane::C4 { C4 } else { VISIO } {
+                    shapes.push((
+                        k.to_owned(),
+                        title.to_owned(),
+                        String::new(),
+                        paint::glyph(k, paint::color(k))
+                            .w(px(36.))
+                            .h(px(19.))
+                            .into_any_element(),
+                    ));
+                }
+                if self.pane == Pane::Visio {
+                    side = side.child(Self::button(
+                        "masters",
+                        "Import Visio stencils…",
+                        false,
+                        cx,
+                        |s, _, cx| s.open(true, cx),
+                    ));
+                }
+            }
+            let items = shapes
+                .into_iter()
+                .enumerate()
+                .map(|(i, (key, name, family, image))| {
+                    let label = name.clone();
+                    h_flex()
+                        .id(("shape", i))
+                        .role(Role::Button)
+                        .focusable()
+                        .tab_stop(true)
+                        .cursor_pointer()
+                        .gap_2()
+                        .px_1()
+                        .py_1()
+                        .rounded_md()
+                        .flex_shrink_0()
+                        .hover(|s| s.bg(t.button_hover))
+                        .child(image)
+                        .child(
+                            v_flex()
+                                .min_w_0()
+                                .child(div().truncate().text_xs().text_color(t.fg).child(name))
+                                .children((!family.is_empty()).then(|| {
+                                    div().truncate().text_xs().text_color(t.muted).child(family)
+                                })),
+                        )
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.edit(cx, |s| insert(s, card(&s.unique_id("shape"), &label, &key)));
+                            w.focus(&this.core.flow.focus_handle(cx), cx);
+                        }))
+                });
+            side = side.child(
+                v_flex()
+                    .id(("stencils", self.page))
+                    .min_h_0()
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .gap_1()
+                    .children(items),
+            );
+            if let Some((node, _, _)) = &self.target {
+                side = side
+                    .child(sidebar_heading(
+                        if *node {
+                            "Name · technology · description"
+                        } else {
+                            "Connection label"
+                        },
+                        true,
+                        &t,
+                    ))
+                    .child(Textarea::new(&self.label).h(px(64.)).small())
+                    .child(Self::button(
+                        "set-label",
+                        "Apply label",
+                        false,
+                        cx,
+                        |s, _, cx| s.apply_label(cx),
+                    ));
+            }
+        }
+        side.child(sidebar_footer_toast(self.toast.clone(), &t))
+            .into_any_element()
+    }
+    fn read_canvas(&self, c4: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let text = formats::source(self.core.state.read(cx), c4);
+        self.source
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+    }
+    fn apply_source(&mut self, cx: &mut Context<Self>) {
+        self.request += 1;
+        let ticket = self.request;
+        let text = self.source.read(cx).value();
+        cx.spawn(async move |this, cx| {
+            let parsed = cx
+                .background_spawn(async move { formats::parse(&text) })
+                .await;
+            _ = this.update(cx, |s, cx| {
+                if s.request != ticket {
+                    return;
+                }
+                match parsed {
+                    Ok(graph) => s.replace(graph, Library::new(), false, cx),
+                    Err(e) => s.toast = e.chars().take(180).collect::<String>().into(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+impl EventEmitter<DashboardEvent> for Architecture {}
+impl Focusable for Architecture {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.core.focus.clone()
+    }
+}
+impl Render for Architecture {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(text) = self.pending_source.take() {
+            self.source
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+        if self.refresh {
+            self.refresh = false;
+            self.search
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.filter(cx);
+        }
+        let selected = target(self.core.state.read(cx));
+        if self.target != selected {
+            self.target = selected;
+            let text = self
+                .target
+                .as_ref()
+                .map(|t| t.2.clone())
+                .unwrap_or_default();
+            self.label
+                .update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+        let hint =
+            "Click a shape to add it. Drag between ports to connect. Cmd-click objects to group.";
+        let canvas = self
+            .core
+            .render_canvas(ID, "Architecture", hint, |_, _| None, cx);
+        h_flex().size_full().child(self.palette(cx)).child(canvas)
+    }
+}
+impl Dashboard for Architecture {
+    const ID: &'static str = ID;
+    const TITLE: &'static str = "Architecture";
+    const DESCRIPTION: &'static str = "C4 and D2 diagrams, Visio stencils and cloud architecture";
+    fn settings() -> BoardSettings {
+        BoardSettings {
+            description: Self::DESCRIPTION,
+            ..Default::default()
+        }
+    }
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let lib = Rc::new(RefCell::new(Library::new()));
+        let library = lib.clone();
+        let graph = formats::parse(SAMPLE).expect("valid bundled C4");
+        let core = FlowSpaceCore::new_fit(
+            graph.nodes,
+            graph.edges,
+            move |g, state| {
+                let state = state.clone();
+                g.no_node_chrome()
+                    .default_renderer(move |n, _, cx| {
+                        paint::node(n, &lib.borrow(), state.read(cx).viewport.zoom, cx)
+                    })
+                    .on_connect(|_, id, s| {
+                        if let Some(e) = s.edges.iter_mut().find(|e| e.id == *id) {
+                            connector(e);
+                        }
+                    })
+                    .edge_toolbar(|e, state, _, cx| render_edge_toolbar(e, state, cx))
+            },
+            cx,
+        );
+        let state = core.state.clone();
+        window.on_next_frame(move |_, cx| {
+            state.update(cx, |s, cx| {
+                fit(s);
+                cx.notify();
+            })
+        });
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search AWS, Azure, SQL…"));
+        cx.subscribe(&search, |s, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                s.filter(cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.observe(&core.state, |_, _, cx| cx.notify()).detach();
+        let mut space = Self {
+            core,
+            library,
+            pane: Pane::C4,
+            search,
+            page: 0,
+            label: cx.new(|cx| TextareaState::new(window, cx).rows(3)),
+            source: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .rows(16)
+                    .default_value(SAMPLE)
+            }),
+            target: None,
+            pending_source: None,
+            toast: "Packs → install cloud libraries. Library → import your own.".into(),
+            installing: false,
+            installed: false,
+            request: 0,
+            packs: vec![],
+            index: vec![],
+            refresh: false,
+        };
+        Self::load_packs(cx);
+        if stencils::cloud_path().is_ok_and(|p| p.exists()) {
+            space.cloud(false, cx);
+        }
+        space
+    }
+    fn render_toolbar(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let state = self.core.state.read(cx);
+        let ungroup = state.nodes.iter().filter(|n| n.selected).count() == 1
+            && state
+                .nodes
+                .iter()
+                .any(|n| n.selected && kind(n) == "Boundary");
+        let mut bar = h_flex()
+            .gap_1()
+            .child(tb(
+                "arch-new",
+                IconName::Plus,
+                "New",
+                "Clear drawing (undoable)",
+                false,
+                |s, cx| {
+                    s.request += 1;
+                    s.pending_source = Some(String::new());
+                    s.edit(cx, |st| {
+                        st.push_document_undo();
+                        st.set_nodes(vec![]);
+                        st.set_edges(vec![]);
+                        st.viewport = Default::default();
+                    });
+                },
+                cx,
+            ))
+            .child(tb(
+                "arch-open",
+                IconName::FileText,
+                "Open",
+                "Open JSON, SVG, D2 or Mermaid C4",
+                false,
+                |s, cx| s.open(false, cx),
+                cx,
+            ))
+            .child(tb(
+                "arch-save",
+                IconName::Save,
+                "Save",
+                "Save an editable JSON drawing including shapes",
+                false,
+                |s, cx| s.save("json", cx),
+                cx,
+            ))
+            .child(tb(
+                "arch-group",
+                IconName::Layers,
+                if ungroup { "Ungroup" } else { "Group" },
+                "Wrap selected siblings in a boundary or release children",
+                false,
+                |s, cx| s.group(cx),
+                cx,
+            ))
+            .child(tb(
+                "arch-layout",
+                IconName::LayoutGrid,
+                "Arrange",
+                "Lay out each group and fit the drawing",
+                false,
+                |s, cx| {
+                    s.edit(cx, |st| {
+                        st.push_document_undo();
+                        arrange(&mut st.nodes, &st.edges);
+                        fit(st);
+                    })
+                },
+                cx,
+            ))
+            .child(tb(
+                "arch-source",
+                IconName::List,
+                "Source",
+                "Edit D2 or Mermaid C4 source",
+                self.pane == Pane::Source,
+                |s, cx| {
+                    s.pane = if s.pane == Pane::Source {
+                        Pane::C4
+                    } else {
+                        Pane::Source
+                    };
+                    cx.notify();
+                },
+                cx,
+            ));
+        for (id, name, ext) in [
+            ("save-c4", "C4", "mmd"),
+            ("save-d2", "D2", "d2"),
+            ("save-svg", "SVG", "svg"),
+        ] {
+            bar = bar.child(tb(
+                id,
+                IconName::Download,
+                name,
+                format!("Export {name}"),
+                false,
+                move |s, cx| s.save(ext, cx),
+                cx,
+            ));
+        }
+        Some(bar.into_any_element())
+    }
+    fn keys(&self) -> &'static [KeyHelp] {
+        STANDARD_KEYS
+    }
+    fn status(&self, cx: &App) -> Option<SharedString> {
+        self.core.status(cx)
+    }
+    fn reload(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.request += 1;
+        self.pending_source = Some(SAMPLE.into());
+        self.replace(formats::parse(SAMPLE).unwrap(), Library::new(), false, cx);
+    }
+}

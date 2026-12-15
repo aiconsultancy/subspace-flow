@@ -1,0 +1,256 @@
+use super::*;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use std::path::Path;
+
+pub(super) enum Opened {
+    Shapes(Library),
+    Drawing(document::Document, Library, Option<String>),
+}
+pub(super) fn open_path(path: &Path, stencil: bool) -> Result<Opened, String> {
+    let ext = stencils::extension(path);
+    if stencil
+        || matches!(
+            ext.as_str(),
+            "png" | "vss" | "vssx" | "vsx" | "vssm" | "zip"
+        )
+    {
+        return stencils::import(path).map(Opened::Shapes);
+    }
+    let bytes = stencils::read(
+        std::fs::File::open(path).map_err(|e| e.to_string())?,
+        64 * 1024 * 1024,
+    )?;
+    let native = |bytes: &[u8]| {
+        formats::Drawing::decode(bytes).map(|(g, lib)| Opened::Drawing(g, lib, None))
+    };
+    match ext.as_str() {
+        "json" => native(&bytes),
+        "svg" => {
+            let xml = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+            if let Some((_, tail)) = xml.split_once("<metadata id=\"subspace-architecture\">")
+                && let Some((data, _)) = tail.split_once("</metadata>")
+            {
+                return native(&STANDARD.decode(data).map_err(|e| e.to_string())?);
+            }
+            stencils::import(path).map(Opened::Shapes)
+        }
+        "d2" | "mmd" | "mermaid" | "c4" | "txt" => {
+            let source = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+            Ok(Opened::Drawing(
+                formats::parse(source)?,
+                Library::new(),
+                Some(source.to_owned()),
+            ))
+        }
+        _ => Err("Choose JSON, D2, Mermaid C4, SVG or a shape library.".into()),
+    }
+}
+impl Architecture {
+    pub(super) fn load_packs(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let (mut packs, library) = cx
+                .background_spawn(async move {
+                    let mut library = Library::new();
+                    let mut packs = vec![];
+                    for p in stencils::PACKS {
+                        if let Ok(lib) = stencils::cached(p.key) {
+                            packs.push(p.key);
+                            library.extend(lib);
+                        }
+                    }
+                    if let Ok(custom) = stencils::cached("custom") {
+                        library.extend(custom);
+                    }
+                    (packs, library)
+                })
+                .await;
+            _ = this.update(cx, |s, cx| {
+                s.packs.append(&mut packs);
+                s.library.borrow_mut().extend(library);
+                s.filter(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub(super) fn install(&mut self, pack: &'static stencils::Pack, cx: &mut Context<Self>) {
+        if self.installing {
+            return;
+        }
+        self.installing = true;
+        self.toast = format!("Installing {}…", pack.name).into();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { pack.install() }).await;
+            _ = this.update(cx, |s, cx| {
+                s.installing = false;
+                match result {
+                    Ok(lib) => {
+                        s.toast = format!(
+                            "Installed {} shapes. Select {} to browse.",
+                            lib.len(),
+                            pack.name
+                        )
+                        .into();
+                        s.library.borrow_mut().extend(lib);
+                        s.packs.push(pack.key);
+                        s.filter(cx);
+                    }
+                    Err(e) => s.toast = e.into(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub(super) fn cloud(&mut self, install: bool, cx: &mut Context<Self>) {
+        if self.installed {
+            self.pane = Pane::Icons;
+            self.refresh = true;
+            cx.notify();
+            return;
+        }
+        if self.installing {
+            return;
+        }
+        self.installing = true;
+        self.toast = "Loading cloud libraries…".into();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { stencils::cloud(install) })
+                .await;
+            _ = this.update(cx, |s, cx| {
+                s.installing = false;
+                match result {
+                    Ok(lib) => {
+                        s.installed = true;
+                        s.toast = format!("{} cloud shapes available offline.", lib.len()).into();
+                        s.library.borrow_mut().extend(lib);
+                        s.filter(cx);
+                    }
+                    Err(e) => s.toast = format!("Cloud pack: {e}").into(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub(super) fn open(&mut self, stencil: bool, cx: &mut Context<Self>) {
+        self.request += 1;
+        let ticket = self.request;
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: stencil,
+            prompt: Some(
+                if stencil {
+                    "Import shapes"
+                } else {
+                    "Open drawing"
+                }
+                .into(),
+            ),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picker.await else {
+                return;
+            };
+            let result = cx
+                .background_spawn(async move {
+                    let mut shapes = Library::new();
+                    for path in paths {
+                        match open_path(&path, stencil)? {
+                            Opened::Shapes(lib) => shapes.extend(lib),
+                            drawing => return Ok::<_, String>(drawing),
+                        }
+                    }
+                    if !shapes.is_empty() {
+                        let mut custom = stencils::cached("custom").unwrap_or_default();
+                        custom.extend(shapes.clone());
+                        stencils::cache("custom", &custom)?;
+                    }
+                    Ok(Opened::Shapes(shapes))
+                })
+                .await;
+            _ = this.update(cx, |s, cx| {
+                if ticket != s.request {
+                    return;
+                }
+                match result {
+                    Ok(Opened::Drawing(graph, lib, source)) => {
+                        if s.core.state.read(cx).interactive {
+                            s.replace(graph, lib, source.is_none(), cx);
+                            s.pending_source =
+                                Some(source.unwrap_or_else(|| {
+                                    formats::source(s.core.state.read(cx), false)
+                                }));
+                        } else {
+                            s.toast = "Unlock the drawing before opening a file.".into();
+                        }
+                    }
+                    Ok(Opened::Shapes(lib)) => {
+                        if !stencil
+                            && lib.len() == 1
+                            && let Some((id, item)) = lib.first_key_value()
+                        {
+                            s.edit(cx, |st| {
+                                insert(st, card(&st.unique_id("icon"), &item.asset.name, id))
+                            });
+                        }
+                        s.toast = format!(
+                            "Imported {} shapes. Unsupported artwork is skipped.",
+                            lib.len()
+                        )
+                        .into();
+                        s.library.borrow_mut().extend(lib);
+                        s.pane = Pane::Icons;
+                        s.refresh = true;
+                    }
+                    Err(e) => s.toast = format!("Open failed: {e}").into(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub(super) fn save(&mut self, ext: &'static str, cx: &mut Context<Self>) {
+        let state = self.core.state.read(cx);
+        let result = match ext {
+            "json" => formats::Drawing::snapshot(state, &self.library.borrow()).encode(),
+            "svg" => paint::svg(state, &self.library.borrow()),
+            _ => Ok(formats::source(state, ext == "mmd")),
+        };
+        let source = match result {
+            Ok(data) => data,
+            Err(e) => {
+                self.toast = e.into();
+                cx.notify();
+                return;
+            }
+        };
+        let picker = cx.prompt_for_new_path(
+            &std::env::current_dir().unwrap_or_default(),
+            Some(&format!("architecture.{ext}")),
+        );
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = picker.await else {
+                return;
+            };
+            let result = cx
+                .background_spawn(async move { document::write_file(&path, source.as_bytes()) })
+                .await;
+            _ = this.update(cx, |s, cx| {
+                s.toast = match result {
+                    Ok(()) if matches!(ext, "mmd" | "d2") => {
+                        "Exported topology. Use JSON for exact layout, icons and styles.".into()
+                    }
+                    Ok(()) => "Saved drawing.".into(),
+                    Err(e) => format!("Save failed: {e}").into(),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}

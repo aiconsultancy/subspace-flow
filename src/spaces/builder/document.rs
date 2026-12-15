@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 const MAX_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
 
-pub(super) fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let directory = path.parent().unwrap_or(Path::new("."));
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -33,7 +33,7 @@ pub(super) fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Document {
+pub(crate) struct Document {
     version: u32,
     pub nodes: Vec<FlowNode>,
     pub edges: Vec<FlowEdge>,
@@ -77,7 +77,7 @@ impl Document {
         Ok(document)
     }
 
-    fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> Result<(), String> {
         if self.version != 1 {
             return Err(format!("Unsupported document version {}", self.version));
         }

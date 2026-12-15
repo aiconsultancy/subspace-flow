@@ -1,0 +1,203 @@
+use super::{formats::*, stencils::Library};
+use crate::flow_space::flow_tokens;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use gpui_flow::{FlowNode, FlowState};
+use gpui_kit::{component::v_flex, *};
+use std::sync::Arc;
+
+pub fn color(k: &str) -> u32 {
+    match k {
+        k if k.ends_with("_Ext") => 0x596574,
+        "Person" => 0x11395f,
+        k if k.starts_with("Component") => 0x15605f,
+        k if k.starts_with("Container") => 0x176898,
+        _ => 0x184e88,
+    }
+}
+fn visual(k: &str) -> &str {
+    if k.contains("Db") {
+        "cylinder"
+    } else if k.contains("Queue") {
+        "queue"
+    } else if k.starts_with("Person") {
+        "person"
+    } else {
+        k
+    }
+}
+
+fn silhouette(k: &str, fill: u32) -> String {
+    let path = match visual(k) {
+        "diamond" => "M88 1 175 44 88 87 1 44Z",
+        "oval" => "M44 1H132A43 43 0 0 1 132 87H44A43 43 0 0 1 44 1Z",
+        "cylinder" => "M2 12C2 -2 174 -2 174 12V76C174 90 2 90 2 76Z",
+        "queue" => "M14 2H162C180 2 180 86 162 86H14C-3 86 -3 2 14 2Z",
+        "parallelogram" => "M24 2H174L152 86H2Z",
+        "document" => "M2 2H174V76C116 50 60 105 2 76Z",
+        "cloud" => {
+            "M34 76C-6 76 -8 28 26 28C30 8 50 4 66 12C92 -9 128 1 134 23C184 16 191 76 147 76Z"
+        }
+        "hexagon" => "M24 2H152L175 44 152 86H24L1 44Z",
+        "person" => "M63 26A25 25 0 1 1 113 26H155Q175 26 175 44V86H1V44Q1 26 21 26Z",
+        _ => "M9 2H167Q174 2 174 9V79Q174 86 167 86H9Q2 86 2 79V9Q2 2 9 2Z",
+    };
+    let detail = match visual(k) {
+        "queue" => "M14 2C32 2 32 86 14 86",
+        "cylinder" => "M2 12C2 26 174 26 174 12",
+        _ => "",
+    };
+    format!(
+        r##"<path d="{path}" fill="#{fill:06x}" stroke="#78acd5" stroke-width="1.4"/><path d="{detail}" fill="none" stroke="#78acd5" stroke-width="1.4"/>"##
+    )
+}
+pub fn glyph(k: &str, fill: u32) -> Img {
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="352" height="176" viewBox="0 0 176 88" preserveAspectRatio="none">{}</svg>"#,
+        silhouette(k, fill)
+    );
+    img(Arc::new(Image::from_bytes(
+        ImageFormat::Svg,
+        svg.into_bytes(),
+    )))
+    .object_fit(ObjectFit::Fill)
+}
+fn caption(n: &FlowNode) -> String {
+    let k = kind(n);
+    let detail = n.label.lines().nth(1).unwrap_or("");
+    if detail.is_empty() {
+        title(k).to_owned()
+    } else {
+        format!("{} · {detail}", title(k))
+    }
+}
+pub fn node(n: &FlowNode, lib: &Library, zoom: f32, cx: &App) -> AnyElement {
+    let t = flow_tokens(cx);
+    let k = kind(n);
+    let label = n.label.lines().next().unwrap_or("").to_owned();
+    let z = zoom.clamp(0.5, 1.4);
+    let text = div()
+        .text_size(px(13. * z))
+        .line_height(px(17. * z))
+        .font_weight(FontWeight::SEMIBOLD)
+        .truncate()
+        .child(label);
+    let base = v_flex().size_full().relative().overflow_hidden();
+    if k == "Boundary" {
+        return base
+            .rounded_lg()
+            .border_1()
+            .border_color(t.muted)
+            .bg(t.button_hover.opacity(0.24))
+            .px_3()
+            .pt_2()
+            .text_color(t.fg)
+            .child(text)
+            .into_any_element();
+    }
+    if let Some(icon) = lib.get(k) {
+        return base
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .child(
+                img(icon.image.clone())
+                    .object_fit(ObjectFit::Contain)
+                    .w_full()
+                    .flex_1()
+                    .min_h_0(),
+            )
+            .child(
+                text.max_w_full()
+                    .text_color(t.fg_strong)
+                    .bg(t.pane)
+                    .rounded_sm()
+                    .px_1(),
+            )
+            .into_any_element();
+    }
+    let fill = n.fill_color.unwrap_or_else(|| color(k));
+    let ink = rgb(gpui_flow::readable_ink(fill));
+    let mut body = v_flex()
+        .relative()
+        .w_full()
+        .px(px(14. * z))
+        .text_center()
+        .text_color(ink)
+        .child(text);
+    if !VISIO.iter().any(|(key, _)| *key == k) {
+        body = body.child(
+            div()
+                .text_size(px(10. * z))
+                .line_height(px(14. * z))
+                .truncate()
+                .child(caption(n)),
+        );
+        if let Some(detail) = n.label.lines().nth(2) {
+            body = body.child(
+                div()
+                    .text_size(px(10. * z))
+                    .line_height(px(13. * z))
+                    .truncate()
+                    .child(detail.to_owned()),
+            );
+        }
+    }
+    if visual(k) == "person" {
+        body = body.mt(px(20. * z));
+    }
+    base.justify_center()
+        .child(glyph(k, fill).absolute().inset_0().size_full())
+        .child(body)
+        .into_any_element()
+}
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+pub fn svg(state: &FlowState, lib: &Library) -> Result<String, String> {
+    let data = STANDARD.encode(Drawing::snapshot(state, lib).encode()?);
+    let mut svg = state.export_svg_with_nodes(false, |n| Some(fragment(n, lib)));
+    svg = svg.replace(
+        "</svg>",
+        &format!(r#"<metadata id="subspace-architecture">{data}</metadata></svg>"#),
+    );
+    Ok(svg)
+}
+
+fn fragment(n: &FlowNode, lib: &Library) -> String {
+    let (w, h) = n.dimensions();
+    let (x, y) = (n.position.x, n.position.y);
+    let k = kind(n);
+    let text = escape(n.label.lines().next().unwrap_or(""));
+    let cx = w / 2.;
+    let content = if k == "Boundary" {
+        format!(
+            r##"<rect width="{w}" height="{h}" rx="8" fill="none" stroke="#72859b"/><text x="12" y="22" text-anchor="start">{text}</text>"##
+        )
+    } else if let Some(s) = lib.get(k) {
+        format!(
+            r#"<image width="{w}" height="{}" href="{}"/><text x="{cx}" y="{}">{text}</text>"#,
+            (h - 20.).max(1.),
+            s.asset.data_uri(),
+            h - 3.
+        )
+    } else {
+        let fill = n.fill_color.unwrap_or_else(|| color(k));
+        let sub = if VISIO.iter().any(|(v, _)| *v == k) {
+            String::new()
+        } else {
+            escape(&caption(n))
+        };
+        let cy = if visual(k) == "person" { 55 } else { 44 };
+        let ink = gpui_flow::readable_ink(fill);
+        format!(
+            r##"<g transform="scale({} {})">{}<text fill="#{ink:06x}" x="88" y="{cy}">{text}</text><text fill="#{ink:06x}" x="88" y="{}" font-size="10">{sub}</text></g>"##,
+            w / 176.,
+            h / 88.,
+            silhouette(k, fill),
+            cy + 14
+        )
+    };
+    format!(r#"<g transform="translate({x} {y})">{content}</g>"#)
+}

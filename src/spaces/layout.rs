@@ -24,7 +24,7 @@ use crate::flow_space::{
 pub const ID: &str = "layout";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum LayoutDirection {
+pub(super) enum LayoutDirection {
     TopBottom,
     LeftRight,
     BottomTop,
@@ -72,7 +72,7 @@ pub struct LayoutSpace {
     show_inspector: bool,
 }
 
-fn layout_nodes(nodes: &mut [FlowNode], edges: &[FlowEdge], direction: LayoutDirection) {
+pub(super) fn layout_nodes(nodes: &mut [FlowNode], edges: &[FlowEdge], direction: LayoutDirection) {
     let count = nodes.len();
     let indices: HashMap<_, _> = nodes
         .iter()

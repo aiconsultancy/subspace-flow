@@ -24,6 +24,30 @@ Native macOS graph editor demos built on **Subspace Framework** and **[gpui-flow
 | 12 | **Connection Rules** (`validation`) | Validation | Strongly-typed ports (`JSON`, `NUMBER`, `STRING`, `BOOLEAN`), DAG cycle guard, live validation log |
 | 13 | **Whiteboard** (`whiteboard`) | Diagramming | Drag, resize, and connect shapes; open and export Excalidraw files or Mermaid flowcharts; preview conversion losses before applying an import |
 | 14 | **Max Patcher** (`max-patcher`) | Patch-cord Editor | Live control-message and audio-signal visualization that follows supported patch cords |
+| 15 | **Architecture** (`architecture`) | Diagramming | Edit C4 or D2, group objects, use Visio stencils and install searchable cloud icon libraries |
+
+## Architecture diagrams
+
+Open **Architecture** from the Spaces menu. Click a shape to place it, then drag between ports to connect objects. Select an object or a connection to edit its label. For a C4 card, put its name, technology and description on separate lines.
+
+**Group** wraps Cmd-clicked siblings in a boundary. Drag its header to move the contents, copy it to include its internal connections, or select the header and choose **Ungroup** to release the children. **Arrange** lays out each boundary and fits the result. Undo restores the previous drawing.
+
+| Action | Result |
+|---|---|
+| **Save** / **Open** | Editable JSON with embedded artwork, groups, positions, connections and viewport |
+| **SVG** | Standalone image with embedded drawing data. Open the original export to edit individual objects again. Other SVG files import as one reusable shape. |
+| **Source** | Paste D2 or Mermaid C4, or generate either from the canvas. **Apply to canvas** replaces the drawing in one undoable step. |
+| **D2** / **C4** | Export the current graph as `.d2` or Mermaid `.mmd`. Open these files directly to convert them back into editable objects. |
+
+Text conversion preserves the main shapes, boundaries and relationships. It regenerates IDs and layout. Use JSON for an exact copy: custom artwork, routing, styles, C4 directives and D2-specific constructs such as SQL tables and code blocks can be simplified or omitted. D2 import accepts one board at a time. C4 supports context, container and component diagrams.
+
+### Shape libraries
+
+**Packs → Cloud** installs the [Diagrams](https://diagrams.mingrammer.com/) collection in one click: AWS, Azure, Google Cloud, Kubernetes, Oracle, IBM, DigitalOcean, Alibaba Cloud, Elastic, Firebase, OpenStack, Outscale, on-premises, SaaS, GIS, programming and generic symbols. **Library** searches by name, category and provider, e.g. `aws lambda`. Downloads are checksum-verified and stored locally for offline use.
+
+Other packs include [C4 Visio masters](https://github.com/pihalve/c4model-visio-stencil) and the [Iconify](https://icon-sets.iconify.design/) Google Cloud, Kubernetes, SVG Logos, Devicon, Carbon, Lucide and Simple Icons collections. The individual collections retain their own licenses and trademark terms.
+
+**Library → Import** accepts multiple SVG or PNG files, ZIP archives containing those formats, and Visio stencil files. Visio import uses `vss2xhtml` from `libvisio` (`brew install libvisio` on macOS). It extracts drawable masters from `.vssx` and `.vss` files, not Visio drawing pages. Embedded EMF/WMF artwork can be skipped. Imported artwork becomes a self-contained raster stencil, not an editable vector path or a live Visio ShapeSheet.
 
 ## Editing shortcuts
 
