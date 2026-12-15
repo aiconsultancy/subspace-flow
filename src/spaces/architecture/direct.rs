@@ -418,7 +418,12 @@ impl Architecture {
             return None;
         }
         let extend = source_node(state).is_some();
-        let width = if multiple {
+        let shape = !multiple && editable && formats::simple(kind(n)) && kind(n) != "text";
+        let show_next = extend && cw >= 510.;
+        let show_label = !multiple && editable && (!shape || cw >= 430.);
+        let width = if shape {
+            344. + if show_label { 66. } else { 0. } + if show_next { 76. } else { 0. }
+        } else if multiple {
             354.
         } else if extend || frame {
             350.
@@ -461,7 +466,8 @@ impl Architecture {
             .shadow_md()
             .p_1()
             .gap_1();
-        if !multiple && editable {
+        if show_label {
+            let id = id.clone();
             bar = bar.child(Self::button(
                 "rename",
                 "Label ↵",
@@ -470,7 +476,7 @@ impl Architecture {
                 move |s, w, cx| s.begin_label(id.clone(), w, cx),
             ));
         }
-        if extend {
+        if show_next {
             bar = bar.child(Self::button(
                 "next-shape",
                 "+ Next ⌘↵",
@@ -505,17 +511,13 @@ impl Architecture {
                 cx,
             ));
         }
-        if colors {
+        if shape {
+            bar = bar.child(self.shape_palette(id, cx));
+        } else if colors {
             if editable || multiple {
                 bar = bar.child(div().w(px(1.)).h(px(18.)).bg(t.line));
             }
-            for (label, color) in [
-                ("Sky", 0xdceaff),
-                ("Mint", 0xcaf1df),
-                ("Honey", 0xffedb5),
-                ("Coral", 0xfbd9d0),
-                ("Lilac", 0xd8c2ff),
-            ] {
+            for (label, color) in palette::FILLS {
                 bar = bar.child(
                     div()
                         .id(label)

@@ -11,6 +11,7 @@ pub(crate) mod mcp;
 mod mcp_evaluation;
 mod notes;
 pub(crate) mod paint;
+mod palette;
 mod recognition;
 pub(crate) mod stencils;
 #[cfg(test)]
@@ -53,6 +54,7 @@ enum LabelTarget {
     Edge(SharedString),
 }
 pub struct Architecture {
+    paint_channel: palette::Channel,
     branch: Option<branches::Branch>,
     pen: Vec<FlowPoint>,
     pause: recognition::Pause,
@@ -646,6 +648,7 @@ impl Render for Architecture {
         }
         let selected = target(self.core.state.read(cx));
         if self.target != selected {
+            self.paint_channel = palette::Channel::Fill;
             self.target = selected;
             let text = self
                 .target
@@ -1033,6 +1036,7 @@ impl Dashboard for Architecture {
         .detach();
         cx.observe(&core.state, |_, _, cx| cx.notify()).detach();
         let mut space = Self {
+            paint_channel: palette::Channel::Fill,
             branch: None,
             inline,
             note,
