@@ -65,17 +65,45 @@ pub fn contour(path: &str, fill: &str, stroke: u32, id: &str) -> String {
     svg
 }
 
-pub fn image(w: f32, h: f32, content: String) -> Img {
+fn source(w: f32, h: f32, content: String) -> Arc<Image> {
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}" viewBox="0 0 {w} {h}" preserveAspectRatio="none">{content}</svg>"#,
         (w * 2.).clamp(1., 2048.),
         (h * 2.).clamp(1., 2048.)
     );
-    img(Arc::new(Image::from_bytes(
-        ImageFormat::Svg,
-        svg.into_bytes(),
-    )))
-    .object_fit(ObjectFit::Fill)
+    Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
+}
+
+pub fn image(w: f32, h: f32, content: String) -> Img {
+    img(source(w, h, content)).object_fit(ObjectFit::Fill)
+}
+
+#[derive(gpui_kit::IntoElement)]
+struct ShapeInk(Arc<Image>);
+
+impl gpui_kit::RenderOnce for ShapeInk {
+    fn render(
+        self,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::App,
+    ) -> impl gpui_kit::IntoElement {
+        use gpui_kit::Styled as _;
+        // Keep the current raster with its element. Async image loading otherwise
+        // leaves a blank frame each time the pointer changes the shape's size.
+        let raster = window.use_keyed_state(self.0.id(), cx, |_, cx| {
+            self.0.to_image_data(cx.svg_renderer()).ok()
+        });
+        match raster.read(cx).clone() {
+            Some(data) => img(data),
+            None => img(self.0),
+        }
+        .object_fit(ObjectFit::Fill)
+        .size_full()
+    }
+}
+
+pub fn shape_ink(w: f32, h: f32, content: String) -> impl gpui_kit::IntoElement {
+    ShapeInk(source(w, h, content))
 }
 
 pub fn frame(w: f32, h: f32, fill: &str, stroke: u32, id: &str) -> String {

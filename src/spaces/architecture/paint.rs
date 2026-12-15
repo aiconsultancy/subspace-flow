@@ -34,7 +34,14 @@ fn visual(k: &str) -> &str {
     }
 }
 
-fn silhouette(k: &str, fill: u32, sketch: bool, id: &str, stroke: Option<u32>) -> String {
+fn silhouette(
+    k: &str,
+    fill: u32,
+    sketch: bool,
+    id: &str,
+    stroke: Option<u32>,
+    size: (f32, f32),
+) -> String {
     let stroke = stroke.unwrap_or_else(|| {
         if gpui_flow::readable_ink(fill) == 0xffffff {
             0xb4d6ef
@@ -42,12 +49,30 @@ fn silhouette(k: &str, fill: u32, sketch: bool, id: &str, stroke: Option<u32>) -
             0x263752
         }
     });
+    let (w, h) = size;
+    let (right, bottom, cx, cy) = (w - 3., h - 3., w / 2., h / 2.);
+    let shape;
     let path = match visual(k) {
         "text" => return String::new(),
-        "rectangle" => "M3 3H173V85H3Z",
-        "diamond" => "M88 3 173 44 88 85 3 44Z",
-        "ellipse" => "M3 44C3 -11 173 -11 173 44C173 99 3 99 3 44Z",
-        "triangle" => "M88 3 173 85 3 85Z",
+        "rectangle" => {
+            shape = format!("M3 3H{right}V{bottom}H3Z");
+            &shape
+        }
+        "diamond" => {
+            shape = format!("M{cx} 3 {right} {cy} {cx} {bottom} 3 {cy}Z");
+            &shape
+        }
+        "ellipse" => {
+            let top = cy - (cy - 3.) * 4. / 3.;
+            let low = h - top;
+            shape =
+                format!("M3 {cy}C3 {top} {right} {top} {right} {cy}C{right} {low} 3 {low} 3 {cy}Z");
+            &shape
+        }
+        "triangle" => {
+            shape = format!("M{cx} 3 {right} {bottom} 3 {bottom}Z");
+            &shape
+        }
         "oval" => "M44 1H132A43 43 0 0 1 132 87H44A43 43 0 0 1 44 1Z",
         "cylinder" => "M2 12C2 -2 174 -2 174 12V76C174 90 2 90 2 76Z",
         "queue" => "M14 2H162C180 2 180 86 162 86H14C-3 86 -3 2 14 2Z",
@@ -77,7 +102,15 @@ fn silhouette(k: &str, fill: u32, sketch: bool, id: &str, stroke: Option<u32>) -
     )
 }
 pub fn glyph(k: &str, fill: u32, sketch: bool) -> Img {
-    sketch::image(176., 88., silhouette(k, fill, sketch, k, None))
+    sketch::image(176., 88., silhouette(k, fill, sketch, k, None, (176., 88.)))
+}
+fn outline_size(n: &FlowNode) -> (f32, f32) {
+    if BASIC.iter().any(|(k, _)| *k == kind(n)) {
+        let (w, h) = n.dimensions();
+        (w.clamp(8., 4096.), h.clamp(8., 4096.))
+    } else {
+        (176., 88.)
+    }
 }
 fn caption(n: &FlowNode) -> String {
     let k = kind(n);
@@ -94,12 +127,11 @@ pub fn node(n: &FlowNode, lib: &Library, zoom: f32, cx: &App) -> AnyElement {
     let label = n.label.lines().next().unwrap_or("").to_owned();
     if !n.stroke_points.is_empty() {
         let (w, h) = n.dimensions();
-        return sketch::image(
+        return sketch::shape_ink(
             w,
             h,
             super::ink::render(n, crate::flow_space::hsla_to_u32(t.fg_strong)),
         )
-        .size_full()
         .into_any_element();
     }
     let z = zoom.clamp(0.5, 1.4);
@@ -225,17 +257,13 @@ pub fn node(n: &FlowNode, lib: &Library, zoom: f32, cx: &App) -> AnyElement {
     if visual(k) == "person" {
         body = body.mt(px(20. * z));
     }
+    let size = outline_size(n);
     base.justify_center()
-        .child(
-            sketch::image(
-                176.,
-                88.,
-                silhouette(k, fill, n.sketch, &n.id, n.stroke_color),
-            )
-            .absolute()
-            .inset_0()
-            .size_full(),
-        )
+        .child(div().absolute().inset_0().child(sketch::shape_ink(
+            size.0,
+            size.1,
+            silhouette(k, fill, n.sketch, &n.id, n.stroke_color, size),
+        )))
         .child(body)
         .into_any_element()
 }
@@ -307,11 +335,12 @@ pub(crate) fn fragment(n: &FlowNode, lib: &Library) -> String {
     } else if simple(k) {
         let fill = n.fill_color.unwrap_or_else(|| color(k));
         let ink = gpui_flow::readable_ink(fill);
-        let outline = silhouette(k, fill, n.sketch, &n.id, n.stroke_color);
+        let size = outline_size(n);
+        let outline = silhouette(k, fill, n.sketch, &n.id, n.stroke_color, size);
         format!(
             r##"<g transform="scale({} {})">{outline}</g><text x="{cx}" y="{}" fill="#{ink:06x}">{text}</text>"##,
-            w / 176.,
-            h / 88.,
+            w / size.0,
+            h / size.1,
             h / 2. + 4.
         )
     } else if let Some(s) = lib.get(k) {
@@ -332,7 +361,7 @@ pub(crate) fn fragment(n: &FlowNode, lib: &Library) -> String {
             r##"<g transform="scale({} {})" fill="#{ink:06x}">{}<text x="88" y="{cy}">{text}</text><text x="88" y="{}" font-size="10">{sub}<tspan x="88" dy="13">{description}</tspan></text></g>"##,
             w / 176.,
             h / 88.,
-            silhouette(k, fill, n.sketch, &n.id, n.stroke_color),
+            silhouette(k, fill, n.sketch, &n.id, n.stroke_color, (176., 88.)),
             cy + 14
         )
     };
