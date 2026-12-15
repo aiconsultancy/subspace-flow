@@ -34,6 +34,14 @@ fn visual(k: &str) -> &str {
     }
 }
 
+pub(super) fn default_stroke(fill: u32) -> u32 {
+    if gpui_flow::readable_ink(fill) == 0xffffff {
+        0xb4d6ef
+    } else {
+        0x263752
+    }
+}
+
 fn silhouette(
     k: &str,
     fill: u32,
@@ -42,13 +50,7 @@ fn silhouette(
     stroke: Option<u32>,
     size: (f32, f32),
 ) -> String {
-    let stroke = stroke.unwrap_or_else(|| {
-        if gpui_flow::readable_ink(fill) == 0xffffff {
-            0xb4d6ef
-        } else {
-            0x263752
-        }
-    });
+    let stroke = stroke.unwrap_or_else(|| default_stroke(fill));
     let (w, h) = size;
     let (right, bottom, cx, cy) = (w - 3., h - 3., w / 2., h / 2.);
     let shape;
