@@ -1,0 +1,5 @@
+{
+  "title": "Draw · Tell matching filenames apart",
+  "crop": [1080, 0, 1990, 555],
+  "panels": [{"image":"before.png"},{"image":"after.png"}]
+}
