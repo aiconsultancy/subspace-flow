@@ -1,0 +1,5 @@
+{
+  "title": "Draw · Connect at the diamond outline",
+  "crop": [956,575,2080,1270],
+  "panels": [{"image":"outline-before.png"},{"image":"outline-after.png"}]
+}

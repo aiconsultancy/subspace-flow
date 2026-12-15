@@ -50,7 +50,10 @@ fn extending_a_flow_avoids_occupied_space_and_undo_removes_the_link_too() {
     let mut other = card("other", "Busy", "ellipse");
     other.position.x = 240.;
     let mut state = FlowState::new(vec![start, other], vec![]);
-    let next = super::direct::extend_flow(&mut state, super::direct::Direction::Right).unwrap();
+    let next =
+        super::direct::extend_flow(&mut state, super::direct::Direction::Right, Some("diamond"))
+            .unwrap();
+    assert_eq!(kind(state.get_node(&next).unwrap()), "diamond");
     assert!(state.get_node(&next).unwrap().position.y >= 88.);
     assert_eq!(state.edges[0].target, next);
     assert!(state.edges[0].sketch && state.edges[0].floating);
@@ -73,7 +76,7 @@ fn branching_preserves_style_zoom_and_direction_without_overlapping_siblings() {
         Direction::Left,
         Direction::Down,
     ] {
-        let next = extend_flow(&mut state, direction).unwrap();
+        let next = extend_flow(&mut state, direction, None).unwrap();
         let n = state.get_node(&next).unwrap();
         assert_eq!(n.fill_color, Some(0xffedb5));
         assert_eq!(n.dimensions(), (210., 94.));
@@ -91,7 +94,7 @@ fn branching_preserves_style_zoom_and_direction_without_overlapping_siblings() {
     assert!(state.nodes[4].position.x >= 210.);
     assert!(state.edges.iter().all(|e| e.source == "start"));
     state.nodes[1].selected = true;
-    assert!(extend_flow(&mut state, Direction::Right).is_none());
+    assert!(extend_flow(&mut state, Direction::Right, None).is_none());
 }
 
 #[test]

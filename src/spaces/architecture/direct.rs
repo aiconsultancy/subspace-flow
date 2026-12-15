@@ -2,7 +2,7 @@ use super::*;
 use gpui_flow::{EdgeType, FlowEdge, MarkerType};
 use subspace_framework::dashboard::action::{self, Intent};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Direction {
     Left,
     Right,
@@ -36,11 +36,15 @@ pub(super) fn source_node(state: &FlowState) -> Option<&FlowNode> {
         && state.selection_box.is_none())
     .then_some(n)
 }
-pub(super) fn extend_flow(state: &mut FlowState, direction: Direction) -> Option<SharedString> {
+pub(super) fn extend_flow(
+    state: &mut FlowState,
+    direction: Direction,
+    shape: Option<&str>,
+) -> Option<SharedString> {
     let source = source_node(state)?;
     let (w, h) = source.dimensions();
     let id = state.unique_id("shape");
-    let mut next = card(&id, "", kind(source)).size(w, h);
+    let mut next = card(&id, "", shape.unwrap_or_else(|| kind(source))).size(w, h);
     next.fill_color = source.fill_color;
     next.stroke_color = source.stroke_color;
     let mut link = FlowEdge::new(state.unique_id("link"), source.id.clone(), id.clone());
@@ -60,8 +64,17 @@ impl Architecture {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.add_shape(direction, None, w, cx);
+    }
+    pub(super) fn add_shape(
+        &mut self,
+        direction: Direction,
+        shape: Option<&str>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut next = None;
-        self.edit(cx, |st| next = extend_flow(st, direction));
+        self.edit(cx, |st| next = extend_flow(st, direction, shape));
         if let Some(id) = next {
             self.begin_label(id, w, cx);
         }
@@ -371,10 +384,24 @@ impl Architecture {
             198.
         };
         let left = (x + (w * z - width) / 2.).clamp(8., (cw - width - 12.).max(8.));
-        let top = if y > 126. {
-            y - 50.
+        let clearance = if extend { 30. } else { 0. };
+        let above = y - 50. - clearance;
+        let below = y + h * z + 12. + clearance;
+        let covers_node = |top: f32| {
+            state.nodes.iter().any(|other| {
+                if other.selected || other.hidden || other.z_index < 0 {
+                    return false;
+                }
+                let (ox, oy) = state.viewport.flow_to_screen(other.position);
+                let (ow, oh) = other.dimensions();
+                ox < left + width && ox + ow * z > left && oy < top + 40. && oy + oh * z > top
+            })
+        };
+        let top = if above > 76. && (below + 48. > ch || !covers_node(above) || covers_node(below))
+        {
+            above
         } else {
-            (y + h * z + 12.).min(ch - 48.)
+            below.min(ch - 48.)
         };
         let t = flow_tokens(cx);
         let mut bar = h_flex()

@@ -139,7 +139,7 @@ fn node_at(s: &FlowState, p: FlowPoint, margin: f32) -> Option<SharedString> {
         .map(|n| n.id.clone())
 }
 
-enum LinkDrop {
+pub(super) enum LinkDrop {
     Loose,
     Blocked,
     Attached(Connection),
@@ -149,6 +149,9 @@ fn link_drop(s: &FlowState, a: FlowPoint, b: FlowPoint) -> LinkDrop {
     let Some(source) = node_at(s, a, 0.) else {
         return LinkDrop::Loose;
     };
+    target_drop(s, source, b)
+}
+pub(super) fn target_drop(s: &FlowState, source: SharedString, b: FlowPoint) -> LinkDrop {
     let Some(target) = node_at(s, b, 0.).or_else(|| node_at(s, b, 10. / s.viewport.zoom)) else {
         return LinkDrop::Loose;
     };
@@ -165,7 +168,7 @@ fn link_drop(s: &FlowState, a: FlowPoint, b: FlowPoint) -> LinkDrop {
     }
 }
 
-fn connect(s: &mut FlowState, connection: Connection, arrow: bool) {
+pub(super) fn connect(s: &mut FlowState, connection: Connection, arrow: bool) {
     let id = s.unique_id("link");
     let sketch = sketch::active(s);
     s.push_undo();
@@ -296,6 +299,7 @@ impl Architecture {
         cx: &mut Context<Self>,
     ) {
         self.tool = tool;
+        self.branch = None;
         self.pen.clear();
         self.drag = None;
         w.focus(&self.core.flow.focus_handle(cx), cx);
@@ -359,7 +363,7 @@ impl Architecture {
             sketch::active(s)
         }
     }
-    fn point(&self, pos: Point<Pixels>, cx: &App) -> FlowPoint {
+    pub(super) fn point(&self, pos: Point<Pixels>, cx: &App) -> FlowPoint {
         let (x, y) = self.core.flow.read(cx).canvas_origin();
         self.core
             .state
@@ -367,7 +371,7 @@ impl Architecture {
             .viewport
             .screen_to_flow(pos.x.as_f32() - x, pos.y.as_f32() - y)
     }
-    fn preview(&self, a: FlowPoint, b: FlowPoint, cx: &App) -> AnyElement {
+    pub(super) fn preview(&self, a: FlowPoint, b: FlowPoint, cx: &App) -> AnyElement {
         let viewport = self.core.state.read(cx).viewport;
         if self.tool == "eraser" {
             let path = self.pen.clone();
@@ -423,7 +427,7 @@ impl Architecture {
                 .child(paint::node(&n, &self.library.borrow(), viewport.zoom, cx))
                 .into_any_element();
         }
-        if matches!(self.tool, "arrow" | "line") {
+        if self.branch.is_some() || matches!(self.tool, "arrow" | "line") {
             let (x, y) = viewport.flow_to_screen(a);
             let (u, v) = viewport.flow_to_screen(b);
             let (w, h) = ((x - u).abs() + 8., (y - v).abs() + 8.);

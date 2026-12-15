@@ -1,0 +1,5 @@
+{
+  "title": "Draw · Branch from a selected shape",
+  "crop": [795,400,1685,980],
+  "panels": [{"image":"before.png"},{"image":"after.png"}]
+}
