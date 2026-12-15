@@ -1,4 +1,5 @@
 mod branches;
+mod canvas_file;
 mod cloud;
 mod direct;
 mod eraser;
@@ -55,6 +56,7 @@ enum LabelTarget {
     Edge(SharedString),
 }
 pub struct Architecture {
+    file: canvas_file::Session,
     paint_channel: palette::Channel,
     show_style: bool,
     branch: Option<branches::Branch>,
@@ -917,6 +919,48 @@ impl Render for Architecture {
             },
         )
         .child(self.dock(cx))
+        .when_some(self.file.error.clone(), |el, message| {
+            el.child(
+                div()
+                    .absolute()
+                    .bottom(px(64.))
+                    .left(px(16.))
+                    .max_w(px(480.))
+                    .rounded_md()
+                    .bg(t.surface)
+                    .border_1()
+                    .border_color(t.accent)
+                    .shadow_md()
+                    .text_sm()
+                    .text_color(t.fg_strong)
+                    .p_2()
+                    .child(message)
+                    .child(
+                        h_flex()
+                            .mt_2()
+                            .gap_2()
+                            .when(self.file.save_failed, |row| {
+                                row.child(Self::button(
+                                    "save-another-file",
+                                    "Save As…",
+                                    true,
+                                    cx,
+                                    |s, _, cx| s.save_drawing(true, cx),
+                                ))
+                            })
+                            .child(Self::button(
+                                "dismiss-file-error",
+                                "Dismiss",
+                                false,
+                                cx,
+                                |s, _, cx| {
+                                    s.file.error = None;
+                                    cx.notify();
+                                },
+                            )),
+                    ),
+            )
+        })
         .id("drawing")
         .on_drop(cx.listener(|this, d: &ShapeDrag, w, cx| {
             let mouse = w.mouse_position();
@@ -936,6 +980,20 @@ impl Render for Architecture {
         let wide = window.viewport_size().width.as_f32() >= 1100.;
         h_flex()
             .size_full()
+            .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+                let k = &e.keystroke;
+                if k.modifiers.platform && !k.modifiers.alt && !k.modifiers.control && k.key == "s"
+                {
+                    cx.stop_propagation();
+                    if !e.is_held {
+                        if s.editing.is_some() {
+                            s.commit_label(cx);
+                            w.focus(&s.core.flow.focus_handle(cx), cx);
+                        }
+                        s.save_drawing(k.modifiers.shift, cx);
+                    }
+                }
+            }))
             .key_context(crate::flow_space::dashboard_key_context(
                 cx.platform_info().os,
                 ID,
@@ -1070,8 +1128,13 @@ impl Dashboard for Architecture {
             }
         })
         .detach();
-        cx.observe(&core.state, |_, _, cx| cx.notify()).detach();
+        cx.observe(&core.state, |s, state, cx| {
+            s.file.refresh(state.read(cx));
+            cx.notify();
+        })
+        .detach();
         let mut space = Self {
+            file: Default::default(),
             paint_channel: palette::Channel::Fill,
             show_style: false,
             branch: None,
@@ -1121,6 +1184,7 @@ impl Dashboard for Architecture {
         let bar = h_flex()
             .items_center()
             .gap_1()
+            .child(self.document_title(compact, cx))
             .child(self.file_menu(cx))
             .child(tb(
                 "libraries",
@@ -1201,6 +1265,7 @@ impl Dashboard for Architecture {
                 KeyHelp::new("Shift / Option", "Resize proportionally / bypass snapping"),
                 KeyHelp::new("Enter / F2", "Edit selected label on canvas"),
                 KeyHelp::new("Shape key, Enter", "Place a shape and type its label"),
+                KeyHelp::new("⌘S / ⇧⌘S", "Save drawing / Save As"),
                 KeyHelp::new("[ / ]", "Cycle the selected basic shape backward / forward"),
                 KeyHelp::new(
                     "⌘Enter / ⌘Arrow",

@@ -113,6 +113,10 @@ impl Architecture {
         }
     }
     pub(super) fn load_sample(&mut self, cx: &mut Context<Self>) {
+        if !self.core.state.read(cx).interactive {
+            return;
+        }
+        self.file = Default::default();
         self.request += 1;
         self.tool = "select";
         self.drag = None;
@@ -227,7 +231,7 @@ impl Architecture {
                         "Open file…",
                         false,
                         cx,
-                        |s, _, cx| s.open(false, cx),
+                        |s, w, cx| s.switch_document(true, w, cx),
                     )),
             )
             .into_any_element()

@@ -19,7 +19,7 @@ fn score_mcp_reproductions() {
                 .join("architecture")
                 .join(provider.to_lowercase());
             let open = |ext| {
-                let files::Opened::Drawing(doc, _, _) =
+                let (files::Opened::Drawing(doc, _, _) | files::Opened::Json(doc, _, _)) =
                     files::open_path(&path.with_extension(ext), false).unwrap()
                 else {
                     panic!("Expected an editable drawing")

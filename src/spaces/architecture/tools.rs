@@ -282,40 +282,38 @@ impl Architecture {
                     })
                 };
                 let export = owner.clone();
-                menu.item(item("New drawing", |s, cx| {
-                    s.request += 1;
-                    s.tool = "select";
-                    s.drag = None;
-                    s.pending_source = Some(String::new());
-                    s.empty_sketch = s.sketch_on(cx);
-                    s.edit(cx, |st| {
-                        st.push_document_undo();
-                        st.set_nodes(vec![]);
-                        st.set_edges(vec![]);
-                        st.viewport = Default::default();
-                    });
-                }))
-                .item(item("Open…", |s, cx| s.open(false, cx)))
-                .item(item("Save as JSON…", |s, cx| s.save("json", cx)))
-                .submenu("Export", w, cx, move |mut menu, _, _| {
-                    for (label, ext) in [
-                        ("SVG image…", "svg"),
-                        ("Mermaid C4…", "mmd"),
-                        ("D2 source…", "d2"),
-                    ] {
-                        let owner = export.clone();
-                        menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                            let _ = owner.update(cx, |s, cx| s.save(ext, cx));
-                        }));
-                    }
-                    menu
-                })
-                .separator()
-                .item(item("Open example drawing", |s, cx| s.load_sample(cx)))
-                .item(item("Edit diagram source", |s, cx| {
-                    s.pane = Pane::Source;
-                    cx.notify();
-                }))
+                let switch = |label: &'static str, open| {
+                    let owner = owner.clone();
+                    PopupMenuItem::new(label).on_click(move |_, w, cx| {
+                        let _ = owner.update(cx, |s, cx| s.switch_document(open, w, cx));
+                    })
+                };
+                menu.item(switch("New drawing", false))
+                    .item(switch("Open…", true))
+                    .item(item("Save  ⌘S", |s, cx| s.save_drawing(false, cx)))
+                    .item(item("Save As…  ⇧⌘S", |s, cx| {
+                        s.save_drawing(true, cx)
+                    }))
+                    .submenu("Export", w, cx, move |mut menu, _, _| {
+                        for (label, ext) in [
+                            ("SVG image…", "svg"),
+                            ("Mermaid C4…", "mmd"),
+                            ("D2 source…", "d2"),
+                        ] {
+                            let owner = export.clone();
+                            menu =
+                                menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                                    let _ = owner.update(cx, |s, cx| s.export(ext, cx));
+                                }));
+                        }
+                        menu
+                    })
+                    .separator()
+                    .item(item("Open example drawing", |s, cx| s.load_sample(cx)))
+                    .item(item("Edit diagram source", |s, cx| {
+                        s.pane = Pane::Source;
+                        cx.notify();
+                    }))
             },
         )
         .into_any_element()
