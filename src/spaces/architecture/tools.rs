@@ -23,6 +23,7 @@ const TOOLS: &[(&str, IconName, &str, &str)] = &[
         "Connect shapes with a line · L",
     ),
     ("text", IconName::Type, "t", "Text · T"),
+    ("pencil", IconName::Pencil, "p", "Pencil · P"),
 ];
 
 pub(super) fn shortcut(key: &str) -> Option<&'static str> {
@@ -36,6 +37,26 @@ pub(super) fn arrange_all(s: &mut FlowState) {
     s.push_document_undo();
     arrange(&mut s.nodes, &s.edges);
     fit(s);
+}
+
+fn constrained(a: FlowPoint, b: FlowPoint, tool: &str, shift: bool) -> FlowPoint {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    if !shift || dx.hypot(dy) < 5. {
+        return b;
+    }
+    match tool {
+        "arrow" | "line" => {
+            let step = std::f32::consts::FRAC_PI_4;
+            let angle = (dy.atan2(dx) / step).round() * step;
+            let len = dx.hypot(dy);
+            FlowPoint::new(a.x + len * angle.cos(), a.y + len * angle.sin())
+        }
+        "text" | "pencil" => b,
+        _ => {
+            let side = dx.abs().max(dy.abs()).max(64.);
+            FlowPoint::new(a.x + side.copysign(dx), a.y + side.copysign(dy))
+        }
+    }
 }
 
 fn bounds(a: FlowPoint, b: FlowPoint, tool: &str) -> (FlowPoint, f32, f32) {
@@ -62,6 +83,7 @@ fn node_at(s: &FlowState, p: FlowPoint) -> Option<SharedString> {
             let (w, h) = n.dimensions();
             !n.hidden
                 && kind(n) != "Boundary"
+                && n.stroke_points.is_empty()
                 && (0.0..=w).contains(&(p.x - n.position.x))
                 && (0.0..=h).contains(&(p.y - n.position.y))
         })
@@ -127,10 +149,31 @@ impl Architecture {
     pub(super) fn tools(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         TOOLS
             .iter()
-            .map(|&(id, icon, _, tip)| {
-                action::toolbar_button(id, icon, tip, (action::Intent::Neutral, false), cx)
-                    .latched(self.tool == id)
-                    .on_click(cx.listener(move |s, _, w, cx| s.select_tool(id, w, cx)))
+            .map(|&(id, icon, key, tip)| {
+                let t = flow_tokens(cx);
+                let active = self.tool == id;
+                v_flex()
+                    .items_center()
+                    .w(px(36.))
+                    .rounded_md()
+                    .bg(if active { t.button_on } else { t.surface })
+                    .child(
+                        action::toolbar_button(id, icon, tip, (action::Intent::Neutral, false), cx)
+                            .latched(self.tool == id)
+                            .on_click(cx.listener(move |s, _, w, cx| s.select_tool(id, w, cx))),
+                    )
+                    .child(
+                        div()
+                            .id(key)
+                            .cursor_pointer()
+                            .w_full()
+                            .text_center()
+                            .text_size(px(10.))
+                            .line_height(px(14.))
+                            .text_color(if active { t.accent } else { t.muted })
+                            .child(key.to_uppercase())
+                            .on_click(cx.listener(move |s, _, w, cx| s.select_tool(id, w, cx))),
+                    )
                     .into_any_element()
             })
             .collect()
@@ -142,6 +185,7 @@ impl Architecture {
         cx: &mut Context<Self>,
     ) {
         self.tool = tool;
+        self.pen.clear();
         self.drag = None;
         w.focus(&self.core.flow.focus_handle(cx), cx);
         cx.notify();
@@ -187,6 +231,7 @@ impl Architecture {
                     menu
                 })
                 .separator()
+                .item(item("Open example drawing", |s, cx| s.load_sample(cx)))
                 .item(item("Edit diagram source", |s, cx| {
                     s.pane = Pane::Source;
                     cx.notify();
@@ -213,6 +258,19 @@ impl Architecture {
     }
     fn preview(&self, a: FlowPoint, b: FlowPoint, cx: &App) -> AnyElement {
         let viewport = self.core.state.read(cx).viewport;
+        if self.tool == "pencil" && !self.pen.is_empty() {
+            let n = ink::stroke("preview", "pencil", &self.pen);
+            let (x, y) = viewport.flow_to_screen(n.position);
+            let (w, h) = n.dimensions();
+            return div()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(w * viewport.zoom))
+                .h(px(h * viewport.zoom))
+                .child(paint::node(&n, &self.library.borrow(), viewport.zoom, cx))
+                .into_any_element();
+        }
         if matches!(self.tool, "arrow" | "line") {
             let (x, y) = viewport.flow_to_screen(a);
             let (u, v) = viewport.flow_to_screen(b);
@@ -236,9 +294,13 @@ impl Architecture {
         }
         let (p, w, h) = bounds(a, b, self.tool);
         let (x, y) = viewport.flow_to_screen(p);
-        let n = card("preview", formats::title(self.tool), self.tool)
-            .size(w, h)
-            .sketch(self.sketch_on(cx));
+        let n = card(
+            "preview",
+            if self.tool == "text" { "Text" } else { "" },
+            self.tool,
+        )
+        .size(w, h)
+        .sketch(self.sketch_on(cx));
         div()
             .absolute()
             .left(px(x))
@@ -254,9 +316,11 @@ impl Architecture {
         let tool = self.tool;
         let link = matches!(tool, "arrow" | "line");
         let hint = if link {
-            "Drag from one shape to another"
+            "Drag to connect · Shift for 45° steps"
+        } else if tool == "pencil" {
+            "Drag to draw freehand"
         } else {
-            "Click to place or drag to size"
+            "Click to place or drag to size · Shift for equal sides"
         };
         div()
             .absolute()
@@ -267,8 +331,8 @@ impl Architecture {
             .child(
                 div()
                     .absolute()
-                    .top_3()
-                    .left_3()
+                    .bottom(px(70.))
+                    .left(px(18.))
                     .bg(t.surface)
                     .rounded_md()
                     .px_3()
@@ -282,13 +346,26 @@ impl Architecture {
                 cx.listener(|s, e: &MouseDownEvent, w, cx| {
                     w.focus(&s.core.flow.focus_handle(cx), cx);
                     let p = s.point(e.position, cx);
+                    s.pen.clear();
+                    if s.tool == "pencil" {
+                        s.pen.push(p);
+                    }
                     s.drag = Some((p, p));
                     cx.notify();
                 }),
             )
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
                 if let Some((a, _)) = s.drag {
-                    s.drag = Some((a, s.point(e.position, cx)));
+                    let p = s.point(e.position, cx);
+                    if s.tool == "pencil"
+                        && s.pen.len() < 4095
+                        && s.pen
+                            .last()
+                            .is_some_and(|last| (last.x - p.x).hypot(last.y - p.y) > 1.0)
+                    {
+                        s.pen.push(p);
+                    }
+                    s.drag = Some((a, constrained(a, p, s.tool, e.modifiers.shift)));
                     cx.notify();
                 }
             }))
@@ -303,30 +380,57 @@ impl Architecture {
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseUpEvent, w, cx| {
                     let Some((a, _)) = s.drag.take() else { return };
-                    let b = s.point(e.position, cx);
-                    if link {
+                    let b = constrained(a, s.point(e.position, cx), tool, e.modifiers.shift);
+                    let attach = link
+                        && node_at(s.core.state.read(cx), a).is_some()
+                        && node_at(s.core.state.read(cx), b).is_some();
+                    if attach {
                         let mut ok = false;
                         s.edit(cx, |st| ok = connect(st, a, b, tool == "arrow"));
                         if !ok {
                             cx.notify();
                             return;
                         }
+                    } else if link || tool == "pencil" {
+                        if tool != "pencil" {
+                            s.pen.push(a);
+                        }
+                        s.pen.push(b);
+                        if s.pen.len() <= 2 && (a.x - b.x).hypot(a.y - b.y) < 2. {
+                            cx.notify();
+                            return;
+                        }
+                        s.edit(cx, |st| {
+                            place(
+                                st,
+                                ink::stroke(&st.unique_id("stroke"), tool, &s.pen)
+                                    .sketch(s.empty_sketch),
+                            )
+                        });
                     } else {
                         let (p, width, height) = bounds(a, b, tool);
-                        s.edit(cx, |st| {
-                            let mut n = card(&st.unique_id("shape"), formats::title(tool), tool)
-                                .size(width, height)
-                                .sketch(s.empty_sketch);
-                            n.position = p;
-                            place(st, n);
-                        });
+                        let mut n = card(&s.core.state.read(cx).unique_id("shape"), "", tool)
+                            .size(width, height)
+                            .sketch(s.empty_sketch);
+                        n.position = p;
+                        if tool == "text" {
+                            let id = n.id.clone();
+                            s.select_tool("select", w, cx);
+                            s.draft_text = Some(n);
+                            s.begin_label(id, w, cx);
+                            return;
+                        }
+                        s.edit(cx, |st| place(st, n));
                     }
-                    s.select_tool("select", w, cx);
-                    if tool == "text" {
-                        s.properties = true;
-                        s.pane = Pane::C4;
-                        w.focus(&s.label.focus_handle(cx), cx);
-                    }
+                    s.select_tool(
+                        if s.keep_tool || tool == "pencil" {
+                            tool
+                        } else {
+                            "select"
+                        },
+                        w,
+                        cx,
+                    );
                 }),
             )
             .into_any_element()

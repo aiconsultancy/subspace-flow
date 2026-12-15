@@ -2,6 +2,22 @@ use super::{FlowState, SAMPLE, card, formats, kind, paint, stencils};
 use gpui_flow::MarkerType;
 
 #[test]
+fn extending_a_flow_avoids_occupied_space_and_undo_removes_the_link_too() {
+    let mut start = card("start", "Start", "rectangle").sketch(true);
+    start.selected = true;
+    let mut other = card("other", "Busy", "ellipse");
+    other.position.x = 240.;
+    let mut state = FlowState::new(vec![start, other], vec![]);
+    let next = super::direct::extend_flow(&mut state).unwrap();
+    assert!(state.get_node(&next).unwrap().position.y >= 88.);
+    assert_eq!(state.edges[0].target, next);
+    assert!(state.edges[0].sketch && state.edges[0].floating);
+    assert!(state.undo());
+    assert!(state.edges.is_empty());
+    assert_eq!(state.nodes.len(), 2);
+}
+
+#[test]
 fn sketch_round_trip_keeps_contours_connections_and_undo() {
     let graph = formats::parse(SAMPLE).unwrap();
     let mut state = FlowState::new(graph.nodes, graph.edges);
