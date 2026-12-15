@@ -4,6 +4,9 @@ use gpui_flow::FlowEdge;
 use gpui_kit::component::tooltip::Tooltip;
 use std::path::{Path, PathBuf};
 
+mod actions;
+pub(super) use actions::FileAction;
+
 #[derive(Clone)]
 pub(super) enum Destination {
     New,
@@ -172,17 +175,25 @@ impl Session {
     }
 }
 
+impl File {
+    fn check_revision(&self) -> Result<(), String> {
+        if read(&self.path)?.is_none_or(|data| digest(&data) != self.revision) {
+            return Err(
+                "The file changed on disk. Use Save As to keep your edits in a separate file."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+}
+
 fn write(path: PathBuf, current: Option<&File>, bytes: &[u8]) -> Result<File, String> {
     if stencils::extension(&path) != "json" {
         return Err("Choose a filename ending in .json.".into());
     }
     let _guard = lock(&path)?;
-    if let Some(file) = current.filter(|f| f.path == path)
-        && read(&path)?.is_none_or(|data| digest(&data) != file.revision)
-    {
-        return Err(
-            "The file changed on disk. Use Save As to keep your edits in a separate file.".into(),
-        );
+    if let Some(file) = current.filter(|f| f.path == path) {
+        file.check_revision()?;
     }
     document::write_file(&path, bytes)?;
     Ok(File {

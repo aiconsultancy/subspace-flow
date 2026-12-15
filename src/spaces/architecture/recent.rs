@@ -16,6 +16,7 @@ pub(super) struct History {
 pub(super) enum Change {
     Load,
     Remember(PathBuf),
+    Rename { from: PathBuf, to: PathBuf },
     ForgetMissing(PathBuf),
     Clear,
 }
@@ -35,6 +36,10 @@ fn update(root: &Path, change: Change) -> Result<Vec<PathBuf>, String> {
     };
     paths.retain(|p| p.is_absolute() && stencils::extension(p) == "json");
     match change {
+        Change::Rename { from, to } => {
+            paths.retain(|p| p != &from && p != &to);
+            paths.insert(0, to);
+        }
         Change::Remember(file) => {
             paths.retain(|p| p != &file);
             paths.insert(0, file);
@@ -142,6 +147,27 @@ mod tests {
         assert!(update(&root, Change::Load).unwrap().is_empty());
         assert_eq!(fs::read(original).unwrap(), b"invalid drawing");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rename_replaces_the_old_entry_even_if_the_destination_was_recent() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let from = root.join("Old.json");
+        let to = root.join("New.json");
+        let other = root.join("Other.json");
+        for path in [&to, &from, &other] {
+            update(root, Change::Remember(path.clone())).unwrap();
+        }
+        update(
+            root,
+            Change::Rename {
+                from,
+                to: to.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(update(root, Change::Load).unwrap(), [to, other]);
     }
 
     #[test]
