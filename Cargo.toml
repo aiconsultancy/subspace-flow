@@ -1,5 +1,6 @@
 [package]
 name = "subspace-flow"
+default-run = "subspace-flow"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -15,6 +16,7 @@ base64 = "0.22"
 d2-little = "0.7.1-1"
 dirs = "6"
 image = { version = "0.25", default-features = false, features = ["png"] }
+kurbo = "0.13"
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 sha2 = "0.10"
 ureq = "3.5"

@@ -1,5 +1,6 @@
 mod files;
 mod formats;
+mod inspector;
 mod paint;
 mod stencils;
 #[cfg(test)]
@@ -9,8 +10,10 @@ use crate::flow_space::{
     FlowSpaceCore, STANDARD_KEYS, flow_tokens, render_edge_toolbar, sidebar_footer_toast,
     sidebar_heading, sidebar_panel, tb,
 };
+use crate::sketch;
 use formats::{C4, SAMPLE, VISIO, arrange, card, connector, kind};
 use gpui_flow::{FlowNode, FlowPoint, FlowState};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
         Sizable as _, h_flex,
@@ -50,6 +53,28 @@ pub struct Architecture {
     index: Vec<String>,
     refresh: bool,
     request: u64,
+    properties: bool,
+}
+
+#[derive(Clone)]
+struct ShapeDrag {
+    key: String,
+    name: String,
+}
+impl Render for ShapeDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = flow_tokens(cx);
+        div()
+            .rounded_md()
+            .px_3()
+            .py_2()
+            .bg(t.pane)
+            .text_color(t.fg_strong)
+            .border_1()
+            .border_color(t.accent)
+            .text_sm()
+            .child(self.name.clone())
+    }
 }
 
 fn target(s: &FlowState) -> Option<(bool, SharedString, SharedString)> {
@@ -94,6 +119,14 @@ fn insert(s: &mut FlowState, mut n: FlowNode) {
         p.y = hit.position.y + hit.dimensions().1 + 32.;
     }
     n.position = p;
+    place(s, n);
+    let (x, y) = s.viewport.flow_to_screen(p);
+    if x < 0. || y < 0. || x + nw * s.viewport.zoom > w || y + nh * s.viewport.zoom > h {
+        fit(s);
+    }
+}
+fn place(s: &mut FlowState, mut n: FlowNode) {
+    n.sketch = sketch::active(s);
     s.push_undo();
     for a in &mut s.nodes {
         a.selected = false;
@@ -104,10 +137,6 @@ fn insert(s: &mut FlowState, mut n: FlowNode) {
     n.selected = true;
     s.nodes.push(n);
     s.rebuild_lookup();
-    let (x, y) = s.viewport.flow_to_screen(p);
-    if x < 0. || y < 0. || x + nw * s.viewport.zoom > w || y + nh * s.viewport.zoom > h {
-        fit(s);
-    }
 }
 impl Architecture {
     fn filter(&mut self, cx: &App) {
@@ -192,7 +221,9 @@ impl Architecture {
                     .ungroup(&id)
                     .then_some("Ungrouped. The objects are still selected.");
             }
-            s.group_selected(card(&s.unique_id("group"), "Boundary", "Boundary"))
+            let mut frame = card(&s.unique_id("group"), "Boundary", "Boundary");
+            frame.sketch = sketch::active(s);
+            s.group_selected(frame)
                 .then_some("Drag the boundary header to move its contents.")
         });
         self.toast = result
@@ -212,6 +243,7 @@ impl Architecture {
         div()
             .id(id)
             .role(Role::Button)
+            .aria_label(name.clone())
             .focusable()
             .tab_stop(true)
             .cursor_pointer()
@@ -231,25 +263,41 @@ impl Architecture {
     }
     fn palette(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = flow_tokens(cx);
-        let mut side = sidebar_panel(256., true, &t)
-            .flex_shrink_0()
-            .child(sidebar_heading("SHAPES", true, &t))
-            .child(
-                h_flex().gap_1().children(
-                    [
-                        ("C4", Pane::C4),
-                        ("Visio", Pane::Visio),
-                        ("Library", Pane::Icons),
-                        ("Packs", Pane::Packs),
-                    ]
-                    .map(|(name, pane)| {
-                        Self::button(name, name, self.pane == pane, cx, move |s, _, cx| {
-                            s.pane = pane;
-                            cx.notify();
-                        })
-                    }),
-                ),
-            );
+        let mut side = sidebar_panel(
+            if self.pane == Pane::Source {
+                340.
+            } else {
+                256.
+            },
+            true,
+            &t,
+        )
+        .flex_shrink_0()
+        .child(sidebar_heading(
+            if self.pane == Pane::Source {
+                "Source editor"
+            } else {
+                "Shapes"
+            },
+            true,
+            &t,
+        ))
+        .child(
+            h_flex().gap_1().children(
+                [
+                    ("C4", Pane::C4),
+                    ("Visio", Pane::Visio),
+                    ("Library", Pane::Icons),
+                    ("Packs", Pane::Packs),
+                ]
+                .map(|(name, pane)| {
+                    Self::button(name, name, self.pane == pane, cx, move |s, _, cx| {
+                        s.pane = pane;
+                        cx.notify();
+                    })
+                }),
+            ),
+        );
         if self.pane == Pane::Packs {
             let cloud = if self.installed {
                 "✓ Cloud · 17 libraries"
@@ -318,7 +366,12 @@ impl Architecture {
             side = side
                 .child(sidebar_heading("D2 or Mermaid C4", false, &t))
                 .child(load)
-                .child(Textarea::new(&self.source).h(px(320.)).small())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(Textarea::new(&self.source).h_full().small()),
+                )
                 .child(Self::button(
                     "apply-source",
                     "Apply to canvas",
@@ -402,7 +455,7 @@ impl Architecture {
                         k.to_owned(),
                         title.to_owned(),
                         String::new(),
-                        paint::glyph(k, paint::color(k))
+                        paint::glyph(k, paint::color(k), sketch::active(self.core.state.read(cx)))
                             .w(px(36.))
                             .h(px(19.))
                             .into_any_element(),
@@ -426,12 +479,14 @@ impl Architecture {
                     h_flex()
                         .id(("shape", i))
                         .role(Role::Button)
+                        .aria_label(label.clone())
+                        .focus_visible(|s| s.bg(t.button_on))
                         .focusable()
                         .tab_stop(true)
                         .cursor_pointer()
                         .gap_2()
                         .px_1()
-                        .py_1()
+                        .py_2()
                         .rounded_md()
                         .flex_shrink_0()
                         .hover(|s| s.bg(t.button_hover))
@@ -443,6 +498,13 @@ impl Architecture {
                                 .children((!family.is_empty()).then(|| {
                                     div().truncate().text_xs().text_color(t.muted).child(family)
                                 })),
+                        )
+                        .on_drag(
+                            ShapeDrag {
+                                key: key.clone(),
+                                name: label.clone(),
+                            },
+                            |drag, _, _, cx| cx.new(|_| drag.clone()),
                         )
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.edit(cx, |s| insert(s, card(&s.unique_id("shape"), &label, &key)));
@@ -458,26 +520,6 @@ impl Architecture {
                     .gap_1()
                     .children(items),
             );
-            if let Some((node, _, _)) = &self.target {
-                side = side
-                    .child(sidebar_heading(
-                        if *node {
-                            "Name · technology · description"
-                        } else {
-                            "Connection label"
-                        },
-                        true,
-                        &t,
-                    ))
-                    .child(Textarea::new(&self.label).h(px(64.)).small())
-                    .child(Self::button(
-                        "set-label",
-                        "Apply label",
-                        false,
-                        cx,
-                        |s, _, cx| s.apply_label(cx),
-                    ));
-            }
         }
         side.child(sidebar_footer_toast(self.toast.clone(), &t))
             .into_any_element()
@@ -538,12 +580,42 @@ impl Render for Architecture {
             self.label
                 .update(cx, |input, cx| input.set_value(text, window, cx));
         }
-        let hint =
-            "Click a shape to add it. Drag between ports to connect. Cmd-click objects to group.";
-        let canvas = self
-            .core
-            .render_canvas(ID, "Architecture", hint, |_, _| None, cx);
-        h_flex().size_full().child(self.palette(cx)).child(canvas)
+        let t = self.core.sync_theme(cx);
+        let canvas = crate::flow_space::canvas_shell(
+            self.core.flow.clone(),
+            self.core.controls.clone(),
+            self.core.minimap.clone(),
+            None,
+            &t,
+        )
+        .id("drawing")
+        .on_drop(cx.listener(|this, d: &ShapeDrag, w, cx| {
+            let mouse = w.mouse_position();
+            let (x, y) = this.core.flow.read(cx).canvas_origin();
+            this.edit(cx, |s| {
+                let p = s
+                    .viewport
+                    .screen_to_flow(mouse.x.as_f32() - x, mouse.y.as_f32() - y);
+                let mut n = card(&s.unique_id("shape"), &d.name, &d.key);
+                let (width, height) = n.dimensions();
+                n.position = FlowPoint::new(p.x - width / 2., p.y - height / 2.);
+                place(s, n);
+            });
+            w.focus(&this.core.flow.focus_handle(cx), cx);
+        }));
+        let wide = window.viewport_size().width.as_f32() >= 1100.;
+        h_flex()
+            .size_full()
+            .track_focus(&self.core.focus)
+            .key_context(crate::flow_space::dashboard_key_context(
+                cx.platform_info().os,
+                ID,
+            ))
+            .when(wide || !self.properties, |el| el.child(self.palette(cx)))
+            .child(canvas)
+            .when(self.properties && self.pane != Pane::Source, |el| {
+                el.child(self.inspector(cx))
+            })
     }
 }
 impl Dashboard for Architecture {
@@ -570,8 +642,10 @@ impl Dashboard for Architecture {
                         paint::node(n, &lib.borrow(), state.read(cx).viewport.zoom, cx)
                     })
                     .on_connect(|_, id, s| {
+                        let sketch = sketch::active(s);
                         if let Some(e) = s.edges.iter_mut().find(|e| e.id == *id) {
                             connector(e);
+                            e.sketch = sketch;
                         }
                     })
                     .edge_toolbar(|e, state, _, cx| render_edge_toolbar(e, state, cx))
@@ -613,6 +687,7 @@ impl Dashboard for Architecture {
             installing: false,
             installed: false,
             request: 0,
+            properties: window.viewport_size().width.as_f32() >= 1100.,
             packs: vec![],
             index: vec![],
             refresh: false,
@@ -623,8 +698,14 @@ impl Dashboard for Architecture {
         }
         space
     }
-    fn render_toolbar(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_toolbar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let state = self.core.state.read(cx);
+        let sketch = sketch::active(state);
+        let compact = window.viewport_size().width.as_f32() < 1100.;
         let ungroup = state.nodes.iter().filter(|n| n.selected).count() == 1
             && state
                 .nodes
@@ -698,16 +779,28 @@ impl Dashboard for Architecture {
                 "Source",
                 "Edit D2 or Mermaid C4 source",
                 self.pane == Pane::Source,
-                |s, cx| {
+                move |s, cx| {
                     s.pane = if s.pane == Pane::Source {
                         Pane::C4
                     } else {
                         Pane::Source
                     };
+                    if compact {
+                        s.properties = false;
+                    }
                     cx.notify();
                 },
                 cx,
             ));
+        bar = bar.child(tb(
+            "arch-sketch",
+            IconName::Palette,
+            "Sketch",
+            "Toggle hand-drawn shapes and lines",
+            sketch,
+            |s, cx| s.edit(cx, sketch::toggle),
+            cx,
+        ));
         for (id, name, ext) in [
             ("save-c4", "C4", "mmd"),
             ("save-d2", "D2", "d2"),
@@ -723,7 +816,26 @@ impl Dashboard for Architecture {
                 cx,
             ));
         }
-        Some(bar.into_any_element())
+        Some(
+            bar.child(tb(
+                "properties",
+                IconName::PanelRight,
+                if compact { "" } else { "Inspector" },
+                "Show or hide properties",
+                self.properties && self.pane != Pane::Source,
+                |s, cx| {
+                    if s.pane == Pane::Source {
+                        s.pane = Pane::C4;
+                        s.properties = true;
+                    } else {
+                        s.properties = !s.properties;
+                    }
+                    cx.notify();
+                },
+                cx,
+            ))
+            .into_any_element(),
+        )
     }
     fn keys(&self) -> &'static [KeyHelp] {
         STANDARD_KEYS

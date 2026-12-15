@@ -1,301 +1,521 @@
-//! Mind Map Space: recreates React Flow's Mind Map example — a branching
-//! topic tree where users can select any topic and spawn child branches.
+//! Edit a tree of topics branching out from a central idea.
 
-use gpui_flow::{BackgroundPattern, FlowEdge, FlowNode, HandleDef, HandlePosition, NodeId};
+mod files;
+mod model;
+mod render;
+#[cfg(test)]
+mod tests;
+
+use gpui_flow::{BackgroundPattern, NodeId};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Sizable as _, h_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription,
-    Window, div, px, rgb,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rgb,
 };
+use subspace_framework::dashboard::action::{self, Intent};
 use subspace_framework::dashboard::settings::BoardSettings;
 use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp, Tokens};
 use subspace_framework::lucide::IconName;
 
 use crate::flow_space::{
-    ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_EMERALD, ACCENT_ROSE, ACCENT_VIOLET,
-    FlowSpaceCore, STANDARD_KEYS, node_display_label, tb,
+    DEFAULT_FIT_HEIGHT, DEFAULT_FIT_PADDING, DEFAULT_FIT_WIDTH, FlowSpaceCore, canvas_shell,
+    dashboard_key_context, info_banner, sidebar_footer_toast, sidebar_heading, sidebar_panel, tb,
+};
+use crate::sketch;
+
+use model::{
+    BRANCH_THEMES, Side, add_child_branch, add_sibling_branch, branch_side, children_of,
+    delete_branch, depth_of, flip_branch_side, initial_graph, is_root_node, recolor_branch,
+    rename_topic, root_id, tidy_layout, topic_accent,
 };
 
 pub const ID: &str = "mindmap";
 
-const BRANCH_COLORS: &[(&str, u32)] = &[
-    ("branch_blue", ACCENT_BLUE),
-    ("branch_emerald", ACCENT_EMERALD),
-    ("branch_violet", ACCENT_VIOLET),
-    ("branch_amber", ACCENT_AMBER),
-    ("branch_rose", ACCENT_ROSE),
-    ("branch_cyan", ACCENT_CYAN),
-];
-
 pub struct MindMapSpace {
     core: FlowSpaceCore,
-    next_branch: usize,
     label_input: Entity<InputState>,
     synced_node_id: Option<NodeId>,
+    synced_label: SharedString,
+    label_edit_recorded: bool,
+    file_busy: bool,
+    toast_message: SharedString,
     _input_sub: Subscription,
 }
 
 impl MindMapSpace {
-    fn initial_graph() -> (Vec<FlowNode>, Vec<FlowEdge>) {
-        let mut root = FlowNode::new("root", 420.0, 230.0)
-            .label("Subspace Flow")
-            .node_type("root")
-            .size(170.0, 56.0)
-            .handles(vec![
-                HandleDef::source(HandlePosition::Right).id("right"),
-                HandleDef::source(HandlePosition::Left).id("left"),
-            ]);
-        root.selected = true;
-
-        #[derive(Clone, Copy)]
-        enum BranchSide {
-            Right,
-            RightLeaf,
-            Left,
-            LeftLeaf,
-        }
-        use BranchSide::*;
-
-        let branch =
-            |id: &str, label: &str, kind: &str, [x, y, w, h]: [f32; 4], side: BranchSide| {
-                let (in_side, out_side, has_out) = match side {
-                    Right => (HandlePosition::Left, HandlePosition::Right, true),
-                    RightLeaf => (HandlePosition::Left, HandlePosition::Right, false),
-                    Left => (HandlePosition::Right, HandlePosition::Left, true),
-                    LeftLeaf => (HandlePosition::Right, HandlePosition::Left, false),
-                };
-                let mut handles = vec![HandleDef::target(in_side)];
-                if has_out {
-                    handles.push(HandleDef::source(out_side));
-                }
-                FlowNode::new(id, x, y)
-                    .label(label)
-                    .node_type(kind)
-                    .size(w, h)
-                    .handles(handles)
-            };
-
-        let nodes = vec![
-            root,
-            branch(
-                "r1",
-                "GPUI Rendering",
-                "branch_blue",
-                [700., 90., 160., 48.],
-                Right,
-            ),
-            branch(
-                "r1-a",
-                "Viewport Culling",
-                "branch_blue",
-                [940., 40., 155., 44.],
-                RightLeaf,
-            ),
-            branch(
-                "r1-b",
-                "Bezier Paths",
-                "branch_blue",
-                [940., 125., 140., 44.],
-                RightLeaf,
-            ),
-            branch(
-                "r2",
-                "Interactions",
-                "branch_emerald",
-                [700., 240., 145., 48.],
-                Right,
-            ),
-            branch(
-                "r2-a",
-                "Pan & Zoom",
-                "branch_emerald",
-                [940., 210., 135., 44.],
-                RightLeaf,
-            ),
-            branch(
-                "r2-b",
-                "Box Select",
-                "branch_emerald",
-                [940., 280., 135., 44.],
-                RightLeaf,
-            ),
-            branch(
-                "r3",
-                "History Stack",
-                "branch_violet",
-                [700., 385., 150., 48.],
-                RightLeaf,
-            ),
-            branch(
-                "l1",
-                "Subspace Shell",
-                "branch_amber",
-                [150., 130., 155., 48.],
-                Left,
-            ),
-            branch(
-                "l1-a",
-                "Theme Tokens",
-                "branch_amber",
-                [-85., 90., 145., 44.],
-                LeftLeaf,
-            ),
-            branch(
-                "l1-b",
-                "Space Switcher",
-                "branch_amber",
-                [-85., 165., 150., 44.],
-                LeftLeaf,
-            ),
-            branch(
-                "l2",
-                "React Flow Parity",
-                "branch_rose",
-                [150., 325., 165., 48.],
-                Left,
-            ),
-            branch(
-                "l2-a",
-                "8 Example Spaces",
-                "branch_rose",
-                [-85., 325., 160., 44.],
-                LeftLeaf,
-            ),
-        ];
-
-        let edges = [
-            ("e-root-r1", "root", "r1", None, ACCENT_BLUE, 2.5),
-            ("e-r1-a", "r1", "r1-a", None, ACCENT_BLUE, 2.0),
-            ("e-r1-b", "r1", "r1-b", None, ACCENT_BLUE, 2.0),
-            ("e-root-r2", "root", "r2", None, ACCENT_EMERALD, 2.5),
-            ("e-r2-a", "r2", "r2-a", None, ACCENT_EMERALD, 2.0),
-            ("e-r2-b", "r2", "r2-b", None, ACCENT_EMERALD, 2.0),
-            ("e-root-r3", "root", "r3", None, ACCENT_VIOLET, 2.5),
-            ("e-root-l1", "root", "l1", Some("left"), ACCENT_AMBER, 2.5),
-            ("e-l1-a", "l1", "l1-a", None, ACCENT_AMBER, 2.0),
-            ("e-l1-b", "l1", "l1-b", None, ACCENT_AMBER, 2.0),
-            ("e-root-l2", "root", "l2", Some("left"), ACCENT_ROSE, 2.5),
-            ("e-l2-a", "l2", "l2-a", None, ACCENT_ROSE, 2.0),
-        ]
-        .into_iter()
-        .map(|(id, src, dst, sh, color, w)| {
-            let mut e = FlowEdge::new(id, src, dst).color(color).stroke_width(w);
-            if let Some(h) = sh {
-                e = e.source_handle(h);
+    fn add_branch(&mut self, side: Option<Side>, cx: &mut Context<Self>) {
+        let added = self.core.state.update(cx, |state, cx| {
+            let id = add_child_branch(state, side);
+            if id.is_some() {
+                cx.notify();
             }
-            e
-        })
-        .collect();
-
-        (nodes, edges)
+            id
+        });
+        if added.is_some() {
+            self.label_edit_recorded = false;
+            self.toast_message = match side {
+                Some(Side::Left) => "Added branch to the left.".into(),
+                Some(Side::Right) => "Added branch to the right.".into(),
+                None => "Added child branch.".into(),
+            };
+        } else {
+            self.toast_message = "Unlock the canvas or add a root topic first.".into();
+        }
+        cx.notify();
     }
 
-    fn add_child_branch(&mut self, cx: &mut Context<Self>) {
-        let seq = self.next_branch;
-        self.next_branch += 1;
-        let (branch_type, color) = BRANCH_COLORS[seq % BRANCH_COLORS.len()];
+    fn add_sibling(&mut self, cx: &mut Context<Self>) {
+        let added = self.core.state.update(cx, |state, cx| {
+            let id = add_sibling_branch(state);
+            if id.is_some() {
+                cx.notify();
+            }
+            id
+        });
+        if added.is_some() {
+            self.label_edit_recorded = false;
+            self.toast_message = "Added sibling branch.".into();
+        } else {
+            self.toast_message = "Select a topic to add a sibling branch.".into();
+        }
+        cx.notify();
+    }
 
+    fn toggle_sketch(&mut self, cx: &mut Context<Self>) {
+        let enabled = self.core.state.update(cx, |state, cx| {
+            if !state.interactive || state.nodes.is_empty() {
+                return None;
+            }
+            sketch::toggle(state);
+            cx.notify();
+            Some(sketch::active(state))
+        });
+        self.toast_message = match enabled {
+            Some(true) => "Sketch mode enabled. New branches inherit sketch styling.".into(),
+            Some(false) => "Sketch mode disabled.".into(),
+            None => "Unlock the canvas to toggle sketch mode.".into(),
+        };
+        cx.notify();
+    }
+
+    fn run_tidy(&mut self, cx: &mut Context<Self>) {
+        let changed = self.core.state.update(cx, |state, cx| {
+            let ok = tidy_layout(state);
+            if ok {
+                let (w, h) = state
+                    .canvas_size()
+                    .unwrap_or((DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT));
+                state.fit_view(DEFAULT_FIT_PADDING, w, h);
+                cx.notify();
+            }
+            ok
+        });
+        self.toast_message = if changed {
+            "Tidied branch layout around central topic.".into()
+        } else {
+            "Layout is already tidy.".into()
+        };
+        cx.notify();
+    }
+
+    fn toggle_collapse_selected(&mut self, cx: &mut Context<Self>) {
+        let toggled = self.core.state.update(cx, |state, cx| {
+            let id = state.selected_node_id().filter(|id| {
+                state.interactive && state.edges.iter().any(|edge| edge.source == *id)
+            })?;
+            let collapsed = state.toggle_subtree_collapse(&id);
+            cx.notify();
+            Some(collapsed)
+        });
+        self.toast_message = match toggled {
+            Some(true) => "Collapsed selected subtree.".into(),
+            Some(false) => "Expanded selected subtree.".into(),
+            None => "Select a topic with child branches to collapse.".into(),
+        };
+        cx.notify();
+    }
+
+    fn expand_all(&mut self, cx: &mut Context<Self>) {
         self.core.state.update(cx, |state, cx| {
-            let Some(parent) = state
-                .nodes
-                .iter()
-                .find(|n| n.selected)
-                .or_else(|| state.nodes.first())
-                .cloned()
-            else {
-                return;
-            };
-            let go_left = parent.position.x < 380.0;
-            let dx = if go_left { -230.0 } else { 230.0 };
-            let dy = ((seq % 5) as f32 - 2.0) * 58.0;
-            let child_id = format!("idea-{seq}");
-            let (in_side, out_side) = if go_left {
-                (HandlePosition::Right, HandlePosition::Left)
-            } else {
-                (HandlePosition::Left, HandlePosition::Right)
-            };
-
-            state.push_undo();
-            state.nodes.push(
-                FlowNode::new(
-                    child_id.clone(),
-                    parent.position.x + dx,
-                    parent.position.y + dy,
-                )
-                .label(format!("New Idea #{seq}"))
-                .node_type(branch_type)
-                .size(145.0, 44.0)
-                .handles(vec![
-                    HandleDef::target(in_side),
-                    HandleDef::source(out_side),
-                ]),
-            );
-            state.rebuild_lookup();
-            state.edges.push(
-                FlowEdge::new(format!("e-{}-{child_id}", parent.id), parent.id, child_id)
-                    .color(color)
-                    .stroke_width(2.0),
-            );
+            state.expand_all_subtrees();
             cx.notify();
         });
+        self.toast_message = "Expanded all collapsed subtrees.".into();
+        cx.notify();
+    }
+
+    fn flip_selected_side(&mut self, cx: &mut Context<Self>) {
+        let flipped = self.core.state.update(cx, |state, cx| {
+            let Some(id) = state.selected_node_id() else {
+                return false;
+            };
+            let ok = flip_branch_side(state, &id);
+            if ok {
+                cx.notify();
+            }
+            ok
+        });
+        self.toast_message = if flipped {
+            "Moved branch to the opposite side.".into()
+        } else {
+            "Select a non-root branch to flip sides.".into()
+        };
+        cx.notify();
+    }
+
+    fn delete_selected_branch(&mut self, cx: &mut Context<Self>) {
+        let deleted = self.core.state.update(cx, |state, cx| {
+            let Some(id) = state.selected_node_id() else {
+                return false;
+            };
+            let ok = delete_branch(state, &id, true);
+            if ok {
+                cx.notify();
+            }
+            ok
+        });
+        if deleted {
+            self.label_edit_recorded = false;
+            self.toast_message = "Removed branch and its descendants.".into();
+        } else {
+            self.toast_message = "Select a branch to delete.".into();
+        }
+        cx.notify();
+    }
+
+    fn recolor_selected(&mut self, kind: &'static str, cx: &mut Context<Self>) {
+        let updated = self.core.state.update(cx, |state, cx| {
+            let Some(id) = state.selected_node_id() else {
+                return false;
+            };
+            let ok = recolor_branch(state, &id, kind, true);
+            if ok {
+                cx.notify();
+            }
+            ok
+        });
+        if updated {
+            self.toast_message = "Updated branch accent color.".into();
+            cx.notify();
+        }
+    }
+
+    fn fit_all(&mut self, cx: &mut Context<Self>) {
+        self.core.state.update(cx, |state, cx| {
+            let (w, h) = state
+                .canvas_size()
+                .unwrap_or((DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT));
+            state.fit_view_animated(DEFAULT_FIT_PADDING, w, h, 180);
+            cx.notify();
+        });
+        self.toast_message = "Framed entire mind map.".into();
         cx.notify();
     }
 
     fn reset(&mut self, cx: &mut Context<Self>) {
-        self.next_branch = 1;
-        let (nodes, edges) = Self::initial_graph();
+        let (nodes, edges) = initial_graph();
         self.core.reset_graph(nodes, edges, true, cx);
+        self.synced_node_id = None;
+        self.label_edit_recorded = false;
+        self.toast_message = "Reset to sample mind map.".into();
         cx.notify();
     }
-}
 
-fn render_pill_branch(
-    node: &FlowNode,
-    accent: u32,
-    collapsed: bool,
-    descendants: usize,
-    cx: &App,
-) -> AnyElement {
-    let tokens = Tokens::current(cx);
-    let mut row = h_flex()
-        .gap_2()
-        .items_center()
-        .child(div().size(px(8.0)).rounded_full().bg(rgb(accent)))
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(tokens.fg_strong)
-                .child(node_display_label(node)),
-        );
-    if descendants > 0 {
-        row = row.child(
-            div()
-                .px_1p5()
-                .py_0p5()
-                .rounded_full()
-                .bg(if collapsed {
-                    rgb(accent).into()
-                } else {
-                    tokens.bg
-                })
-                .text_xs()
-                .font_weight(FontWeight::BOLD)
-                .text_color(if collapsed {
-                    rgb(0xffffff).into()
-                } else {
-                    tokens.muted
-                })
-                .child(if collapsed {
-                    format!("+{descendants}")
-                } else {
-                    "−".into()
-                }),
-        );
+    fn sidebar_button(
+        id: &'static str,
+        label: impl Into<SharedString>,
+        disabled: bool,
+        active: bool,
+        tokens: &Tokens,
+        on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let label: SharedString = label.into();
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .focusable()
+            .tab_stop(!disabled)
+            .px(px(9.0))
+            .py(px(6.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(if active { tokens.accent } else { tokens.line })
+            .bg(if active {
+                tokens.button_on
+            } else {
+                tokens.pane
+            })
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(if disabled {
+                tokens.muted
+            } else {
+                tokens.fg_strong
+            })
+            .when(!disabled, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(tokens.button_hover))
+                    .focus_visible(|s| s.border_color(tokens.fg_strong))
+                    .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
+            })
+            .when(disabled, |el| el.opacity(0.5))
+            .child(label)
+            .into_any_element()
     }
-    row.into_any_element()
+
+    fn render_sidebar(&self, tokens: &Tokens, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.core.state.read(cx);
+        let interactive = state.interactive;
+        let selected = state
+            .selected_node_id()
+            .and_then(|id| state.get_node(&id).cloned());
+        let sketch_on = sketch::active(state);
+        let total_nodes = state.nodes.len();
+        let total_edges = state.edges.len();
+        let collapsed_count = state
+            .nodes
+            .iter()
+            .filter(|node| state.is_node_collapsed(&node.id))
+            .count();
+
+        let mut panel = sidebar_panel(256.0, true, tokens).flex_shrink_0();
+
+        if let Some(node) = selected {
+            let is_root = is_root_node(&node) || root_id(state).as_ref() == Some(&node.id);
+            let depth = depth_of(state, &node.id);
+            let side = branch_side(state, &node.id);
+            let direct_children = children_of(state, &node.id).len();
+            let descendants = state.descendant_count(&node.id);
+            let collapsed = state.is_node_collapsed(&node.id);
+            let active_accent = topic_accent(&node);
+            let can_delete = interactive && !is_root;
+
+            let meta_line = if is_root {
+                format!("Central Topic · {direct_children} top branches")
+            } else {
+                format!(
+                    "Level {depth} · {} side · {descendants} nested",
+                    side.label()
+                )
+            };
+
+            panel = panel
+                .child(sidebar_heading("SELECTED TOPIC", true, tokens))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .size(px(8.0))
+                                .rounded_full()
+                                .flex_shrink_0()
+                                .bg(rgb(active_accent)),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(tokens.muted)
+                                .truncate()
+                                .child(meta_line),
+                        ),
+                )
+                .child(Input::new(&self.label_input).small().disabled(!interactive))
+                .child(sidebar_heading("BRANCH ACTIONS", false, tokens));
+
+            if is_root {
+                panel = panel.child(
+                    h_flex()
+                        .gap_1p5()
+                        .flex_wrap()
+                        .child(Self::sidebar_button(
+                            "mm-add-left",
+                            "+ Left",
+                            !interactive,
+                            false,
+                            tokens,
+                            |this, cx| this.add_branch(Some(Side::Left), cx),
+                            cx,
+                        ))
+                        .child(Self::sidebar_button(
+                            "mm-add-right",
+                            "+ Right",
+                            !interactive,
+                            false,
+                            tokens,
+                            |this, cx| this.add_branch(Some(Side::Right), cx),
+                            cx,
+                        ))
+                        .child(Self::sidebar_button(
+                            "mm-add-auto",
+                            "+ Auto",
+                            !interactive,
+                            false,
+                            tokens,
+                            |this, cx| this.add_branch(None, cx),
+                            cx,
+                        )),
+                );
+            } else {
+                panel = panel.child(
+                    h_flex()
+                        .gap_1p5()
+                        .flex_wrap()
+                        .child(Self::sidebar_button(
+                            "mm-add-child",
+                            "+ Child",
+                            !interactive,
+                            false,
+                            tokens,
+                            |this, cx| this.add_branch(None, cx),
+                            cx,
+                        ))
+                        .child(Self::sidebar_button(
+                            "mm-add-sibling",
+                            "+ Sibling",
+                            !interactive,
+                            false,
+                            tokens,
+                            Self::add_sibling,
+                            cx,
+                        ))
+                        .child(Self::sidebar_button(
+                            "mm-flip-side",
+                            format!("Move {}", side.opposite().label()),
+                            !interactive,
+                            false,
+                            tokens,
+                            Self::flip_selected_side,
+                            cx,
+                        )),
+                );
+            }
+
+            let collapse_label = if collapsed {
+                format!("Expand (+{descendants})")
+            } else {
+                format!("Collapse ({descendants})")
+            };
+            panel = panel
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .flex_wrap()
+                        .child(Self::sidebar_button(
+                            "mm-toggle-collapse",
+                            collapse_label,
+                            !interactive || descendants == 0,
+                            collapsed,
+                            tokens,
+                            Self::toggle_collapse_selected,
+                            cx,
+                        ))
+                        .child(Self::sidebar_button(
+                            "mm-delete-branch",
+                            "Delete Branch",
+                            !can_delete,
+                            false,
+                            tokens,
+                            Self::delete_selected_branch,
+                            cx,
+                        )),
+                )
+                .child(sidebar_heading("BRANCH COLOR", false, tokens))
+                .child(h_flex().gap_2().flex_wrap().children(
+                    BRANCH_THEMES.iter().enumerate().map(|(i, theme)| {
+                        let is_active = active_accent == theme.color;
+                        let kind = theme.kind;
+                        div()
+                            .id(("mm-swatch", i))
+                            .role(Role::Button)
+                            .aria_label(theme.name)
+                            .focusable()
+                            .tab_stop(interactive)
+                            .size(px(24.0))
+                            .rounded_full()
+                            .bg(rgb(theme.color))
+                            .border_2()
+                            .border_color(if is_active {
+                                tokens.fg_strong
+                            } else {
+                                tokens.pane
+                            })
+                            .when(interactive, |el| {
+                                el.cursor_pointer()
+                                    .focus_visible(|s| s.border_color(tokens.fg_strong))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.recolor_selected(kind, cx);
+                                    }))
+                            })
+                    }),
+                ));
+        } else {
+            panel = panel
+                .child(sidebar_heading("MIND MAP", true, tokens))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(tokens.muted)
+                        .child("Select any topic on the canvas to rename it, grow branches, or change its color."),
+                )
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .flex_wrap()
+                        .child(Self::sidebar_button(
+                            "mm-empty-add",
+                            "+ Add Branch",
+                            !interactive,
+                            false,
+                            tokens,
+                            |this, cx| this.add_branch(None, cx),
+                            cx,
+                        ))
+                        .child(Self::sidebar_button(
+                            "mm-empty-tidy",
+                            "Tidy Layout",
+                            !interactive,
+                            false,
+                            tokens,
+                            Self::run_tidy,
+                            cx,
+                        )),
+                );
+        }
+
+        let summary = format!(
+            "{total_nodes} topics · {total_edges} links{}",
+            if collapsed_count > 0 {
+                format!(" · {collapsed_count} collapsed")
+            } else {
+                String::new()
+            }
+        );
+        let mode_line = if sketch_on {
+            "Style: Sketch (hand-drawn)"
+        } else {
+            "Style: Clean (geometric)"
+        };
+
+        panel
+            .child(
+                v_flex()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(tokens.line)
+                    .gap_1()
+                    .child(sidebar_heading("DOCUMENT", false, tokens))
+                    .child(div().text_xs().text_color(tokens.fg).child(summary))
+                    .child(div().text_xs().text_color(tokens.muted).child(mode_line)),
+            )
+            .child(sidebar_footer_toast(self.toast_message.clone(), tokens))
+            .into_any_element()
+    }
 }
 
 impl EventEmitter<DashboardEvent> for MindMapSpace {}
@@ -308,84 +528,107 @@ impl Focusable for MindMapSpace {
 
 impl Render for MindMapSpace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected_id = self.core.state.read(cx).selected_node_id();
-        if selected_id != self.synced_node_id {
-            self.synced_node_id = selected_id.clone();
-            let current_label = selected_id
+        let (selected_id, current_label) = {
+            let state = self.core.state.read(cx);
+            let id = state.selected_node_id();
+            let label = id
                 .as_ref()
-                .and_then(|id| self.core.state.read(cx).get_node(id))
-                .map(|node| node.label.to_string())
+                .and_then(|id| state.get_node(id))
+                .map(|node| node.label.clone())
                 .unwrap_or_default();
-            self.label_input
-                .update(cx, |input, cx| input.set_value(current_label, window, cx));
+            (id, label)
+        };
+        if selected_id != self.synced_node_id || current_label != self.synced_label {
+            self.synced_node_id = selected_id;
+            self.synced_label = current_label.clone();
+            self.label_edit_recorded = false;
+            self.label_input.update(cx, |input, cx| {
+                input.set_value(current_label.to_string(), window, cx);
+            });
         }
-        self.core.render_canvas(
-            Self::ID,
-            "Mind Map · Live Inline Topic Editor",
-            "Select any node to rename it live in the toolbar input, or click 'Add Branch' to grow the tree.",
-            |_, _| None,
-            cx,
-        )
+
+        let tokens = self.core.sync_theme(cx);
+        let banner = info_banner(
+            "Mind Map",
+            "Select a topic to rename it or add a branch. Use Tidy to arrange the map.",
+            &tokens,
+        );
+
+        h_flex()
+            .key_context(dashboard_key_context(cx.platform_info().os, Self::ID))
+            .track_focus(&self.core.focus)
+            .size_full()
+            .min_h_0()
+            .bg(tokens.bg)
+            .child(self.render_sidebar(&tokens, cx))
+            .child(
+                canvas_shell(
+                    self.core.flow.clone(),
+                    self.core.controls.clone(),
+                    self.core.minimap.clone(),
+                    Some(banner),
+                    &tokens,
+                )
+                .capture_key_down(cx.listener(
+                    |this, event: &gpui_kit::KeyDownEvent, _, cx| {
+                        let key = &event.keystroke;
+                        if key.modifiers.platform && (key.key == "d" || key.key == "v") {
+                            cx.stop_propagation();
+                        } else if key.key == "delete" || key.key == "backspace" {
+                            cx.stop_propagation();
+                            if !event.is_held {
+                                this.delete_selected_branch(cx);
+                            }
+                        }
+                    },
+                )),
+            )
     }
 }
 
 impl Dashboard for MindMapSpace {
     const ID: &'static str = ID;
     const TITLE: &'static str = "Mind Map";
-    const DESCRIPTION: &'static str =
-        "Branching mind map tree inspired by React Flow's Mind Map example";
+    const DESCRIPTION: &'static str = "Branching mind map editor with topic sidebar, auto-layout, sketch mode, and JSON/SVG export";
 
     fn settings() -> BoardSettings {
         BoardSettings {
-            description: "Recreates React Flow's Mind Map example with bidirectional branching from a central topic node.",
+            description: "Interactive mind map editor with contextual topic sidebar, bidirectional tree layout, sketch mode, and JSON/SVG export.",
             ..Default::default()
         }
     }
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (nodes, edges) = Self::initial_graph();
+        let (nodes, edges) = initial_graph();
         let core = FlowSpaceCore::new_fit(
             nodes,
             edges,
-            |mut graph, state| {
-                graph = graph.bg_pattern(BackgroundPattern::Dots).node_renderer(
-                    "root",
-                    |node, _w, _cx| {
-                        div()
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .rounded(px(6.0))
-                            .bg(rgb(ACCENT_VIOLET))
-                            .text_sm()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0xffffff))
-                            .child(node_display_label(node))
-                            .into_any_element()
-                    },
-                );
-                for &(name, color) in BRANCH_COLORS {
-                    let st = state.clone();
-                    graph = graph.node_renderer(name, move |node, _w, cx| {
-                        let fs = st.read(cx);
-                        render_pill_branch(
-                            node,
-                            color,
-                            fs.is_node_collapsed(&node.id),
-                            fs.descendant_count(&node.id),
-                            cx,
-                        )
-                    });
-                }
+            |graph, state| {
+                let st = state.clone();
                 graph
+                    .no_node_chrome()
+                    .bg_pattern(BackgroundPattern::Dots)
+                    .default_renderer(move |node, _w, cx| render::render_node(node, &st, cx))
+                    .edge_toolbar(|_, _, _, _| div().into_any_element())
+                    .validate_connection(|_, _| false)
             },
             cx,
         );
 
-        let label_input = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("Rename selected topic...");
-            input.set_value("Subspace Flow", window, cx);
-            input
+        core.state
+            .update(cx, |state, _| state.delete_edge_on_drop = false);
+        let state_fit = core.state.clone();
+        window.on_next_frame(move |_, cx| {
+            state_fit.update(cx, |state, cx| {
+                let (w, h) = state
+                    .canvas_size()
+                    .unwrap_or((DEFAULT_FIT_WIDTH, DEFAULT_FIT_HEIGHT));
+                state.fit_view(DEFAULT_FIT_PADDING, w, h);
+                cx.notify();
+            });
         });
+
+        let label_input = cx.new(|cx| InputState::new(window, cx).placeholder("Topic title…"));
         let st_input = core.state.clone();
         let input_sub =
             cx.subscribe(
@@ -396,110 +639,201 @@ impl Dashboard for MindMapSpace {
                         let Some(target_id) = this.synced_node_id.clone() else {
                             return;
                         };
-                        st_input.update(cx, |s, cx| {
-                            if s.set_node_label(&target_id, text) {
+                        let push_undo = !this.label_edit_recorded;
+                        let updated = st_input.update(cx, |state, cx| {
+                            let ok = rename_topic(state, &target_id, &text, push_undo);
+                            if ok {
                                 cx.notify();
                             }
+                            ok
                         });
+                        if updated {
+                            this.synced_label = text.into();
+                            this.label_edit_recorded = true;
+                        }
                         cx.notify();
                     }
-                    InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {}
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        this.label_edit_recorded = false;
+                    }
+                    InputEvent::Focus => {}
                 },
             );
 
+        cx.observe(&core.state, |_, _, cx| cx.notify()).detach();
+
         Self {
             core,
-            next_branch: 1,
             label_input,
-            synced_node_id: Some("root".into()),
+            synced_node_id: None,
+            synced_label: SharedString::default(),
+            label_edit_recorded: false,
+            file_busy: false,
+            toast_message: "Select any topic to edit or add branches.".into(),
             _input_sub: input_sub,
         }
     }
 
     fn render_toolbar(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let selected_collapsed = {
-            let s = self.core.state.read(cx);
-            s.selected_node_id()
-                .is_some_and(|id| s.is_node_collapsed(&id))
-        };
-        let (icon, lbl) = if selected_collapsed {
-            (IconName::Plus, "Expand Subtree")
-        } else {
-            (IconName::Minus, "Collapse Subtree")
+        let compact = f32::from(window.viewport_size().width) < 1020.0;
+        let state = self.core.state.read(cx);
+        let can_undo = state.interactive && state.can_undo();
+        let can_redo = state.interactive && state.can_redo();
+        let sketch_on = sketch::active(state);
+        let has_collapsed = state
+            .nodes
+            .iter()
+            .any(|node| state.is_node_collapsed(&node.id));
+
+        let btn_dis = |id: &'static str,
+                       icon: IconName,
+                       label: &'static str,
+                       tip: &'static str,
+                       disabled: bool,
+                       f: fn(&mut Self, &mut Context<Self>),
+                       cx: &mut Context<Self>| {
+            let mut btn = action::toolbar_button(id, icon, tip, (Intent::Neutral, false), cx)
+                .disabled(disabled)
+                .on_click(cx.listener(move |this, _, _, cx| f(this, cx)));
+            if !label.is_empty() {
+                btn = btn.label(label);
+            }
+            btn
         };
 
         Some(
             h_flex()
                 .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .w(px(210.0))
-                        .child(Input::new(&self.label_input).small()),
-                )
-                .child(tb(
-                    "mindmap-add",
-                    IconName::Plus,
-                    "Add Branch",
-                    "Add a child branch to the selected node",
-                    false,
-                    Self::add_child_branch,
-                    cx,
-                ))
-                .child(tb(
-                    "mindmap-collapse",
-                    icon,
-                    lbl,
-                    "Collapse or expand downstream descendants of the selected topic",
-                    selected_collapsed,
+                .gap_1()
+                .child(btn_dis(
+                    "mindmap-undo",
+                    IconName::RotateCcw,
+                    if compact { "" } else { "Undo" },
+                    "Undo last mind map edit",
+                    !can_undo,
                     |this, cx| {
-                        this.core.state.update(cx, |state, cx| {
-                            let target = state
-                                .selected_node_id()
-                                .filter(|id| state.descendant_count(id) > 0)
-                                .or_else(|| {
-                                    state
-                                        .nodes
-                                        .iter()
-                                        .find(|n| {
-                                            n.id.as_ref() != "root"
-                                                && state.descendant_count(&n.id) > 0
-                                        })
-                                        .map(|n| n.id.clone())
-                                });
-                            if let Some(id) = target {
-                                state.toggle_subtree_collapse(&id);
+                        let undone = this.core.state.update(cx, |state, cx| {
+                            let ok = state.interactive && state.undo();
+                            if ok {
                                 cx.notify();
                             }
+                            ok
                         });
+                        if undone {
+                            this.synced_node_id = None;
+                            this.label_edit_recorded = false;
+                            this.toast_message = "Undid last edit.".into();
+                        }
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(btn_dis(
+                    "mindmap-redo",
+                    IconName::RotateCw,
+                    if compact { "" } else { "Redo" },
+                    "Redo last undone edit",
+                    !can_redo,
+                    |this, cx| {
+                        let redone = this.core.state.update(cx, |state, cx| {
+                            let ok = state.interactive && state.redo();
+                            if ok {
+                                cx.notify();
+                            }
+                            ok
+                        });
+                        if redone {
+                            this.synced_node_id = None;
+                            this.label_edit_recorded = false;
+                            this.toast_message = "Restored undone edit.".into();
+                        }
                         cx.notify();
                     },
                     cx,
                 ))
                 .child(tb(
-                    "mindmap-expand-all",
-                    IconName::Maximize2,
-                    "Expand All",
-                    "Expand all collapsed subtrees",
+                    "mindmap-new",
+                    IconName::FileText,
+                    if compact { "" } else { "New" },
+                    "Start a blank mind map with a single central topic",
                     false,
-                    |this, cx| {
-                        this.core.state.update(cx, |s, cx| {
-                            s.expand_all_subtrees();
-                            cx.notify();
-                        });
-                        cx.notify();
-                    },
+                    Self::new_document,
                     cx,
                 ))
+                .child(tb(
+                    "mindmap-open",
+                    IconName::Undo2,
+                    if compact { "" } else { "Open" },
+                    "Open a saved JSON mind map document",
+                    false,
+                    Self::open_json,
+                    cx,
+                ))
+                .child(tb(
+                    "mindmap-save",
+                    IconName::Save,
+                    if compact { "" } else { "Save" },
+                    "Save mind map document as editable JSON",
+                    false,
+                    Self::save_json,
+                    cx,
+                ))
+                .child(tb(
+                    "mindmap-svg",
+                    IconName::Download,
+                    "SVG",
+                    "Export current mind map as standalone SVG",
+                    false,
+                    Self::export_svg_file,
+                    cx,
+                ))
+                .child(tb(
+                    "mindmap-sketch",
+                    IconName::Palette,
+                    "Sketch",
+                    "Toggle hand-drawn sketch rendering for nodes and edges",
+                    sketch_on,
+                    Self::toggle_sketch,
+                    cx,
+                ))
+                .child(tb(
+                    "mindmap-tidy",
+                    IconName::GitBranch,
+                    if compact { "" } else { "Tidy" },
+                    "Auto-layout branches cleanly around the central topic",
+                    false,
+                    Self::run_tidy,
+                    cx,
+                ))
+                .child(tb(
+                    "mindmap-fit",
+                    IconName::Maximize2,
+                    if compact { "" } else { "Fit" },
+                    "Frame the entire mind map in the viewport",
+                    false,
+                    Self::fit_all,
+                    cx,
+                ))
+                .when(has_collapsed, |row| {
+                    row.child(tb(
+                        "mindmap-expand-all",
+                        IconName::Plus,
+                        if compact { "" } else { "Expand All" },
+                        "Expand all collapsed subtrees",
+                        false,
+                        Self::expand_all,
+                        cx,
+                    ))
+                })
                 .child(tb(
                     "mindmap-reset",
-                    IconName::RotateCcw,
-                    "Reset",
-                    "Reset mind map",
+                    IconName::RefreshCw,
+                    if compact { "" } else { "Reset" },
+                    "Reset to the sample mind map",
                     false,
                     Self::reset,
                     cx,
@@ -513,7 +847,17 @@ impl Dashboard for MindMapSpace {
     }
 
     fn keys(&self) -> &'static [KeyHelp] {
-        STANDARD_KEYS
+        const KEYS: &[KeyHelp] = &[
+            KeyHelp::new("Click", "Select a topic to edit"),
+            KeyHelp::new("Tab / Shift+Tab", "Cycle through topics and links"),
+            KeyHelp::new("Enter / Space", "Toggle selection"),
+            KeyHelp::new("Arrows / Shift+Arrows", "Move selected topics"),
+            KeyHelp::new("Delete / Backspace", "Delete the selected branch"),
+            KeyHelp::new("Cmd+Z / Cmd+Shift+Z", "Undo / Redo"),
+            KeyHelp::new("Scroll / Drag", "Pan the canvas"),
+            KeyHelp::new("Cmd+Scroll / Pinch", "Zoom toward cursor"),
+        ];
+        KEYS
     }
 
     fn reload(&mut self, _window: &mut Window, cx: &mut Context<Self>) {

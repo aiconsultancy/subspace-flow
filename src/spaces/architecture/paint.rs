@@ -1,9 +1,10 @@
 use super::{formats::*, stencils::Library};
 use crate::flow_space::flow_tokens;
+use crate::sketch;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui_flow::{FlowNode, FlowState};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{component::v_flex, *};
-use std::sync::Arc;
 
 pub fn color(k: &str) -> u32 {
     match k {
@@ -26,7 +27,7 @@ fn visual(k: &str) -> &str {
     }
 }
 
-fn silhouette(k: &str, fill: u32) -> String {
+fn silhouette(k: &str, fill: u32, sketch: bool) -> String {
     let path = match visual(k) {
         "diamond" => "M88 1 175 44 88 87 1 44Z",
         "oval" => "M44 1H132A43 43 0 0 1 132 87H44A43 43 0 0 1 44 1Z",
@@ -46,20 +47,19 @@ fn silhouette(k: &str, fill: u32) -> String {
         "cylinder" => "M2 12C2 26 174 26 174 12",
         _ => "",
     };
+    if sketch {
+        let mut svg = sketch::contour(path, &format!("#{fill:06x}"), 0x86b9dc);
+        if !detail.is_empty() {
+            svg.push_str(&sketch::contour(detail, "none", 0x86b9dc));
+        }
+        return svg;
+    }
     format!(
         r##"<path d="{path}" fill="#{fill:06x}" stroke="#78acd5" stroke-width="1.4"/><path d="{detail}" fill="none" stroke="#78acd5" stroke-width="1.4"/>"##
     )
 }
-pub fn glyph(k: &str, fill: u32) -> Img {
-    let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="352" height="176" viewBox="0 0 176 88" preserveAspectRatio="none">{}</svg>"#,
-        silhouette(k, fill)
-    );
-    img(Arc::new(Image::from_bytes(
-        ImageFormat::Svg,
-        svg.into_bytes(),
-    )))
-    .object_fit(ObjectFit::Fill)
+pub fn glyph(k: &str, fill: u32, sketch: bool) -> Img {
+    sketch::image(176., 88., silhouette(k, fill, sketch))
 }
 fn caption(n: &FlowNode) -> String {
     let k = kind(n);
@@ -83,10 +83,22 @@ pub fn node(n: &FlowNode, lib: &Library, zoom: f32, cx: &App) -> AnyElement {
         .child(label);
     let base = v_flex().size_full().relative().overflow_hidden();
     if k == "Boundary" {
+        let (w, h) = n.dimensions();
+        let stroke = n
+            .stroke_color
+            .unwrap_or_else(|| crate::flow_space::hsla_to_u32(t.muted));
         return base
-            .rounded_lg()
-            .border_1()
-            .border_color(t.muted)
+            .when(!n.sketch, |b| {
+                b.rounded_lg().border_1().border_color(rgb(stroke))
+            })
+            .when(n.sketch, |b| {
+                b.child(
+                    sketch::image(w, h, sketch::frame(w, h, "none", stroke))
+                        .absolute()
+                        .inset_0()
+                        .size_full(),
+                )
+            })
             .bg(t.button_hover.opacity(0.24))
             .px_3()
             .pt_2()
@@ -146,7 +158,7 @@ pub fn node(n: &FlowNode, lib: &Library, zoom: f32, cx: &App) -> AnyElement {
         body = body.mt(px(20. * z));
     }
     base.justify_center()
-        .child(glyph(k, fill).absolute().inset_0().size_full())
+        .child(glyph(k, fill, n.sketch).absolute().inset_0().size_full())
         .child(body)
         .into_any_element()
 }
@@ -172,9 +184,15 @@ fn fragment(n: &FlowNode, lib: &Library) -> String {
     let text = escape(n.label.lines().next().unwrap_or(""));
     let cx = w / 2.;
     let content = if k == "Boundary" {
-        format!(
-            r##"<rect width="{w}" height="{h}" rx="8" fill="none" stroke="#72859b"/><text x="12" y="22" text-anchor="start">{text}</text>"##
-        )
+        let stroke = n.stroke_color.unwrap_or(0x72859b);
+        let frame = if n.sketch {
+            sketch::frame(w, h, "none", stroke)
+        } else {
+            format!(
+                r##"<rect width="{w}" height="{h}" rx="8" fill="none" stroke="#{stroke:06x}"/>"##
+            )
+        };
+        format!(r#"{frame}<text x="12" y="22" text-anchor="start">{text}</text>"#)
     } else if let Some(s) = lib.get(k) {
         format!(
             r#"<image width="{w}" height="{}" href="{}"/><text x="{cx}" y="{}">{text}</text>"#,
@@ -189,13 +207,15 @@ fn fragment(n: &FlowNode, lib: &Library) -> String {
         } else {
             escape(&caption(n))
         };
-        let cy = if visual(k) == "person" { 55 } else { 44 };
+        let description = n.label.lines().nth(2).map(escape).unwrap_or_default();
+        let cy = if visual(k) == "person" { 55 } else { 44 }
+            - if description.is_empty() { 0 } else { 7 };
         let ink = gpui_flow::readable_ink(fill);
         format!(
-            r##"<g transform="scale({} {})">{}<text fill="#{ink:06x}" x="88" y="{cy}">{text}</text><text fill="#{ink:06x}" x="88" y="{}" font-size="10">{sub}</text></g>"##,
+            r##"<g transform="scale({} {})" fill="#{ink:06x}">{}<text x="88" y="{cy}">{text}</text><text x="88" y="{}" font-size="10">{sub}<tspan x="88" dy="13">{description}</tspan></text></g>"##,
             w / 176.,
             h / 88.,
-            silhouette(k, fill),
+            silhouette(k, fill, n.sketch),
             cy + 14
         )
     };
