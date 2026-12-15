@@ -700,6 +700,16 @@ pub fn render_edge_toolbar(
     state: &Entity<FlowState>,
     cx: &mut App,
 ) -> AnyElement {
+    edge_actions(edge, state, None, cx)
+}
+
+pub(crate) fn edge_actions(
+    edge: &gpui_flow::FlowEdge,
+    state: &Entity<FlowState>,
+    on_label: Option<Box<dyn Fn(&mut gpui_kit::Window, &mut App)>>,
+    cx: &mut App,
+) -> AnyElement {
+    use gpui_flow::{EdgeType, MarkerType};
     let tokens = flow_tokens(cx);
     if !state.read(cx).interactive {
         return div().into_any_element();
@@ -730,14 +740,73 @@ pub fn render_edge_toolbar(
             })
     };
 
-    floating_toolbar(3.0, &tokens)
-        .child(toggle("edge-tb-anim", "Animate", edge.animated, |e| {
+    let bar = floating_toolbar(3.0, &tokens);
+    let bar = if let Some(on_activate) = on_label {
+        let direct = edge.waypoints.is_empty();
+        bar.child(ReleaseActionButton {
+            id: "edge-label",
+            label: "Label",
+            ink: tokens.fg,
+            on_activate,
+        })
+        .child(toolbar_divider(12., &tokens))
+        .child(toggle(
+            "route-straight",
+            "Straight",
+            direct && edge.edge_type == EdgeType::Straight,
+            |e| {
+                e.edge_type = EdgeType::Straight;
+                e.waypoints.clear();
+            },
+        ))
+        .child(toggle(
+            "route-elbow",
+            "Elbow",
+            direct
+                && matches!(
+                    edge.edge_type,
+                    EdgeType::Step { .. } | EdgeType::SmoothStep { .. }
+                ),
+            |e| {
+                e.edge_type = EdgeType::Step { offset: 18. };
+                e.waypoints.clear();
+            },
+        ))
+        .child(toggle(
+            "route-curve",
+            "Curve",
+            direct
+                && matches!(
+                    edge.edge_type,
+                    EdgeType::Bezier { .. } | EdgeType::SimpleBezier
+                ),
+            |e| {
+                e.edge_type = EdgeType::SimpleBezier;
+                e.waypoints.clear();
+            },
+        ))
+        .child(toolbar_divider(12., &tokens))
+        .child(toggle(
+            "route-arrow",
+            "Arrow",
+            edge.marker_end != MarkerType::None,
+            |e| {
+                e.marker_end = if e.marker_end == MarkerType::None {
+                    MarkerType::ArrowClosed
+                } else {
+                    MarkerType::None
+                };
+            },
+        ))
+    } else {
+        bar.child(toggle("edge-tb-anim", "Animate", edge.animated, |e| {
             e.animated = !e.animated
         }))
         .child(toggle("edge-tb-pulse", "Pulse", edge.particle, |e| {
             e.particle = !e.particle
         }))
-        .child(toolbar_divider(12.0, &tokens))
+    };
+    bar.child(toolbar_divider(12.0, &tokens))
         .child({
             let edge_id_wp = edge.id.clone();
             let state_wp = state.clone();

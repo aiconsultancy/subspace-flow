@@ -150,7 +150,38 @@ impl Architecture {
             return;
         }
         let name = n.label.lines().next().unwrap_or_default().to_owned();
-        self.editing = Some(id);
+        self.start_editor(LabelTarget::Node(id), name, w, cx);
+    }
+
+    pub(super) fn begin_edge_label(
+        &mut self,
+        id: SharedString,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let st = self.core.state.read(cx);
+        let Some(edge) = st
+            .edges
+            .iter()
+            .find(|e| e.id == id && e.selected && !e.hidden)
+        else {
+            return;
+        };
+        if !st.interactive {
+            return;
+        }
+        let name = edge.label.as_deref().unwrap_or_default().to_owned();
+        self.start_editor(LabelTarget::Edge(id), name, w, cx);
+    }
+
+    fn start_editor(
+        &mut self,
+        target: LabelTarget,
+        name: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editing = Some(target);
         self.inline.update(cx, |input, cx| {
             input.set_value(name, w, cx);
             input.focus(w, cx);
@@ -160,8 +191,19 @@ impl Architecture {
     }
 
     pub(super) fn commit_label(&mut self, value: SharedString, cx: &mut Context<Self>) {
-        let Some(id) = self.editing.take() else {
+        let Some(target) = self.editing.take() else {
             return;
+        };
+        let id = match target {
+            LabelTarget::Node(id) => id,
+            LabelTarget::Edge(id) => {
+                self.edit(cx, |st| {
+                    crate::inspector::edit_edge(st, &id, |e| {
+                        e.label = (!value.trim().is_empty()).then_some(value)
+                    });
+                });
+                return;
+            }
         };
         if let Some(mut draft) = self.draft_text.take() {
             if !value.trim().is_empty() {
@@ -187,15 +229,28 @@ impl Architecture {
 
     pub(super) fn inline_editor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let s = self.core.state.read(cx);
-        let id = self.editing.as_ref()?;
-        let n = self.draft_text.as_ref().or_else(|| s.get_node(id))?;
-        let (x, y) = s.viewport.flow_to_screen(n.position);
-        let (w, h) = n.dimensions();
+        let (x, y, width) = match self.editing.as_ref()? {
+            LabelTarget::Node(id) => {
+                let n = self.draft_text.as_ref().or_else(|| s.get_node(id))?;
+                let (x, y) = s.viewport.flow_to_screen(n.position);
+                let (w, h) = n.dimensions();
+                let mid = if kind(n) == "Boundary" { 18. } else { h / 2. };
+                (
+                    x + w * s.viewport.zoom / 2.,
+                    y + mid * s.viewport.zoom,
+                    w * s.viewport.zoom,
+                )
+            }
+            LabelTarget::Edge(id) => {
+                let e = s.edges.iter().find(|e| e.id == *id)?;
+                let (x, y) = gpui_flow::edges::compute_edge_label_position(s, e)?;
+                (x, y, 200.)
+            }
+        };
         let (cw, ch) = s.canvas_size()?;
-        let width = (w * s.viewport.zoom).clamp(160., 380.).min(cw);
-        let left = (x + (w * s.viewport.zoom - width) / 2.).clamp(0., (cw - width).max(0.));
-        let mid = if kind(n) == "Boundary" { 18. } else { h / 2. };
-        let top = (y + mid * s.viewport.zoom - 17.).clamp(0., (ch - 34.).max(0.));
+        let width = width.clamp(160., 380.).min(cw);
+        let left = (x - width / 2.).clamp(0., (cw - width).max(0.));
+        let top = (y - 17.).clamp(0., (ch - 34.).max(0.));
         Some(
             div()
                 .absolute()
@@ -217,8 +272,10 @@ impl Architecture {
     pub(super) fn selection_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.core.state.read(cx);
         if !state.interactive
+            || state.selection_box.is_some()
+            || state.resize_state.is_some()
             || state.context_menu.is_some()
-            || state.nodes.iter().any(|n| n.dragging)
+            || state.drag_state.is_some()
         {
             return None;
         }
@@ -229,8 +286,9 @@ impl Architecture {
         let editable = n.stroke_points.is_empty();
         let colors = !kind(n).starts_with("icon:");
         let id = n.id.clone();
-        let (x, y) = state.viewport.flow_to_screen(n.position);
-        let (w, h) = n.dimensions();
+        let (left, top, right, bottom) = state.visible_nodes_bounds(true)?;
+        let (x, y) = state.viewport.flow_to_screen(FlowPoint::new(left, top));
+        let (w, h) = (right - left, bottom - top);
         let z = state.viewport.zoom;
         let (cw, ch) = state.canvas_size()?;
         if x + w * z < 0. || x > cw || y + h * z < 0. || y > ch {
@@ -238,7 +296,9 @@ impl Architecture {
         }
         let extend =
             !multiple && n.parent_id.is_none() && formats::simple(kind(n)) && kind(n) != "text";
-        let width = if extend || multiple || frame {
+        let width = if multiple {
+            338.
+        } else if extend || frame {
             252.
         } else if editable {
             218.
@@ -303,6 +363,21 @@ impl Architecture {
                 "Group or release the selection",
                 false,
                 |s, cx| s.group(cx),
+                cx,
+            ));
+        }
+        if multiple {
+            bar = bar.child(tb(
+                "align-row",
+                IconName::AlignHorizontalDistributeCenter,
+                "Row",
+                "Align tops and space evenly",
+                false,
+                |s, cx| {
+                    s.edit(cx, |st| {
+                        st.align_selected_row();
+                    })
+                },
                 cx,
             ));
         }

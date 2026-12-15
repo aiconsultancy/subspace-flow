@@ -14,8 +14,8 @@ mod tests;
 mod tools;
 use super::builder::document;
 use crate::flow_space::{
-    FlowSpaceCore, STANDARD_KEYS, flow_tokens, render_edge_toolbar, sidebar_footer_toast,
-    sidebar_heading, sidebar_panel, tb,
+    FlowSpaceCore, STANDARD_KEYS, edge_actions, flow_tokens, sidebar_footer_toast, sidebar_heading,
+    sidebar_panel, tb,
 };
 use crate::sketch;
 use formats::{C4, SAMPLE, VISIO, arrange, card, connector, kind};
@@ -43,12 +43,17 @@ enum Pane {
     Packs,
     Source,
 }
+enum LabelTarget {
+    Node(SharedString),
+    Edge(SharedString),
+}
 pub struct Architecture {
     pen: Vec<FlowPoint>,
     inline: Entity<InputState>,
-    editing: Option<SharedString>,
+    editing: Option<LabelTarget>,
     draft_text: Option<FlowNode>,
     keep_tool: bool,
+    space_pan: bool,
     tool: &'static str,
     drag: Option<(FlowPoint, FlowPoint)>,
     empty_sketch: bool,
@@ -598,6 +603,10 @@ impl Focusable for Architecture {
 }
 impl Render for Architecture {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.space_pan && !self.core.focus.contains_focused(window, cx) {
+            self.space_pan = false;
+            self.end_pan(cx);
+        }
         if let Some(text) = self.pending_source.take() {
             self.source
                 .update(cx, |input, cx| input.set_value(text, window, cx));
@@ -636,8 +645,14 @@ impl Render for Architecture {
                 && self.editing.is_none(),
             |el| el.child(self.welcome(cx)),
         )
+        .when(self.space_pan || self.tool == "hand", |el| {
+            el.child(self.pan_layer(cx))
+        })
         .when(
-            self.tool != "select" && self.core.state.read(cx).interactive,
+            !self.space_pan
+                && self.tool != "select"
+                && self.tool != "hand"
+                && self.core.state.read(cx).interactive,
             |el| el.child(self.drawing_layer(cx)),
         )
         .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
@@ -659,9 +674,37 @@ impl Render for Architecture {
             {
                 return;
             }
-            if key.key == "enter" || key.key == "f2" {
+            if key.key == "space" && this.drag.is_none() {
+                this.space_pan = true;
+                cx.stop_propagation();
+                cx.notify();
+            } else if key.key == "escape" {
+                this.space_pan = false;
+                this.core.state.update(cx, |st, cx| {
+                    if !st.cancel_active_gesture()
+                        && st.context_menu.take().is_none()
+                        && this.tool == "select"
+                    {
+                        st.clear_selection();
+                        st.clear_focus();
+                    }
+                    cx.notify();
+                });
+                this.select_tool("select", w, cx);
+                cx.stop_propagation();
+            } else if key.key == "enter" || key.key == "f2" {
                 if let Some(id) = this.core.state.read(cx).selected_node_id() {
                     this.begin_label(id, w, cx);
+                    cx.stop_propagation();
+                } else if let Some(edge) = this
+                    .core
+                    .state
+                    .read(cx)
+                    .edges
+                    .iter()
+                    .find(|e| e.selected && !e.hidden)
+                {
+                    this.begin_edge_label(edge.id.clone(), w, cx);
                     cx.stop_propagation();
                 }
             } else if let Some(tool) = tools::shortcut(&key.key) {
@@ -671,10 +714,17 @@ impl Render for Architecture {
                 }
             }
         }))
+        .on_key_up(cx.listener(|s, e: &KeyUpEvent, _, cx| {
+            if e.keystroke.key == "space" && s.space_pan {
+                s.space_pan = false;
+                s.end_pan(cx);
+            }
+        }))
         .when_some(self.inline_editor(cx), |el, editor| el.child(editor))
-        .when(self.editing.is_none() && self.tool == "select", |el| {
-            el.when_some(self.selection_bar(cx), |el, bar| el.child(bar))
-        })
+        .when(
+            self.editing.is_none() && !self.space_pan && self.tool == "select",
+            |el| el.when_some(self.selection_bar(cx), |el, bar| el.child(bar)),
+        )
         .child(self.dock(cx))
         .id("drawing")
         .on_drop(cx.listener(|this, d: &ShapeDrag, w, cx| {
@@ -729,6 +779,7 @@ impl Dashboard for Architecture {
             vec![],
             move |g, state| {
                 let state = state.clone();
+                let edge_owner = owner.clone();
                 g.no_node_chrome()
                     .quiet_ports()
                     .context_menu(|menu, state, _, cx| tools::context(menu, state, cx))
@@ -759,10 +810,23 @@ impl Dashboard for Architecture {
                             e.sketch = sketch;
                         }
                     })
-                    .edge_toolbar(|e, state, _, cx| render_edge_toolbar(e, state, cx))
+                    .edge_toolbar(move |e, state, _, cx| {
+                        let owner = edge_owner.clone();
+                        let id = e.id.clone();
+                        edge_actions(
+                            e,
+                            state,
+                            Some(Box::new(move |w, cx| {
+                                let _ =
+                                    owner.update(cx, |s, cx| s.begin_edge_label(id.clone(), w, cx));
+                            })),
+                            cx,
+                        )
+                    })
             },
             cx,
         );
+        core.state.update(cx, |st, _| st.selection_on_drag = true);
         let inline = cx.new(|cx| InputState::new(window, cx).placeholder("Label"));
         cx.subscribe_in(&inline, window, |s, input, event: &InputEvent, w, cx| {
             if matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. })
@@ -791,6 +855,7 @@ impl Dashboard for Architecture {
             draft_text: None,
             pen: Vec::new(),
             keep_tool: false,
+            space_pan: false,
             tool: "select",
             drag: None,
             empty_sketch: true,
@@ -896,6 +961,9 @@ impl Dashboard for Architecture {
                 KeyHelp::new("A / L", "Drag between shapes for an arrow / line"),
                 KeyHelp::new("T", "Place text"),
                 KeyHelp::new("P", "Draw freehand"),
+                KeyHelp::new("Drag", "Select shapes on the canvas"),
+                KeyHelp::new("H / Hold Space", "Pan the canvas"),
+                KeyHelp::new("Shift / Option", "Resize proportionally / bypass snapping"),
                 KeyHelp::new("Enter / F2", "Edit selected label on canvas"),
                 KeyHelp::new(
                     "Right-click",
@@ -903,12 +971,9 @@ impl Dashboard for Architecture {
                 ),
             ]
             .into_iter()
-            .chain(
-                STANDARD_KEYS
-                    .iter()
-                    .copied()
-                    .filter(|key| key.key != "Hold T"),
-            )
+            .chain(STANDARD_KEYS.iter().copied().filter(|key| {
+                !["Hold T", "Scroll / Drag", "Cmd+R", "Enter / Space"].contains(&key.key)
+            }))
             .collect()
         });
         &KEYS
