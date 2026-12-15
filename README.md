@@ -86,16 +86,20 @@ target/debug/subspace-diagrams web architecture "$HOME/Documents/Subspace Diagra
 
 Open the printed URL (default `http://127.0.0.1:7332/`). The server exposes one file on loopback. Use port `0` for an available port. Stop it with Ctrl+C.
 
-Drag a box, drag a boundary header to move its contents, or focus a box and press the arrow keys (Shift moves ten units). Drag the background to pan and use the wheel to zoom. **Save** writes positions and style edits back to the same file. Reopen it in the desktop editor to see the changes. Pan and zoom are local to the browser.
+Drag a box, drag a boundary header to move its contents, or focus a box and press the arrow keys (Shift moves ten units). Drag the background to pan and use the wheel to zoom. **Save** writes positions, labels and style edits back to the same file. Reopen it in the desktop editor to see the changes. Pan and zoom are local to the browser.
 
-In Draw, click a shape and choose **Brush**, or **Copy style** then Shift-click multiple targets and choose **Paste style**. The browser also accepts the desktop shortcuts (Ctrl+Alt+C/V on Windows and Linux). Drawing new shapes, editing labels and connectors, and managing files still require the desktop editor.
+In Draw, double-click a shape or note, or focus it and press **Enter**. Type to replace the selected text. **Shift+Enter** adds a line in a note. Press **Enter** or click away to apply the edit, or **Escape** to cancel. Editing a C4 title preserves the technology and description. Notes grow to fit the text and attached connectors follow.
+
+Click a shape and choose **Brush**, or **Copy style** then Shift-click multiple targets and choose **Paste style**. The browser also accepts the desktop shortcuts (Ctrl+Alt+C/V on Windows and Linux). Creating shapes and notes, editing connectors and managing files still require the desktop editor.
 
 | HTTP request | Result |
 |---|---|
 | `GET /api/diagram` | Renderer-independent JSON: board, revision, viewport, nodes, handles, edges and embedded artwork keyed by asset ID. |
 | `GET /api/scene` | The same graph with SVG symbols and the routed connection layer used by the HTML client. |
 | `POST /api/preview` | Return routed connections and updated SVG symbols without writing the file. |
-| `PATCH /api/diagram` | Save positions and styles atomically and return the new revision, connections and updated symbols. |
+| `PATCH /api/diagram` | Save positions, labels and styles atomically and return the new revision, connections, updated symbols and bounds. |
+
+For Draw nodes with `editableLabel: true` in `/api/scene`, send `labels` keyed by node ID, for example `{"revision":"…","positions":{},"labels":{"api":{"text":"Checkout"}}}`. Supply the title only for shapes and the full text for notes. A note can include `size: [width, height]` to restore its previous box before fitting the text.
 
 For Draw, include an optional `styles` object keyed by target ID. Use a source node’s `resolved` value from `/api/scene` to copy its visible colours, or its `appearance` to preserve automatic colours. Send `positions: {}` for a style-only edit.
 
