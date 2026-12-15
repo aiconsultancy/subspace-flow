@@ -129,7 +129,9 @@ pub(crate) fn save(
 pub(crate) fn open(bytes: &[u8], export: bool) -> Result<Value, String> {
     let (doc, lib) = Drawing::decode(bytes)?;
     if export {
-        return paint::svg(&FlowState::new(doc.nodes, doc.edges), &lib).map(Value::String);
+        let mut state = FlowState::new(doc.nodes, doc.edges);
+        state.viewport = doc.viewport;
+        return paint::svg(&state, &lib).map(Value::String);
     }
     Ok(crate::mcp::inspect(&doc, |n| {
         let k = formats::kind(n);

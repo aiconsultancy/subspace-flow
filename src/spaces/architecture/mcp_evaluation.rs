@@ -28,7 +28,10 @@ fn score_mcp_reproductions() {
             };
             let actual = open("json");
             let svg = open("svg");
-            assert_eq!(actual.encode().unwrap(), svg.encode().unwrap());
+            assert!(
+                actual.encode().unwrap() == svg.encode().unwrap(),
+                "{model} {provider}: SVG metadata differs from JSON"
+            );
             let mut matched = std::collections::HashMap::new();
             let mut icons = 0;
             let mut parents = 0;
