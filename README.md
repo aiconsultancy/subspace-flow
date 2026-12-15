@@ -24,7 +24,7 @@ In Select mode, double-click blank canvas to type a note. **Shift+Enter** starts
 
 Drag an arrow or line from a shape toward another. Both shapes get an outline when the connection will attach. Release on open canvas for a loose stroke. Right-click a connection to remove it without deleting either shape.
 
-To insert a decision, press **D** and click a connector where there’s room for the diamond. You can also centre a new shape or a library item on a link. Both links inherit the original styling, and the incoming link keeps the label. Hold **Option** to place an independent shape. Links with manual bends stay intact.
+To insert a decision, press **D** and click a connector, or drag an existing diamond until its centre meets the link. The preview outlines the two endpoints. In a tight row or column, Draw shows where the neighbours will move to make room. Release to insert, hold **Option** to bypass, or press **⌘Z** to undo the whole move. Both links inherit the original styling, and the incoming link keeps the label. Links with manual bends stay intact.
 
 Press **E** and sweep across pencil marks to cut them into editable pieces. Hold **Shift** when releasing to remove whole strokes. The eraser removes loose arrows, lines and connectors without deleting the shapes they link. **⌘Z** reverses one sweep. **V** returns to Select.
 
