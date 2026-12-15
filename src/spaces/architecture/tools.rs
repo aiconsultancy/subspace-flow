@@ -299,6 +299,7 @@ impl Architecture {
         cx: &mut Context<Self>,
     ) {
         self.tool = tool;
+        self.pause = Default::default();
         self.branch = None;
         self.pen.clear();
         self.drag = None;
@@ -468,7 +469,7 @@ impl Architecture {
             .child(paint::node(&n, &self.library.borrow(), viewport.zoom, cx))
             .into_any_element()
     }
-    pub(super) fn drawing_layer(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn drawing_layer(&self, raw: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = flow_tokens(cx);
         let tool = self.tool;
         let link = matches!(tool, "arrow" | "line");
@@ -477,7 +478,14 @@ impl Architecture {
             .drag
             .filter(|_| link)
             .map(|(a, b)| link_drop(state, a, b));
-        let hint = if let Some(ref drop) = drop {
+        let recognized = self
+            .pause
+            .shape
+            .as_ref()
+            .filter(|_| tool == "pencil" && !raw);
+        let hint = if recognized.is_some() {
+            "Release for an editable shape · Option to keep ink"
+        } else if let Some(ref drop) = drop {
             match drop {
                 LinkDrop::Attached(_) => "Release to connect shapes",
                 LinkDrop::Blocked => "Choose a different shape",
@@ -487,7 +495,7 @@ impl Architecture {
         } else if link {
             "Drag to connect · Shift for 45° steps"
         } else if tool == "pencil" {
-            "Drag to draw freehand"
+            "Draw a loop and pause to make a shape · Option keeps ink"
         } else if tool == "eraser" {
             "Sweep to cut ink or remove links · Shift to erase whole strokes"
         } else if matches!(tool, "rectangle" | "diamond" | "ellipse" | "triangle") {
@@ -500,7 +508,29 @@ impl Architecture {
             .inset_0()
             .occlude()
             .cursor(CursorStyle::Crosshair)
-            .when_some(self.drag, |el, (a, b)| el.child(self.preview(a, b, cx)))
+            .on_modifiers_changed(cx.listener(|s, _, _, cx| {
+                if s.pause.shape.is_some() {
+                    cx.notify();
+                }
+            }))
+            .when_some(self.drag, |el, (a, b)| {
+                if let Some(n) = recognized {
+                    let (x, y) = state.viewport.flow_to_screen(n.position);
+                    let (w, h) = n.dimensions();
+                    let z = state.viewport.zoom;
+                    el.child(
+                        div()
+                            .absolute()
+                            .left(px(x))
+                            .top(px(y))
+                            .w(px(w * z))
+                            .h(px(h * z))
+                            .child(paint::node(n, &self.library.borrow(), z, cx)),
+                    )
+                } else {
+                    el.child(self.preview(a, b, cx))
+                }
+            })
             .when_some(drop, |mut el, drop| {
                 if let LinkDrop::Attached(c) = drop {
                     for id in [&c.source, &c.target] {
@@ -542,6 +572,7 @@ impl Architecture {
                     w.focus(&s.core.flow.focus_handle(cx), cx);
                     let p = s.point(e.position, cx);
                     s.pen.clear();
+                    s.pause = Default::default();
                     if matches!(s.tool, "pencil" | "eraser") {
                         s.pen.push(p);
                     }
@@ -559,6 +590,9 @@ impl Architecture {
                             .is_some_and(|last| (last.x - p.x).hypot(last.y - p.y) > 1.0)
                     {
                         s.pen.push(p);
+                        if s.tool == "pencil" {
+                            s.pencil_moved(p, cx);
+                        }
                     }
                     s.drag = Some((a, constrained(a, p, s.tool, e.modifiers.shift)));
                     cx.notify();
@@ -568,6 +602,7 @@ impl Architecture {
                 MouseButton::Left,
                 cx.listener(|s, _, _, cx| {
                     s.drag = None;
+                    s.pause = Default::default();
                     cx.notify();
                 }),
             )
@@ -577,7 +612,16 @@ impl Architecture {
                     let Some((a, _)) = s.drag.take() else { return };
                     let b = constrained(a, s.point(e.position, cx), tool, e.modifiers.shift);
                     let drop = link.then(|| link_drop(s.core.state.read(cx), a, b));
-                    if tool == "eraser" {
+                    let pause = std::mem::take(&mut s.pause);
+                    if tool == "pencil"
+                        && !e.modifiers.alt
+                        && let Some(shape) = pause.shape
+                        && s.pen.last().is_some_and(|p| {
+                            (p.x - b.x).hypot(p.y - b.y) * s.core.state.read(cx).viewport.zoom < 4.
+                        })
+                    {
+                        s.edit(cx, |st| place(st, shape));
+                    } else if tool == "eraser" {
                         s.pen.push(b);
                         s.edit(cx, |st| eraser::erase(st, &s.pen, e.modifiers.shift));
                     } else if let Some(LinkDrop::Attached(connection)) = drop {
