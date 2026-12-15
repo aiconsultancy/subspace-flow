@@ -53,6 +53,8 @@ Text conversion preserves the main shapes, boundaries and relationships. It rege
 
 ### Shape libraries
 
+For editable examples, install **Packs → Cloud**, then choose **AWS** or **Azure** under **Cloud examples**. AWS shows an application load balancer serving two availability zones with EC2 and DynamoDB. Azure routes IoT Hub telemetry through Stream Analytics to alerts, live data and archival storage. Each service is an editable stencil. Opening an example replaces the current drawing in one undo step. Saved JSON and SVG drawings include the artwork.
+
 **Packs → Cloud** installs the [Diagrams](https://diagrams.mingrammer.com/) collection in one click: AWS, Azure, Google Cloud, Kubernetes, Oracle, IBM, DigitalOcean, Alibaba Cloud, Elastic, Firebase, OpenStack, Outscale, on-premises, SaaS, GIS, programming and generic symbols. **Library** searches by name, category and provider, e.g. `aws lambda`. Downloads are checksum-verified and stored locally for offline use.
 
 Other packs include [C4 Visio masters](https://github.com/pihalve/c4model-visio-stencil) and the [Iconify](https://icon-sets.iconify.design/) Google Cloud, Kubernetes, SVG Logos, Devicon, Carbon, Lucide and Simple Icons collections. The individual collections retain their own licenses and trademark terms.

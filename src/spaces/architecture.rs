@@ -1,3 +1,4 @@
+mod cloud;
 mod files;
 mod formats;
 mod inspector;
@@ -298,6 +299,18 @@ impl Architecture {
                 }),
             ),
         );
+        if self.pane == Pane::C4 || self.pane == Pane::Packs {
+            side = side
+                .child(sidebar_heading("Cloud examples", false, &t))
+                .child(h_flex().gap_1().children(["AWS", "Azure"].map(|provider| {
+                    Self::button(provider, provider, false, cx, move |s, _, cx| {
+                        s.open_example(provider, cx)
+                    })
+                })));
+            if self.pane == Pane::C4 {
+                side = side.child(sidebar_heading("C4 shapes", false, &t));
+            }
+        }
         if self.pane == Pane::Packs {
             let cloud = if self.installed {
                 "✓ Cloud · 17 libraries"

@@ -4,7 +4,10 @@ use crate::sketch;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui_flow::{FlowNode, FlowState};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{component::v_flex, *};
+use gpui_kit::{
+    component::{h_flex, v_flex},
+    *,
+};
 
 pub fn color(k: &str) -> u32 {
     match k {
@@ -76,7 +79,11 @@ pub fn node(n: &FlowNode, lib: &Library, zoom: f32, cx: &App) -> AnyElement {
     let label = n.label.lines().next().unwrap_or("").to_owned();
     let z = zoom.clamp(0.5, 1.4);
     let text = div()
-        .text_size(px(13. * z))
+        .text_size(px(if n.stroke_color.is_some() {
+            (13. * z).max(10.5)
+        } else {
+            13. * z
+        }))
         .line_height(px(17. * z))
         .font_weight(FontWeight::SEMIBOLD)
         .truncate()
@@ -88,8 +95,16 @@ pub fn node(n: &FlowNode, lib: &Library, zoom: f32, cx: &App) -> AnyElement {
             .stroke_color
             .unwrap_or_else(|| crate::flow_space::hsla_to_u32(t.muted));
         return base
-            .when(!n.sketch, |b| {
+            .when(!n.sketch && n.stroke_color.is_none(), |b| {
                 b.rounded_lg().border_1().border_color(rgb(stroke))
+            })
+            .when(!n.sketch && n.stroke_color.is_some(), |b| {
+                b.child(
+                    sketch::image(w, h, scope(w, h, stroke, n))
+                        .absolute()
+                        .inset_0()
+                        .size_full(),
+                )
             })
             .when(n.sketch, |b| {
                 b.child(
@@ -99,11 +114,22 @@ pub fn node(n: &FlowNode, lib: &Library, zoom: f32, cx: &App) -> AnyElement {
                         .size_full(),
                 )
             })
-            .bg(t.button_hover.opacity(0.24))
+            .when(n.stroke_color.is_none(), |b| {
+                b.bg(t.button_hover.opacity(0.24))
+            })
+            .when_some(n.fill_color, |b, fill| b.bg(rgba((fill << 8) | 0x15)))
             .px_3()
             .pt_2()
             .text_color(t.fg)
-            .child(text)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .when_some(n.stroke_color, |row, c| {
+                        row.child(div().bg(rgb(c)).size(px(10. * z)).rounded_sm())
+                    })
+                    .child(text),
+            )
             .into_any_element();
     }
     if let Some(icon) = lib.get(k) {
@@ -116,7 +142,10 @@ pub fn node(n: &FlowNode, lib: &Library, zoom: f32, cx: &App) -> AnyElement {
                     .object_fit(ObjectFit::Contain)
                     .w_full()
                     .flex_1()
-                    .min_h_0(),
+                    .min_h_0()
+                    .when(icon.asset.family == "AWS general" && t.bg.l < 0.5, |i| {
+                        i.w(px(78. * z)).bg(rgb(0xf7fafc)).rounded_md()
+                    }),
             )
             .child(
                 text.max_w_full()
@@ -167,6 +196,19 @@ fn escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
+fn scope(w: f32, h: f32, stroke: u32, n: &FlowNode) -> String {
+    let dash = if n.stroke_color.is_some() && n.parent_id.is_some() && n.fill_color.is_none() {
+        r#" stroke-dasharray="8 5""#
+    } else {
+        ""
+    };
+    let radius = if n.stroke_color.is_some() { 1 } else { 8 };
+    format!(
+        r##"<rect x="1" y="1" width="{}" height="{}" rx="{radius}" fill="none" stroke="#{stroke:06x}" stroke-width="2"{dash}/>"##,
+        (w - 2.).max(0.),
+        (h - 2.).max(0.)
+    )
+}
 pub fn svg(state: &FlowState, lib: &Library) -> Result<String, String> {
     let data = STANDARD.encode(Drawing::snapshot(state, lib).encode()?);
     let mut svg = state.export_svg_with_nodes(false, |n| Some(fragment(n, lib)));
@@ -188,11 +230,24 @@ fn fragment(n: &FlowNode, lib: &Library) -> String {
         let frame = if n.sketch {
             sketch::frame(w, h, "none", stroke)
         } else {
-            format!(
-                r##"<rect width="{w}" height="{h}" rx="8" fill="none" stroke="#{stroke:06x}"/>"##
-            )
+            scope(w, h, stroke, n)
         };
-        format!(r#"{frame}<text x="12" y="22" text-anchor="start">{text}</text>"#)
+        let wash = n
+            .fill_color
+            .map(|color| {
+                format!(
+                    r##"<rect width="{w}" height="{h}" fill="#{color:06x}" fill-opacity=".08"/>"##
+                )
+            })
+            .unwrap_or_default();
+        let (badge, x) = match n.stroke_color {
+            Some(color) => (
+                format!(r##"<rect x="12" y="12" width="10" height="10" fill="#{color:06x}"/>"##),
+                29,
+            ),
+            None => (String::new(), 12),
+        };
+        format!(r#"{wash}{frame}{badge}<text x="{x}" y="22" text-anchor="start">{text}</text>"#)
     } else if let Some(s) = lib.get(k) {
         format!(
             r#"<image width="{w}" height="{}" href="{}"/><text x="{cx}" y="{}">{text}</text>"#,
