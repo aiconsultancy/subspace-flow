@@ -20,6 +20,8 @@ To insert a decision, press **D** and click a connector where there’s room for
 
 Press **E** and sweep across pencil marks to cut them into editable pieces. Hold **Shift** when releasing to remove whole strokes. The eraser removes loose arrows, lines and connectors without deleting the shapes they link. **⌘Z** reverses one sweep. **V** returns to Select.
 
+Press **P** and draw a rectangle, diamond or ellipse. Close the loop and pause for just under half a second with the pointer still down. Release when the shape appears to make it editable. To keep your original ink, release without pausing or hold **Option** as you release. Moving again resumes the stroke. Press **V** to select and resize a recognised shape.
+
 In Select mode, drag across empty canvas to select several shapes. **Row** aligns their tops and spaces them evenly. Press **H** for the hand tool or hold **Space** to pan temporarily. **V** returns to Select.
 
 Drag a corner to resize both dimensions or a side grip to change one. Hold **Shift** to preserve proportions or **Option** to bypass alignment guides. Press **Escape** during a drag to cancel. Select a connector to edit its label, choose Straight, Elbow or Curve, toggle the arrowhead, or add a bend. Choosing a route clears manual bends.

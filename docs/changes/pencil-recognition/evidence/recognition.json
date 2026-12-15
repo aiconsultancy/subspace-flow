@@ -1,0 +1,5 @@
+{
+  "title": "Pencil · Pause to turn a loop into a shape",
+  "crop": [285,510,2255,1050],
+  "panels": [{"image":"before.png"},{"image":"after.png"}]
+}
