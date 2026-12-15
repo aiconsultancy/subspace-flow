@@ -5,6 +5,7 @@ mod eraser;
 mod files;
 pub(crate) mod formats;
 mod ink;
+mod insertion;
 mod inspector;
 pub(crate) mod mcp;
 #[cfg(test)]
@@ -687,6 +688,21 @@ impl Render for Architecture {
                 && self.core.state.read(cx).interactive,
             |el| el.child(self.drawing_layer(window.modifiers().alt, cx)),
         )
+        .capture_any_mouse_up(cx.listener(|s, e: &MouseUpEvent, _, cx| {
+            if e.button == MouseButton::Left
+                && s.tool == "select"
+                && !s.space_pan
+                && let Some(plan) = insertion::drag_plan(s.core.state.read(cx), e.modifiers.alt)
+            {
+                // Run before FlowGraph closes its move gesture so one undo restores both.
+                s.edit(cx, |state| plan.apply(state));
+            }
+        }))
+        .on_modifiers_changed(cx.listener(|s, _, _, cx| {
+            if s.core.state.read(cx).drag_state.is_some() {
+                s.core.flow.update(cx, |_, cx| cx.notify());
+            }
+        }))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|s, e: &MouseDownEvent, w, cx| {
@@ -954,9 +970,15 @@ impl Dashboard for Architecture {
             vec![],
             move |g, state| {
                 let state = state.clone();
+                let preview_state = state.clone();
                 let edge_owner = owner.clone();
                 g.no_node_chrome()
                     .quiet_ports()
+                    .viewport_portal(move |_, window, cx| {
+                        let state = preview_state.read(cx);
+                        insertion::drag_plan(state, window.modifiers().alt)
+                            .map_or_else(|| div().into_any_element(), |plan| plan.preview(state,cx))
+                    })
                     .context_menu(|menu, state, _, cx| tools::context(menu, state, cx))
                     .default_renderer(move |n, _, cx| {
                         let id = n.id.clone();

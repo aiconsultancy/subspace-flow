@@ -100,6 +100,82 @@ fn reopened_shape_style_reaches_browser_and_svg_without_fading_text() {
 }
 
 #[test]
+fn insertion_opens_a_tight_column_in_reverse_and_undo_restores_both_endpoints() {
+    use gpui_flow::{FlowEdge, FlowPoint};
+    let mut bottom = card("a", "Receive", "rectangle");
+    bottom.position.y = 152.;
+    let top = card("b", "Send", "rectangle");
+    let mut edge = FlowEdge::new("request", "a", "b");
+    edge.floating = true;
+    let mut state = FlowState::new(vec![bottom, top], vec![edge]);
+    let mut decision = card("d", "Valid?", "diamond");
+    decision.position.y = 76.;
+    super::tools::place_shape(&mut state, decision, false);
+    assert_eq!(state.edges.len(), 2);
+    assert_eq!(state.nodes[0].position.y, 196.);
+    assert_eq!(state.nodes[1].position.y, -44.);
+    assert_eq!(state.edges[0].target, "d");
+    assert_eq!(state.edges[1].target, "b");
+    let json = formats::Drawing::snapshot(&state, &stencils::Library::new())
+        .encode()
+        .unwrap();
+    let (doc, lib) = formats::Drawing::decode(json.as_bytes()).unwrap();
+    let reopened = FlowState::new(doc.nodes, doc.edges);
+    assert_eq!(reopened.edges[1].source, "d");
+    assert_eq!(reopened.nodes[0].position.y, 196.);
+    let svg = paint::svg(&reopened, &lib).unwrap();
+    assert!(svg.contains(&paint::fragment(&reopened.nodes[2], &lib)));
+    assert!(state.undo());
+    assert_eq!(state.nodes.len(), 2);
+    assert_eq!(state.nodes[0].position, FlowPoint::new(0., 152.));
+    assert_eq!(state.nodes[1].position, FlowPoint::default());
+    assert_eq!(state.edges.len(), 1);
+}
+
+#[test]
+fn drag_insertion_respects_bypass_collisions_and_existing_connections() {
+    use super::insertion::drag_plan;
+    use gpui_flow::{DragState, FlowEdge, FlowPoint};
+    let a = card("a", "Receive", "rectangle");
+    let mut b = card("b", "Send", "rectangle");
+    b.position.x = 240.;
+    let mut d = card("d", "Valid?", "diamond");
+    d.position.x = 120.;
+    d.dragging = true;
+    let mut edge = FlowEdge::new("request", "a", "b");
+    edge.floating = true;
+    let mut state = FlowState::new(vec![a, b, d], vec![edge]);
+    state.drag_state = Some(DragState {
+        origin_mouse: (0., 0.),
+        node_origins: vec![("d".into(), FlowPoint::new(120., 200.))],
+    });
+    assert!(drag_plan(&state, true).is_none());
+    assert!(drag_plan(&state, false).is_some());
+    state.nodes[0].draggable = false;
+    assert!(drag_plan(&state, false).is_none());
+    state.nodes[0].draggable = true;
+    let mut obstacle = card("other", "", "rectangle");
+    obstacle.position.x = -200.;
+    state.nodes.push(obstacle);
+    assert!(drag_plan(&state, false).is_none());
+    state.nodes.pop();
+    state.edges[0].waypoints.push(FlowPoint::new(208., 44.));
+    assert!(drag_plan(&state, false).is_none());
+    state.edges[0].waypoints.clear();
+    state.edges.push(FlowEdge::new("existing", "a", "d"));
+    assert!(drag_plan(&state, false).is_none());
+    state.edges.pop();
+    state
+        .drag_state
+        .as_mut()
+        .unwrap()
+        .node_origins
+        .push(("a".into(), FlowPoint::default()));
+    assert!(drag_plan(&state, false).is_none());
+    assert_eq!(state.undo_depth(), 0);
+}
+
+#[test]
 fn inserting_a_decision_keeps_the_original_label_once_and_undo_rejoins_the_link() {
     use gpui_flow::{FlowEdge, FlowPoint};
     let a = card("a", "Receive", "rectangle");
