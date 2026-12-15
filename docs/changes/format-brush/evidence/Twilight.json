@@ -1,0 +1,17 @@
+{
+  "title": "Draw · Format brush in Twilight Two",
+  "crop": [
+    290,
+    470,
+    1570,
+    668
+  ],
+  "panels": [
+    {
+      "image": "Twilight-before.png"
+    },
+    {
+      "image": "Twilight-after.png"
+    }
+  ]
+}
