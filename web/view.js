@@ -354,7 +354,7 @@ window.onbeforeunload = (e) => {
 try {
   graph = await request("/api/scene");
   $("board").textContent = {
-    architecture: "Architecture",
+    architecture: "Draw",
     mindmap: "Mind Map",
     builder: "Flow Builder",
   }[graph.board];

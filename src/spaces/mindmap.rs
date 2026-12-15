@@ -551,7 +551,7 @@ impl Render for MindMapSpace {
         let tokens = self.core.sync_theme(cx);
         let banner = info_banner(
             "Mind Map",
-            "Select a topic to rename it or add a branch. Use Tidy to arrange the map.",
+            "Topics stay linked here. For independent boxes and lines, use File → Export → Draw, then open the copy in Draw.",
             &tokens,
         );
 
@@ -609,6 +609,64 @@ impl Dashboard for MindMapSpace {
                 let st = state.clone();
                 graph
                     .no_node_chrome()
+                    .context_menu(|menu, state, _, cx| {
+                        let tokens = crate::flow_space::flow_tokens(cx);
+                        let item = |id, label, f: fn(&mut gpui_flow::FlowState)| {
+                            let state = state.clone();
+                            crate::flow_space::menu_row(
+                                id,
+                                label,
+                                "",
+                                tokens.fg,
+                                &tokens,
+                                move |cx| {
+                                    state.update(cx, |s, cx| {
+                                        s.context_menu = None;
+                                        if s.interactive {
+                                            f(s);
+                                        }
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                        };
+                        let branch = menu
+                            .node_id
+                            .as_ref()
+                            .and_then(|id| state.read(cx).get_node(id))
+                            .is_some_and(|n| !is_root_node(n));
+                        v_flex()
+                            .w(px(184.))
+                            .p_1()
+                            .rounded_md()
+                            .bg(tokens.surface)
+                            .border_1()
+                            .border_color(tokens.line)
+                            .shadow_lg()
+                            .when(menu.node_id.is_some(), |p| {
+                                p.child(item("child", "Add child", |s| {
+                                    add_child_branch(s, None);
+                                }))
+                            })
+                            .when(branch, |p| {
+                                p.child(item("sibling", "Add sibling", |s| {
+                                    add_sibling_branch(s);
+                                }))
+                                .child(item(
+                                    "delete-branch",
+                                    "Delete branch",
+                                    |s| {
+                                        if let Some(id) = s.selected_node_id() {
+                                            delete_branch(s, &id, true);
+                                        }
+                                    },
+                                ))
+                            })
+                            .child(item("tidy", "Tidy map", |s| {
+                                tidy_layout(s);
+                            }))
+                            .into_any_element()
+                    })
                     .bg_pattern(BackgroundPattern::Dots)
                     .default_renderer(move |node, _w, cx| render::render_node(node, &st, cx))
                     .edge_toolbar(|_, _, _, _| div().into_any_element())
@@ -707,10 +765,33 @@ impl Dashboard for MindMapSpace {
             btn
         };
 
+        let owner = cx.weak_entity();
+        let file = subspace_framework::dashboard::anchored::dropdown_menu(
+            action::menu_button("map-file", IconName::File, "File", false),
+            move |menu, w, cx| {
+                let owner = owner.clone();
+                let item = move |label: &'static str, run: fn(&mut Self, &mut Context<Self>)| {
+                    let owner = owner.clone();
+                    gpui_kit::component::menu::PopupMenuItem::new(label).on_click(
+                        move |_, _, cx| {
+                            let _ = owner.update(cx, run);
+                        },
+                    )
+                };
+                menu.item(item("New mind map", Self::new_document))
+                    .item(item("Open…", Self::open_json))
+                    .item(item("Save as JSON…", Self::save_json))
+                    .submenu("Export", w, cx, move |menu, _, _| {
+                        menu.item(item("Draw · editable copy…", Self::save_drawing))
+                            .item(item("SVG image…", Self::export_svg_file))
+                    })
+            },
+        );
         Some(
             h_flex()
                 .items_center()
                 .gap_1()
+                .child(file)
                 .child(btn_dis(
                     "mindmap-undo",
                     IconName::RotateCcw,
@@ -755,42 +836,6 @@ impl Dashboard for MindMapSpace {
                         }
                         cx.notify();
                     },
-                    cx,
-                ))
-                .child(tb(
-                    "mindmap-new",
-                    IconName::FileText,
-                    if compact { "" } else { "New" },
-                    "Start a blank mind map with a single central topic",
-                    false,
-                    Self::new_document,
-                    cx,
-                ))
-                .child(tb(
-                    "mindmap-open",
-                    IconName::Undo2,
-                    if compact { "" } else { "Open" },
-                    "Open a saved JSON mind map document",
-                    false,
-                    Self::open_json,
-                    cx,
-                ))
-                .child(tb(
-                    "mindmap-save",
-                    IconName::Save,
-                    if compact { "" } else { "Save" },
-                    "Save mind map document as editable JSON",
-                    false,
-                    Self::save_json,
-                    cx,
-                ))
-                .child(tb(
-                    "mindmap-svg",
-                    IconName::Download,
-                    "SVG",
-                    "Export current mind map as standalone SVG",
-                    false,
-                    Self::export_svg_file,
                     cx,
                 ))
                 .child(tb(

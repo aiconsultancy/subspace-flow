@@ -4,6 +4,21 @@ use gpui_flow::{FlowEdge, FlowNode, FlowPoint, FlowState, HandleDef, HandlePosit
 
 use crate::flow_space::{ACCENT_BLUE, ACCENT_EMERALD, ACCENT_ROSE};
 use crate::sketch;
+
+#[test]
+fn draw_copy_can_disconnect_topics_without_deleting_them() {
+    let (nodes, edges) = super::model::initial_graph();
+    let map = gpui_flow::FlowState::new(nodes, edges);
+    let json = super::files::freeform(&map).encode().unwrap();
+    let (doc, _) = crate::spaces::architecture::formats::Drawing::decode(json.as_bytes()).unwrap();
+    let mut draw = gpui_flow::FlowState::new(doc.nodes, doc.edges);
+    draw.edges[0].selected = true;
+    assert!(draw.delete_selected());
+    assert_eq!(draw.nodes.len(), map.nodes.len());
+    assert_eq!(draw.edges.len() + 1, map.edges.len());
+    assert!(draw.undo());
+    assert_eq!(draw.edges.len(), map.edges.len());
+}
 use crate::spaces::builder::document::Document;
 
 use super::model::{
