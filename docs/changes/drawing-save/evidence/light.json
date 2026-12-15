@@ -1,0 +1,5 @@
+{
+  "title": "Draw · Document status in Flexoki Light",
+  "crop": [1020, 0, 2190, 100],
+  "panels": [{"image":"light-before.png"},{"image":"light-after.png"}]
+}

@@ -14,6 +14,7 @@ impl super::Architecture {
             match graph {
                 Ok(graph) => {
                     self.request += 1;
+                    self.file = Default::default();
                     self.replace(graph, Library::new(), false, cx);
                     self.pending_source =
                         Some(super::formats::source(self.core.state.read(cx), false));

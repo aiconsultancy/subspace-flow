@@ -4,6 +4,7 @@ use std::path::Path;
 
 pub(super) enum Opened {
     Shapes(Library),
+    Json(document::Document, Library, canvas_file::File),
     Drawing(document::Document, Library, Option<String>),
 }
 pub(super) fn open_path(path: &Path, stencil: bool) -> Result<Opened, String> {
@@ -24,7 +25,17 @@ pub(super) fn open_path(path: &Path, stencil: bool) -> Result<Opened, String> {
         formats::Drawing::decode(bytes).map(|(g, lib)| Opened::Drawing(g, lib, None))
     };
     match ext.as_str() {
-        "json" => native(&bytes),
+        "json" => {
+            let (graph, lib) = formats::Drawing::decode(&bytes)?;
+            Ok(Opened::Json(
+                graph,
+                lib,
+                canvas_file::File {
+                    path: path.to_owned(),
+                    revision: crate::diagram::digest(&bytes),
+                },
+            ))
+        }
         "svg" => {
             let xml = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
             if let Some((_, tail)) = xml.split_once("<metadata id=\"subspace-architecture\">")
@@ -178,8 +189,15 @@ impl Architecture {
                     return;
                 }
                 match result {
+                    Ok(Opened::Json(graph, lib, file)) => {
+                        if s.core.state.read(cx).interactive {
+                            s.start_document(Some(file), graph, lib, cx);
+                            s.toast = "Drawing opened.".into();
+                        }
+                    }
                     Ok(Opened::Drawing(graph, lib, source)) => {
                         if s.core.state.read(cx).interactive {
+                            s.file = Default::default();
                             s.replace(graph, lib, source.is_none(), cx);
                             s.pending_source =
                                 Some(source.unwrap_or_else(|| {
@@ -207,17 +225,22 @@ impl Architecture {
                         s.pane = Pane::Icons;
                         s.refresh = true;
                     }
-                    Err(e) => s.toast = format!("Open failed: {e}").into(),
+                    Err(e) => {
+                        s.toast = format!("Open failed: {e}").into();
+                        if !stencil {
+                            s.file.save_failed = false;
+                            s.file.error = Some(s.toast.clone());
+                        }
+                    }
                 }
                 cx.notify();
             });
         })
         .detach();
     }
-    pub(super) fn save(&mut self, ext: &'static str, cx: &mut Context<Self>) {
+    pub(super) fn export(&mut self, ext: &'static str, cx: &mut Context<Self>) {
         let state = self.core.state.read(cx);
         let result = match ext {
-            "json" => formats::Drawing::snapshot(state, &self.library.borrow()).encode(),
             "svg" => paint::svg(state, &self.library.borrow()),
             _ => Ok(formats::source(state, ext == "mmd")),
         };

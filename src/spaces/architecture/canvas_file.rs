@@ -1,0 +1,350 @@
+use super::*;
+use crate::diagram::{digest, lock, read};
+use gpui_flow::FlowEdge;
+use gpui_kit::component::tooltip::Tooltip;
+use std::path::{Path, PathBuf};
+
+#[cfg(test)]
+mod tests {
+    use super::{File, FlowState, Session, card, formats::Drawing, stencils::Library, write};
+    use crate::spaces::architecture::files::{Opened, open_path};
+
+    #[test]
+    fn saved_state_tracks_content_across_undo_and_in_flight_edits() {
+        let mut state = FlowState::new(vec![card("a", "Review", "rectangle")], vec![]);
+        let snapshot = Drawing::snapshot(&state, &Library::new());
+        let mut session = Session::default();
+        state.push_undo();
+        state.nodes[0].label = "Changed while saving".into();
+        session.saved(
+            File {
+                path: "Order review.json".into(),
+                revision: "saved".into(),
+            },
+            snapshot.graph,
+        );
+        session.refresh(&state);
+        assert!(session.dirty);
+        assert!(state.undo());
+        state.nodes[0].selected = true;
+        state.nodes[0].z_index += 1;
+        state.viewport.zoom = 2.;
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert_eq!(session.name(), "Order review");
+        assert!(state.redo());
+        session.refresh(&state);
+        assert!(session.dirty);
+        assert!(state.undo());
+        state.nodes[0].width = Some(232.);
+        session.refresh(&state);
+        assert!(session.dirty);
+    }
+
+    #[test]
+    fn save_checks_the_exact_opened_revision_and_can_fork_after_conflict() {
+        let dir = std::env::temp_dir().join(format!("draw-save-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("drawing.json");
+        let state = FlowState::new(vec![card("a", "Review", "diamond")], vec![]);
+        let source = Drawing::snapshot(&state, &Library::new()).encode().unwrap();
+        let original = format!("{source}\n");
+        std::fs::write(&path, original).unwrap();
+        let Opened::Json(_, _, opened) = open_path(&path, false).unwrap() else {
+            panic!("expected JSON")
+        };
+        let saved = write(path.clone(), Some(&opened), source.as_bytes()).unwrap();
+        assert_ne!(saved.revision, opened.revision);
+        std::fs::write(&path, b"external changes").unwrap();
+        assert!(
+            write(path.clone(), Some(&saved), source.as_bytes())
+                .unwrap_err()
+                .contains("changed on disk")
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"external changes");
+        let copy = write(dir.join("copy.json"), Some(&saved), source.as_bytes()).unwrap();
+        assert!(matches!(open_path(&copy.path, false), Ok(Opened::Json(..))));
+        std::fs::remove_file(&path).unwrap();
+        assert!(write(path.clone(), Some(&saved), source.as_bytes()).is_err());
+        assert!(!path.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct File {
+    pub path: PathBuf,
+    pub revision: String,
+}
+
+#[derive(Default)]
+pub(super) struct Session {
+    current: Option<File>,
+    saved_nodes: Vec<FlowNode>,
+    saved_edges: Vec<FlowEdge>,
+    dirty: bool,
+    saving: Option<u64>,
+    pub error: Option<SharedString>,
+    pub save_failed: bool,
+}
+
+impl Session {
+    pub(super) fn refresh(&mut self, state: &FlowState) {
+        // Selection raises a node for hit testing. Neither that transient order,
+        // layout measurements nor camera navigation constitutes a drawing edit.
+        self.dirty = self.saved_nodes.len() != state.nodes.len()
+            || self.saved_edges.len() != state.edges.len()
+            || self
+                .saved_nodes
+                .iter_mut()
+                .zip(&state.nodes)
+                .any(|(old, n)| {
+                    old.selected = n.selected;
+                    old.dragging = n.dragging;
+                    // JSON materialises measured sizes as explicit dimensions.
+                    if old.dimensions() != n.dimensions() {
+                        return true;
+                    }
+                    old.width = n.width;
+                    old.height = n.height;
+                    old.measured_width = n.measured_width;
+                    old.measured_height = n.measured_height;
+                    if old.z_index >= 0 && n.z_index >= 0 {
+                        old.z_index = n.z_index;
+                    }
+                    old != n
+                })
+            || self
+                .saved_edges
+                .iter_mut()
+                .zip(&state.edges)
+                .any(|(old, e)| {
+                    old.selected = e.selected;
+                    old != e
+                });
+    }
+
+    fn name(&self) -> String {
+        self.current
+            .as_ref()
+            .and_then(|f| f.path.file_stem())
+            .map_or_else(|| "Untitled".into(), |n| n.to_string_lossy().into_owned())
+    }
+
+    fn saved(&mut self, file: File, graph: document::Document) {
+        self.current = Some(file);
+        self.saved_nodes = graph.nodes;
+        self.saved_edges = graph.edges;
+        self.dirty = false;
+        self.error = None;
+        self.save_failed = false;
+    }
+}
+
+fn write(path: PathBuf, current: Option<&File>, bytes: &[u8]) -> Result<File, String> {
+    if stencils::extension(&path) != "json" {
+        return Err("Choose a filename ending in .json.".into());
+    }
+    let _guard = lock(&path)?;
+    if let Some(file) = current.filter(|f| f.path == path)
+        && read(&path)?.is_none_or(|data| digest(&data) != file.revision)
+    {
+        return Err(
+            "The file changed on disk. Use Save As to keep your edits in a separate file.".into(),
+        );
+    }
+    document::write_file(&path, bytes)?;
+    Ok(File {
+        path,
+        revision: digest(bytes),
+    })
+}
+
+impl Architecture {
+    pub(super) fn document_title(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = flow_tokens(cx);
+        let name = self.file.name();
+        let status = if self.file.saving.is_some() {
+            "Saving…"
+        } else if self.file.dirty {
+            "Unsaved"
+        } else if self.file.current.is_some() {
+            "Saved"
+        } else {
+            ""
+        };
+        let path = self
+            .file
+            .current
+            .as_ref()
+            .map_or_else(|| name.clone(), |f| f.path.display().to_string());
+        h_flex()
+            .id("drawing-name")
+            .role(Role::Button)
+            .focusable()
+            .tab_stop(true)
+            .aria_label(format!("{name} {status} · Save drawing"))
+            .gap_1()
+            .px_2()
+            .h(px(28.))
+            .rounded_md()
+            .cursor_pointer()
+            .text_xs()
+            .hover(|el| el.bg(t.button_hover))
+            .focus_visible(|el| el.bg(t.button_on))
+            .child(
+                div()
+                    .max_w(px(if compact { 78. } else { 154. }))
+                    .truncate()
+                    .text_color(t.fg_strong)
+                    .child(name),
+            )
+            .when(!status.is_empty(), |el| {
+                el.child(div().size(px(5.)).rounded_full().bg(if self.file.dirty {
+                    t.accent
+                } else {
+                    t.muted
+                }))
+                .child(
+                    div()
+                        .w(px(58.))
+                        .text_color(if self.file.dirty { t.fg_strong } else { t.fg })
+                        .child(status),
+                )
+            })
+            .tooltip(move |w, cx| Tooltip::new(format!("{path} · Save ⌘S")).build(w, cx))
+            .on_click(cx.listener(|s, _, _, cx| s.save_drawing(false, cx)))
+            .into_any_element()
+    }
+
+    pub(super) fn save_drawing(&mut self, save_as: bool, cx: &mut Context<Self>) {
+        if self.file.saving.is_some() {
+            return;
+        }
+        self.commit_label(cx);
+        let state = self.core.state.read(cx);
+        if state.drag_state.is_some()
+            || state.resize_state.is_some()
+            || state.waypoint_drag.is_some()
+        {
+            return;
+        }
+        let drawing = formats::Drawing::snapshot(state, &self.library.borrow());
+        let current = self.file.current.clone();
+        let picker = (save_as || current.is_none()).then(|| {
+            let dir = current
+                .as_ref()
+                .and_then(|f| f.path.parent())
+                .map(Path::to_owned)
+                .or_else(dirs::document_dir)
+                .unwrap_or_else(|| PathBuf::from("."));
+            cx.prompt_for_new_path(&dir, Some(&format!("{}.json", self.file.name())))
+        });
+        self.request += 1;
+        let ticket = self.request;
+        self.file.saving = Some(ticket);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let path = match picker {
+                Some(picker) => match picker.await {
+                    Ok(Ok(path)) => Ok(path),
+                    Ok(Err(error)) => Err(error.to_string()),
+                    Err(_) => Ok(None),
+                },
+                None => Ok(current.as_ref().map(|file| file.path.clone())),
+            };
+            let result = cx
+                .background_spawn(async move {
+                    let Some(path) = path? else { return Ok(None) };
+                    let json = drawing.encode()?;
+                    let file = write(path, current.as_ref(), json.as_bytes())?;
+                    Ok::<_, String>(Some((file, drawing.graph)))
+                })
+                .await;
+            _ = this.update(cx, |s, cx| {
+                if s.file.saving != Some(ticket) {
+                    return;
+                }
+                s.file.saving = None;
+                match result {
+                    Ok(Some((file, graph))) => {
+                        s.file.saved(file, graph);
+                        s.file.refresh(s.core.state.read(cx));
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        s.file.error = Some(format!("Couldn’t save. {error}").into());
+                        s.file.save_failed = true;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn start_document(
+        &mut self,
+        file: Option<File>,
+        graph: document::Document,
+        assets: Library,
+        cx: &mut Context<Self>,
+    ) {
+        self.request += 1;
+        self.tool = "select";
+        self.drag = None;
+        self.editing = None;
+        self.draft_text = None;
+        self.library.borrow_mut().extend(assets);
+        self.filter(cx);
+        self.file = Session::default();
+        self.edit(cx, |st| {
+            st.open_document(graph.nodes, graph.edges, graph.viewport)
+        });
+        let st = self.core.state.read(cx);
+        if let Some(file) = file {
+            self.file.saved(
+                file,
+                document::Document::new(st.nodes.clone(), st.edges.clone(), st.viewport),
+            );
+        }
+        self.pending_source = Some(formats::source(st, false));
+    }
+
+    pub(super) fn switch_document(&mut self, open: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.file.saving.is_some() || !self.core.state.read(cx).interactive {
+            return;
+        }
+        self.commit_label(cx);
+        self.file.refresh(self.core.state.read(cx));
+        let proceed = move |s: &mut Self, cx: &mut Context<Self>| {
+            if open {
+                s.open(false, cx)
+            } else {
+                s.empty_sketch = s.sketch_on(cx);
+                s.start_document(
+                    None,
+                    document::Document::new(vec![], vec![], Default::default()),
+                    Library::new(),
+                    cx,
+                );
+            }
+        };
+        if !self.file.dirty {
+            return proceed(self, cx);
+        }
+        let answer = w.prompt(
+            PromptLevel::Warning,
+            &format!("Discard changes to “{}”?", self.file.name()),
+            Some("Cancel and save the drawing first to keep your edits."),
+            &["Cancel", "Discard changes"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await == Ok(1) {
+                _ = this.update(cx, proceed);
+            }
+        })
+        .detach();
+    }
+}

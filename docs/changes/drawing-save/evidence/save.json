@@ -1,0 +1,5 @@
+{
+  "title": "Draw · See the current drawing and unsaved changes",
+  "crop": [802, 0, 1992, 100],
+  "panels": [{"image":"before.png"},{"image":"after.png"}]
+}
