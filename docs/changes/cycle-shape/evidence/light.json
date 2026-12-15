@@ -1,0 +1,5 @@
+{
+  "title": "Draw · Cycle a shape in Flexoki Light",
+  "crop": [560, 510, 1950, 1070],
+  "panels": [{"image":"light-before.png"},{"image":"light-after.png"}]
+}

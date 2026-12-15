@@ -12,6 +12,8 @@ Run `cargo run --bin subspace-diagrams` for Draw and Mind Map. `cargo run --bin 
 
 To draw a flow from the keyboard, press **R** then **Enter**, type `Receive`, press **⌘Enter**, type `Validate`, press **⌘Enter**, type `Dispatch`, then press **Enter**. Each new step inherits the shape and colours of the previous one. With a single basic shape selected, use **⌘** plus an arrow key to branch in that direction, or click **+ Next** to continue right.
 
+With one shape selected on the canvas, press **`]`** to cycle through rectangle, diamond, ellipse and triangle. Press **`[`** to go back. The label, size, colours and links stay in place. Each change takes one **⌘Z** to undo.
+
 Select a basic or flowchart shape and choose **Fill** or **Stroke** above it. Pick a swatch, or click the circular arrow to reset just that colour. Hover over either preview for its hex value. In Sketch mode the stroke also colours the hatching.
 
 Choose **Style** to cycle through outline widths and opacity levels. Rectangles also have a **Radius** control for square, slightly rounded or deeply rounded corners. The label stays fully opaque. Choose **Colours** to return to the swatches.
