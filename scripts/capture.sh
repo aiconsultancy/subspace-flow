@@ -9,6 +9,7 @@
 #   CAPTURE_SPACE=<space-id> Initial Space id (e.g. overview, custom-nodes, edge-types)
 #   CAPTURE_SKIP_BUILD=1     Reuse existing debug binary with capture feature
 #   CAPTURE_BIN=subspace-diagrams  Capture the focused editor
+#   CAPTURE_CLOUD_PACK=<file>  Seed the isolated home with the pinned cloud archive
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -40,6 +41,11 @@ else
     config_dir="$home/.config/$bin"
 fi
 mkdir -p "$config_dir" "$state_dir" "$home/.local/share" "$home/.cache"
+if [[ -n "${CAPTURE_CLOUD_PACK:-}" ]]; then
+    packs="$home/Library/Application Support/subspace-flow/stencils"
+    mkdir -p "$packs"
+    cp "$CAPTURE_CLOUD_PACK" "$packs/diagrams-0.25.1.zip"
+fi
 
 theme="${CAPTURE_THEME:-Twilight Two}"
 space="${CAPTURE_SPACE:-$default_space}"
