@@ -90,6 +90,8 @@ Drag a box, drag a boundary header to move its contents, or focus a box and pres
 
 In Draw, choose **Rectangle (R)**, **Diamond (D)**, **Ellipse (O)** or **Triangle (Y)**. Click to place a shape or drag to size it. Hold **Shift** for equal sides. The tool returns to Select after placement. Press **V** to switch back or **Escape** to cancel a drag.
 
+Click a connector with a shape tool or drag an existing basic shape until its centre meets the line. The preview outlines both neighbours and shows where they will move if space is tight. Release to insert the shape, or hold **Option/Alt** to place it without splitting the connector. The incoming segment keeps the label. One Undo restores the connector and all three positions. Connectors with manual bends or named ports are skipped.
+
 For keyboard placement, press the shape key and then **Enter**. Type the label and press **Enter** again. The new shape appears beside the selected shape or near the centre of the view if nothing is selected.
 
 **Double-click blank canvas** to start a note at the pointer. Type your text and press **Enter** or click away to keep it. **Shift+Enter** adds a line. Escape and empty drafts leave the drawing and undo history untouched. Undo and redo work across saves until you reload.
@@ -142,6 +144,8 @@ To reroute a connector, send `"edge_routes":{"arrow-123":{"edge_type":"SimpleBez
 Send `"end_markers":{"arrow-123":"None"}` to remove a target marker. The other values are `ArrowClosed`, `ArrowOpen` and `Diamond`. You can set a marker in the same request that creates the connector.
 
 To reconnect an existing edge, send `"endpoints":{"arrow-123":{"source":"shape-1","target":"shape-4"}}`. Send both node IDs. For a new connector, put the final IDs in `add_edges`. Preview a drop by including `"reconnect":{"id":"arrow-123","end":"target"}` in the connection probe. Use `"source"` for the opposite end.
+
+To preview insertion, include `"insert":{"node":"web-step","zoom":1}` with the proposed shape or move in `/api/preview`. `split` is `null` for a miss. Otherwise it gives the incoming ID, outgoing edge and proposed source and target positions. Save the edits together using `endpoints`, `positions` and `add_edges`. Set `inherit` on the new arrow to the incoming ID to copy its stroke and attachment style. Send route and target marker changes separately in the same request.
 
 To change an existing basic shape, send `"kinds":{"web-123":"diamond"}`. The `shapeCycle` array in `/api/scene` lists the supported kinds in keyboard order.
 
