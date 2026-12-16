@@ -68,11 +68,15 @@ pub(super) fn lines(n: &FlowNode) -> Vec<&str> {
     lines
 }
 
-pub(super) fn grow(n: &mut FlowNode) {
+pub(crate) fn grow(n: &mut FlowNode) {
     let required = lines(n).len() as f32 * leading(n) + 12.;
     if required > n.dimensions().1 {
         n.height = Some(required);
     }
+}
+
+pub(crate) fn resizable(n: &FlowNode) -> bool {
+    n.resizable && editable(n) && (kind(n) == "text" || super::formats::simple(kind(n)))
 }
 
 pub(crate) fn editable(n: &FlowNode) -> bool {

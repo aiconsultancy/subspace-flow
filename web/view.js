@@ -4,6 +4,38 @@ const canvas = document.querySelector("main");
 const world = $("world");
 const buttons = new Map();
 const selection = new Set();
+const grips = document.createElement("div");
+grips.id = "grips";
+$("tools").before(grips);
+for (const direction of ["nw", "ne", "se", "sw", "e", "w", "n", "s"]) {
+  const grip = document.createElement("span");
+  grip.dataset.direction = direction;
+  grip.style.cursor = `${direction}-resize`;
+  grips.append(grip);
+}
+function showGrips() {
+  const n = selection.size === 1 && [...selection][0];
+  grips.hidden =
+    !n?.resize ||
+    !!editor ||
+    brushing ||
+    tool !== "select" ||
+    conflict ||
+    saving;
+  if (grips.hidden) return;
+  const w = n.width * zoom,
+    h = n.height * zoom;
+  for (const g of grips.children) {
+    const dir = g.dataset.direction;
+    g.hidden =
+      (dir.length === 1 && (dir === "w" || dir === "e" ? h : w) < 46) ||
+      (n.kind === "text" && dir.includes("n")) ||
+      ((w < 24 || h < 24) && dir !== "se");
+    const offset = 4 * zoom;
+    g.style.left = `${tx + n.x * zoom + (dir.includes("w") ? -offset : dir.includes("e") ? w + offset : w / 2)}px`;
+    g.style.top = `${ty + n.y * zoom + (dir.includes("n") ? -offset : dir.includes("s") ? h + offset : h / 2)}px`;
+  }
+}
 let copied,
   brushing = false;
 let editor;
@@ -121,6 +153,7 @@ function place(n) {
 }
 
 function view() {
+  showGrips();
   world.style.transform = `translate(${tx}px,${ty}px) scale(${zoom})`;
   $("scale").textContent = `${Math.round(zoom * 100)}%`;
 }
@@ -167,6 +200,7 @@ function snapshot(nodes) {
     y: n.y,
     width: n.width,
     height: n.height,
+    wrap: n.wrap,
     label: n.label,
     appearance: n.appearance,
     resolved: n.resolved,
@@ -177,6 +211,7 @@ function changes() {
   const added = new Set(graph.nodes);
   const remove_nodes = [];
   const positions = Object.create(null),
+    sizes = Object.create(null),
     labels = Object.create(null),
     styles = Object.create(null);
   for (const { n, x, y, width, height, label, appearance } of original) {
@@ -185,9 +220,10 @@ function changes() {
       continue;
     }
     if (n.x !== x || n.y !== y) positions[n.id] = { x: n.x, y: n.y };
-    if (n.label !== label || n.width !== width || n.height !== height) {
+    if (n.resize && (n.width !== width || n.height !== height))
+      sizes[n.id] = [n.width, n.height];
+    if (n.label !== label) {
       labels[n.id] = { text: editableText(n) };
-      if (n.kind === "text") labels[n.id].size = [n.width, n.height];
     }
     if (
       appearance !== n.appearance &&
@@ -203,8 +239,9 @@ function changes() {
     size: [n.width, n.height],
     text: n.label,
     sketch: n.sketch,
+    wrap: n.wrap,
   }));
-  return { positions, styles, labels, add_nodes, remove_nodes };
+  return { positions, sizes, styles, labels, add_nodes, remove_nodes };
 }
 
 function dirty(edits) {
@@ -268,6 +305,7 @@ function createShape(box, label) {
   const n = {
     ...box,
     ...template,
+    resize: { minWidth: 64, minHeight: 44 },
     kind: tool,
     id: `web-${crypto.randomUUID()}`,
     label: "",
@@ -328,6 +366,7 @@ function newNote(e) {
   const n = {
     id: `note-${crypto.randomUUID()}`,
     kind: "text",
+    resize: { minWidth: 64, minHeight: 44 },
     label: "",
     x: point.x - width / 2,
     y: point.y - height / 2,
@@ -433,7 +472,9 @@ function editLabel(n, draft = false) {
 
 function select(node, toggle = false) {
   if (!toggle) selection.clear();
-  if (node?.appearance) {
+  if (node?.appearance || (node?.resize && !toggle)) {
+    if (toggle)
+      for (const n of selection) if (!n.appearance) selection.delete(n);
     if (selection.has(node)) selection.delete(node);
     else selection.add(node);
   }
@@ -443,7 +484,8 @@ function select(node, toggle = false) {
 }
 
 function copyStyle(sticky) {
-  if (saving || drag || selection.size !== 1) return;
+  if (saving || drag || selection.size !== 1 || ![...selection][0].appearance)
+    return;
   copied = [...selection][0].resolved;
   brushing = sticky;
   controls(sticky ? "" : "Style copied. Select shapes to paste.");
@@ -465,7 +507,9 @@ function paint(nodes) {
 
 function controls(message) {
   const changed = dirty(changes());
-  $("format").hidden = !!editor || !selection.size || tool !== "select";
+  showGrips();
+  $("format").hidden =
+    !!editor || ![...selection][0]?.appearance || tool !== "select";
   $("copy").disabled = $("brush").disabled = saving || selection.size !== 1;
   $("paste").disabled = saving || !copied || conflict;
   $("brush").setAttribute("aria-pressed", String(brushing));
@@ -506,7 +550,8 @@ async function preview() {
         : graph;
       if (!saving) {
         connections(result.connections);
-        if (version === generation) renderNodes(result);
+        if (version === generation || drag?.direction)
+          renderNodes(result, version === generation);
       }
     } while (version !== generation && !saving);
   } catch (e) {
@@ -516,17 +561,13 @@ async function preview() {
   }
 }
 
-function renderNodes(result) {
+function renderNodes(result, applyBounds = true) {
   for (const n of graph.nodes) {
     if (!n.appearance && !n.editableLabel) continue;
     const button = buttons.get(n.id);
-    if (
-      result.bounds &&
-      Object.hasOwn(result.bounds, n.id) &&
-      n.kind === "text"
-    ) {
+    if (applyBounds && result.bounds && Object.hasOwn(result.bounds, n.id)) {
       const start = drag?.group?.find((item) => item.n === n);
-      if (start) start.x += result.bounds[n.id].x - n.x;
+      if (start && !drag.direction) start.x += result.bounds[n.id].x - n.x;
       Object.assign(n, result.bounds[n.id]);
     }
     button.style.width = `${n.width}px`;
@@ -544,6 +585,7 @@ function renderNodes(result) {
     }
     if (saving) n.symbol = svg;
   }
+  showGrips();
 }
 
 function move(group, dx, dy) {
@@ -552,6 +594,7 @@ function move(group, dx, dy) {
     n.y = y + dy;
     place(n);
   }
+  showGrips();
   preview();
 }
 
@@ -570,7 +613,9 @@ function groupFor(id) {
 function record(group) {
   if (
     group.some(
-      ({ n, x, y, appearance, label }) =>
+      ({ n, x, y, width, height, appearance, label }) =>
+        n.width !== width ||
+        n.height !== height ||
         n.x !== x ||
         n.y !== y ||
         n.appearance !== appearance ||
@@ -601,8 +646,8 @@ function restore(from, to) {
     preview();
   } else {
     to.push(snapshot(group.map((item) => item.n)));
-    for (const { n, appearance, resolved, label, width, height } of group)
-      Object.assign(n, { appearance, resolved, label, width, height });
+    for (const { n, appearance, resolved, label, width, height, wrap } of group)
+      Object.assign(n, { appearance, resolved, label, width, height, wrap });
     move(group, 0, 0);
   }
   controls();
@@ -636,6 +681,19 @@ canvas.onpointerdown = (e) => {
   if (e.target === editor) return;
   editor?.blur();
   if (e.target.closest("#format,#tools")) return;
+  if (e.target.dataset.direction) {
+    e.preventDefault();
+    canvas.setPointerCapture(e.pointerId);
+    drag = {
+      id: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+      direction: e.target.dataset.direction,
+      group: snapshot([...selection]),
+    };
+    controls();
+    return;
+  }
   if (tool !== "select" && !conflict) {
     const ghost = new Image();
     ghost.id = "ghost";
@@ -703,8 +761,46 @@ canvas.onkeydown = (e) => {
     else select(node, e.shiftKey);
   }
 };
+function resize(e) {
+  const {
+    direction: d,
+    group: [{ n, x, y, width, height, wrap }],
+  } = drag;
+  const limits = n.resize;
+  const dx = (e.clientX - drag.x) / zoom,
+    dy = (e.clientY - drag.y) / zoom;
+  let w = width + (d.includes("w") ? -dx : d.includes("e") ? dx : 0);
+  let h = height + (d.includes("n") ? -dy : d.includes("s") ? dy : 0);
+  const maxW = limits.maxWidth ?? 1e6,
+    maxH = limits.maxHeight ?? 1e6;
+  if (limits.ratio || (e.shiftKey && d.length === 2)) {
+    const ratio = height / width;
+    w = Math.abs(w - width) >= Math.abs(h - height) / ratio ? w : h / ratio;
+    w = Math.max(
+      limits.minWidth,
+      limits.minHeight / ratio,
+      Math.min(w, maxW, maxH / ratio),
+    );
+    h = w * ratio;
+  } else {
+    w = Math.max(limits.minWidth, Math.min(w, maxW));
+    h = Math.max(limits.minHeight, Math.min(h, maxH));
+  }
+  n.x = x + (d.includes("w") ? width - w : 0);
+  n.y = y + (d.includes("n") ? height - h : 0);
+  n.width = w;
+  n.height = h;
+  if (n.kind === "text") n.wrap = w !== width || h !== height ? true : wrap;
+  place(n);
+  const button = buttons.get(n.id);
+  button.style.width = `${w}px`;
+  button.style.height = `${h}px`;
+  showGrips();
+  preview();
+}
 canvas.onpointermove = (e) => {
   if (drag?.id !== e.pointerId) return;
+  if (drag.direction) return resize(e);
   if (drag.ghost) return showGhost(e);
   const dx = e.clientX - drag.x,
     dy = e.clientY - drag.y;
@@ -725,6 +821,10 @@ function finish(cancel) {
     return;
   }
   current.button?.classList.remove("active");
+  if (cancel && current.direction) {
+    const { n, width, height, wrap } = current.group[0];
+    Object.assign(n, { width, height, wrap });
+  }
   if (cancel && current.group) move(current.group, 0, 0);
   if (cancel && !current.group) {
     tx = current.tx;
@@ -736,6 +836,7 @@ function finish(cancel) {
 canvas.onpointerup = (e) => {
   if (drag?.id === e.pointerId) {
     if (drag.ghost) showGhost(e);
+    if (drag.direction) resize(e);
     finish(false);
   }
 };

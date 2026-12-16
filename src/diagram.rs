@@ -68,6 +68,8 @@ pub struct Layout {
     #[serde(default)]
     labels: HashMap<String, LabelEdit>,
     #[serde(default)]
+    sizes: HashMap<String, [f32; 2]>,
+    #[serde(default)]
     add_nodes: Vec<NewNode>,
     #[serde(default)]
     remove_nodes: HashSet<String>,
@@ -83,6 +85,8 @@ struct NewNode {
     size: [f32; 2],
     text: String,
     sketch: bool,
+    #[serde(default)]
+    wrap: bool,
 }
 
 fn browser_node(id: &str, kind: &str) -> bool {
@@ -110,8 +114,6 @@ fn valid_position(point: FlowPoint) -> bool {
 #[serde(deny_unknown_fields)]
 struct LabelEdit {
     text: String,
-    // Undo can restore a smaller box even after a save.
-    size: Option<[f32; 2]>,
 }
 
 impl Diagram {
@@ -239,12 +241,17 @@ impl Diagram {
             if let Some(style) = draft.appearance {
                 style.apply(&mut node);
             }
-            notes::fit(&mut node);
+            if draft.wrap && draft.kind == "text" {
+                notes::grow(&mut node);
+            } else {
+                notes::fit(&mut node);
+            }
             additions.push(node);
         }
         // Validate property edits against the original graph before installing the new nodes.
         if remove.iter().any(|id| {
             layout.positions.contains_key(id)
+                || layout.sizes.contains_key(id)
                 || layout.styles.contains_key(id)
                 || layout.labels.contains_key(id)
         }) {
@@ -252,6 +259,7 @@ impl Diagram {
         }
         let remove = std::mem::take(&mut layout.remove_nodes);
         let mut changed = if layout.positions.is_empty()
+            && layout.sizes.is_empty()
             && layout.styles.is_empty()
             && layout.labels.is_empty()
         {
@@ -275,12 +283,28 @@ impl Diagram {
     fn apply_properties(&mut self, layout: Layout) -> Result<Vec<usize>, String> {
         let mut styles = layout.styles;
         let mut labels = layout.labels;
+        let mut sizes = layout.sizes;
         let mut changed = Vec::new();
         let mut positions = layout.positions;
         let mut updates = Vec::with_capacity(positions.len());
         for (index, node) in self.state.nodes.iter().enumerate() {
             let style = styles.remove(node.id.as_ref());
             let label = labels.remove(node.id.as_ref());
+            let size = if let Some([w, h]) = sizes.remove(node.id.as_ref()) {
+                if self.board != Board::Architecture
+                    || !notes::resizable(node)
+                    || !valid_size([w, h])
+                {
+                    return Err(format!("Invalid resize for {}", node.id));
+                }
+                let origin = node.dimensions();
+                Some(
+                    node.resized_dimensions(origin, (w - origin.0, h - origin.1), None, false)
+                        .ok_or_else(|| format!("Invalid size limits for {}", node.id))?,
+                )
+            } else {
+                None
+            };
             if let Some(style) = style
                 && (self.board != Board::Architecture
                     || Appearance::read(node).is_none()
@@ -292,15 +316,14 @@ impl Diagram {
                 let note = kind(node) == "text";
                 if self.board != Board::Architecture
                     || !notes::editable(node)
-                    || (!note && (edit.text.contains(['\n', '\r']) || edit.size.is_some()))
+                    || (!note && edit.text.contains(['\n', '\r']))
                     || !valid_text(&edit.text)
-                    || edit.size.is_some_and(|s| !valid_size(s))
                 {
                     return Err(format!("Invalid label for {}", node.id));
                 }
             }
-            if style.is_some() || label.is_some() {
-                changed.push((index, style, label));
+            if style.is_some() || label.is_some() || size.is_some() {
+                changed.push((index, style, label, size));
             }
             let Some(point) = positions.remove(node.id.as_ref()) else {
                 continue;
@@ -311,6 +334,7 @@ impl Diagram {
             updates.push((index, point));
         }
         if !positions.is_empty()
+            || !sizes.is_empty()
             || !styles.is_empty()
             || !labels.is_empty()
             || (updates.is_empty() && changed.is_empty())
@@ -322,17 +346,21 @@ impl Diagram {
         }
         Ok(changed
             .into_iter()
-            .map(|(index, style, label)| {
+            .map(|(index, style, label, size)| {
                 let node = &mut self.state.nodes[index];
                 if let Some(style) = style {
                     style.apply(node);
                 }
-                if let Some(edit) = label {
+                if let Some(edit) = &label {
                     node.label = notes::replacement(node, &edit.text).into();
-                    if let Some([w, h]) = edit.size {
-                        node.width = Some(w);
-                        node.height = Some(h);
+                }
+                if let Some((w, h)) = size {
+                    node.width = Some(w);
+                    node.height = Some(h);
+                    if kind(node) == "text" {
+                        notes::grow(node);
                     }
+                } else if label.is_some() {
                     notes::fit(node);
                 }
                 index
@@ -451,6 +479,46 @@ mod tests {
     }
 
     #[test]
+    fn resize_limits_and_note_reflow_apply_atomically() {
+        let state = FlowState::new(
+            vec![
+                card("box", "Review", "rectangle").size(200., 100.),
+                card("note", "Check address", "text")
+                    .size(192., 56.)
+                    .sketch(true),
+                card("fixed", "Fixed", "diamond").resizable(false),
+            ],
+            vec![],
+        );
+        let saved = Drawing::snapshot(&state, &Library::new()).encode().unwrap();
+        let mut diagram = Diagram::decode(Board::Architecture, saved.as_bytes()).unwrap();
+        let layout = |sizes: Value| {
+            serde_json::from_value(
+                json!({"revision":"test","positions":{"box":{"x":50,"y":60}},"sizes":sizes}),
+            )
+            .unwrap()
+        };
+        let before = diagram.state.nodes.clone();
+        for invalid in [
+            json!({"fixed":[100,60]}),
+            json!({"missing":[80,80]}),
+            json!({"note":[0,44]}),
+        ] {
+            assert!(diagram.apply_layout(layout(invalid)).is_err());
+            assert_eq!(diagram.state.nodes, before);
+        }
+        let changed = diagram
+            .apply_layout(layout(json!({"box":[10,20],"note":[104,56]})))
+            .unwrap();
+        assert_eq!(changed, [0, 1]);
+        let nodes = &diagram.state.nodes;
+        assert_eq!(nodes[0].dimensions(), (64., 44.));
+        assert_eq!(nodes[1].dimensions(), (104., 68.));
+        assert_eq!(nodes[1].position, before[1].position);
+        assert_eq!(nodes[1].label, before[1].label);
+    }
+
+    #[test]
     fn draw_label_batch_preserves_details_and_fits_notes_before_routing() {
         let mut state = FlowState::new(
             vec![
@@ -474,7 +542,6 @@ mod tests {
             json!({"app":{"text":"Overwrite\ndetail"}}),
             json!({"locked":{"text":"Edit"}}),
             json!({"missing":{"text":"Edit"}}),
-            json!({"note":{"text":"Edit","size":[-1,44]}}),
         ] {
             assert!(diagram.apply_layout(layout(bad)).is_err());
             assert_eq!(diagram.state.nodes, original);
@@ -492,9 +559,9 @@ mod tests {
         assert_eq!(nodes[1].label, text);
         assert_eq!(nodes[1].dimensions().0, 110.);
         assert!(nodes[1].dimensions().1 > 100.);
-        diagram
-            .apply_layout(layout(json!({"note":{"text":"Check","size":[110,44]}})))
-            .unwrap();
+        let mut restore = layout(json!({"note":{"text":"Check"}}));
+        restore.sizes.insert("note".into(), [110., 44.]);
+        diagram.apply_layout(restore).unwrap();
         assert_eq!(diagram.state.nodes[1], original[1]);
     }
 }

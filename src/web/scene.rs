@@ -38,6 +38,10 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
         let fragment = match diagram.board {
             Board::Architecture => {
                 node["editableLabel"] = json!(notes::editable(n));
+                if notes::resizable(n) {
+                    node["resize"] = json!({"minWidth":n.min_width.unwrap_or(60.),"minHeight":n.min_height.unwrap_or(32.),
+                        "maxWidth":n.max_width,"maxHeight":n.max_height,"ratio":n.keep_aspect_ratio});
+                }
                 if let Some(style) = Appearance::read(n) {
                     node["appearance"] = json!(style);
                     node["resolved"] = json!(style.resolved(n));
