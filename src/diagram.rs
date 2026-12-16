@@ -93,6 +93,7 @@ pub struct Layout {
     pub focus_edge: Option<String>,
     pub pick_edge: Option<EdgePick>,
     pub probe: Option<Probe>,
+    pub(crate) insert: Option<crate::spaces::architecture::insertion::Probe>,
 }
 
 #[derive(Deserialize)]
@@ -133,6 +134,7 @@ struct Arrow {
     source: String,
     target: String,
     direction: Option<Direction>,
+    inherit: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -449,6 +451,20 @@ impl Diagram {
                         || !tools::append_link(&mut self.state, &c, id, true)
                     {
                         return Err("Invalid or duplicate arrow".into());
+                    }
+                    if let Some(id) = edge.inherit {
+                        let (outgoing, existing) = self.state.edges.split_last_mut().unwrap();
+                        let incoming = existing
+                            .iter()
+                            .find(|e| e.id.as_ref() == id && reconnectable(e))
+                            .ok_or("Unknown connector style")?;
+                        outgoing.color = incoming.color;
+                        outgoing.stroke_width = incoming.stroke_width;
+                        outgoing.dashed = incoming.dashed;
+                        outgoing.sketch = incoming.sketch;
+                        outgoing.floating = incoming.floating;
+                        outgoing.animated = incoming.animated;
+                        outgoing.particle = incoming.particle;
                     }
                 }
                 for edge in &mut self.state.edges {
@@ -955,6 +971,39 @@ mod tests {
             .unwrap();
         assert_eq!(diagram.state.nodes.len(), 1);
         assert!(diagram.state.edges.is_empty());
+    }
+
+    #[test]
+    fn inserting_a_step_copies_stroke_but_not_the_source_marker_or_label() {
+        let nodes = ["a", "b", "c"].map(|id| card(id, id, "rectangle"));
+        let mut edge = gpui_flow::FlowEdge::new("paid", "a", "b")
+            .label("Paid")
+            .marker_start(gpui_flow::MarkerType::Diamond);
+        edge.color = Some(0x1290ab);
+        edge.stroke_width = Some(4.);
+        edge.dashed = true;
+        edge.sketch = true;
+        let state = FlowState::new(nodes.into(), vec![edge.clone()]);
+        let saved = Drawing::snapshot(&state, &Library::new()).encode().unwrap();
+        let mut diagram = Diagram::decode(Board::Architecture, saved.as_bytes()).unwrap();
+        let insert = |inherit: &str| -> Layout {
+            serde_json::from_value(json!({"revision":"test","positions":{},
+                "endpoints":{"paid":{"source":"a","target":"c"}},
+                "add_edges":[{"id":"arrow-next","source":"c","target":"b","inherit":inherit}]}))
+            .unwrap()
+        };
+        assert!(diagram.apply_layout(insert("missing")).is_err());
+        assert_eq!(diagram.state.edges, state.edges);
+        diagram.apply_layout(insert("paid")).unwrap();
+        let mut incoming = edge.clone();
+        incoming.target = "c".into();
+        let mut outgoing = edge;
+        outgoing.id = "arrow-next".into();
+        outgoing.source = "c".into();
+        outgoing.label = None;
+        outgoing.marker_start = gpui_flow::MarkerType::None;
+        outgoing.edge_type = gpui_flow::EdgeType::Straight;
+        assert_eq!(diagram.state.edges, [incoming, outgoing]);
     }
 
     #[test]

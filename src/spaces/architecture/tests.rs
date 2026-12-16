@@ -176,6 +176,31 @@ fn drag_insertion_respects_bypass_collisions_and_existing_connections() {
 }
 
 #[test]
+fn insertion_makes_room_for_the_incoming_label_without_moving_pinned_shapes() {
+    use gpui_flow::FlowEdge;
+    for pinned in [false, true] {
+        let mut source = card("a", "Review", "rectangle").size(230., 100.);
+        source.draggable = !pinned;
+        let mut target = card("b", "Dispatch", "rectangle").size(230., 100.);
+        target.position.x = 542.;
+        let edge = FlowEdge::new("link", "a", "b").floating(true).label("Paid");
+        let mut state = FlowState::new(vec![source, target], vec![edge]);
+        let mut step = card("c", "Verify", "rectangle").size(160., 100.);
+        step.position.x = 306.;
+        super::tools::place_shape(&mut state, step, false);
+        assert_eq!(state.edges.len(), 2);
+        if pinned {
+            assert_eq!(state.nodes[0].position.x, 0.);
+        } else {
+            assert!(state.nodes[0].position.x < 0.);
+        }
+        assert_eq!(state.nodes[1].position.x, 542.);
+        assert!(state.undo());
+        assert_eq!(state.nodes[0].position.x, 0.);
+    }
+}
+
+#[test]
 fn inserting_a_decision_keeps_the_original_label_once_and_undo_rejoins_the_link() {
     use gpui_flow::{FlowEdge, FlowPoint};
     let a = card("a", "Receive", "rectangle");

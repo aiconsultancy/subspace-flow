@@ -153,7 +153,7 @@ impl Server {
         let _guard = save.then(|| lock(&self.path)).transpose()?;
         let mut diagram = Diagram::load(self.board, &self.path)?;
         let name = self.path.file_stem().unwrap_or_default().to_string_lossy();
-        let layout = match op {
+        let mut layout = match op {
             Operation::Describe => return Ok(json_reply(200, diagram.describe(&name))),
             Operation::Scene => return Ok(json_reply(200, scene::describe(&diagram, &name))),
             Operation::Save(layout) | Operation::Preview(layout) => layout,
@@ -161,8 +161,13 @@ impl Server {
         if diagram.revision != layout.revision {
             return Ok(error(409, "This file changed. Reload before editing."));
         }
-        if (save && (layout.probe.is_some() || layout.pick_edge.is_some()))
-            || (layout.probe.is_some() && layout.pick_edge.is_some())
+        let insert = layout.insert.take();
+        let probes = usize::from(insert.is_some())
+            + usize::from(layout.probe.is_some())
+            + usize::from(layout.pick_edge.is_some());
+        if probes > 1
+            || (save && probes != 0)
+            || (insert.is_some() && self.board != Board::Architecture)
         {
             return Err("Connection probes are preview-only".into());
         }
@@ -192,13 +197,14 @@ impl Server {
                 json!({"x":n.position.x,"y":n.position.y,"width":width,"height":height}),
             );
         }
+        let split = insert.and_then(|p| p.preview(&mut diagram.state));
         let connections = scene::connections(&diagram);
         let highlight = focus
             .as_deref()
             .and_then(|id| scene::highlight(&mut diagram, id));
         Ok(json_reply(
             200,
-            json!({"revision":revision,"arrow":arrow,"connections":connections,"highlight":highlight,"symbols":scene::symbols(&diagram,&painted),"bounds":bounds}),
+            json!({"revision":revision,"arrow":arrow,"split":split,"connections":connections,"highlight":highlight,"symbols":scene::symbols(&diagram,&painted),"bounds":bounds}),
         ))
     }
 }
