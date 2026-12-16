@@ -162,13 +162,15 @@ impl Server {
             return Ok(error(409, "This file changed. Reload before editing."));
         }
         let insert = layout.insert.take();
+        let erase = layout.erase.clone();
         let probes = usize::from(insert.is_some())
+            + usize::from(erase.is_some())
             + usize::from(layout.recognize.is_some())
             + usize::from(layout.probe.is_some())
             + usize::from(layout.pick_edge.is_some());
         if probes > 1
             || (save && probes != 0)
-            || ((insert.is_some() || layout.recognize.is_some())
+            || ((insert.is_some() || layout.recognize.is_some() || erase.is_some())
                 && self.board != Board::Architecture)
         {
             return Err("Use one compatible probe per preview request".into());
@@ -180,6 +182,21 @@ impl Server {
         let pick = layout.pick_edge;
         let focus = layout.focus_edge.clone();
         let painted = diagram.apply_layout(layout)?;
+        if let Some(erase) = erase {
+            let mut cuts = serde_json::Map::new();
+            for (id, parts) in erase.preview(&diagram.state)? {
+                cuts.insert(
+                    id,
+                    Value::Array(
+                        parts
+                            .iter()
+                            .map(|n| scene::ink_piece(&diagram, n))
+                            .collect(),
+                    ),
+                );
+            }
+            return Ok(json_reply(200, json!({"cuts":cuts})));
+        }
         if let Some(pick) = pick {
             let hit = diagram.pick_edge(pick)?;
             let edge = hit["id"]

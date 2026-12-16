@@ -3,7 +3,7 @@ use crate::spaces::{
     architecture::{
         CYCLE, Direction,
         brush::Appearance,
-        change_shape,
+        change_shape, eraser,
         formats::{BASIC, Drawing, card, kind},
         ink, notes, placement, recognition,
         stencils::Library,
@@ -95,6 +95,65 @@ pub struct Layout {
     pub probe: Option<Probe>,
     pub(crate) insert: Option<crate::spaces::architecture::insertion::Probe>,
     pub(crate) recognize: Option<PencilProbe>,
+    pub(crate) erase: Option<EraseProbe>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EraseProbe {
+    samples: Vec<FlowPoint>,
+    zoom: f32,
+    whole: bool,
+}
+
+impl EraseProbe {
+    pub(crate) fn preview(
+        self,
+        state: &FlowState,
+    ) -> Result<Vec<(String, Vec<gpui_flow::FlowNode>)>, String> {
+        if !self.zoom.is_finite()
+            || self.zoom <= 0.
+            || self.zoom > 5.
+            || self.samples.len() > ink::MAX_POINTS
+            || !self.samples.iter().copied().all(valid_position)
+        {
+            return Err("Invalid eraser sweep".into());
+        }
+        let radius = eraser::RADIUS / self.zoom;
+        let brush =
+            eraser::sweep(&self.samples, radius, 16384).ok_or("Empty or oversized eraser sweep")?;
+        let mut changes = Vec::new();
+        let mut count = state.nodes.len();
+        for n in &state.nodes {
+            if !ink::editable(n)
+                || !n.deletable
+                || n.parent_id.is_some()
+                || !browser_node(&n.id, "pencil")
+                || state
+                    .edges
+                    .iter()
+                    .any(|e| e.source == n.id || e.target == n.id)
+                || state
+                    .nodes
+                    .iter()
+                    .any(|other| other.parent_id.as_ref() == Some(&n.id))
+            {
+                continue;
+            }
+            if let Some(parts) = eraser::pieces(state, n, &brush, radius, self.whole) {
+                count = count - 1 + parts.len();
+                if count > 2000
+                    || parts
+                        .iter()
+                        .any(|p| p.stroke_points.len() > ink::MAX_POINTS)
+                {
+                    return Err("Too many stroke fragments".into());
+                }
+                changes.push((n.id.to_string(), parts));
+            }
+        }
+        Ok(changes)
+    }
 }
 
 #[derive(Deserialize)]
@@ -213,6 +272,7 @@ struct NewNode {
     id: String,
     kind: String,
     samples: Option<Vec<FlowPoint>>,
+    ink: Option<SavedInk>,
     appearance: Option<Appearance>,
     position: FlowPoint,
     size: [f32; 2],
@@ -222,9 +282,19 @@ struct NewNode {
     wrap: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedInk {
+    points: Vec<FlowPoint>,
+    stroke: Option<u32>,
+    z: i32,
+    index: usize,
+    selected: bool,
+}
+
 fn browser_node(id: &str, kind: &str) -> bool {
     if kind == "pencil" {
-        return id.starts_with("ink-");
+        return id.starts_with("ink-") || id.starts_with("stroke-");
     }
     if kind == "text" {
         return id.starts_with("note-");
@@ -528,6 +598,7 @@ impl Diagram {
             return result;
         }
         if layout.probe.is_some()
+            || layout.erase.is_some()
             || layout.focus_edge.is_some()
             || layout.pick_edge.is_some()
             || !layout.add_nodes.is_empty()
@@ -582,11 +653,15 @@ impl Diagram {
                 );
             }
             removed.push(index);
+            if ink::editable(n) {
+                ids.remove(n.id.as_ref());
+            }
         }
         if removed.len() != remove.len() {
             return Err("Unknown node".into());
         }
         let mut additions = Vec::new();
+        let mut restored = Vec::new();
         for draft in &layout.add_nodes {
             if !browser_node(&draft.id, &draft.kind)
                 || draft
@@ -603,7 +678,18 @@ impl Diagram {
             }
             let [w, h] = draft.size;
             if draft.kind == "pencil" {
-                let samples = draft.samples.as_deref().unwrap_or_default();
+                let samples = match (&draft.samples, &draft.ink) {
+                    (Some(samples), None) => samples,
+                    (None, Some(saved))
+                        if saved.stroke.is_none_or(|c| c <= 0xffffff)
+                            && saved.points.iter().all(|p| {
+                                (0.0..=1.).contains(&p.x) && (0.0..=1.).contains(&p.y)
+                            }) =>
+                    {
+                        &saved.points
+                    }
+                    _ => return Err("Expected samples or normalised pencil ink".into()),
+                };
                 if !(2..=ink::MAX_POINTS).contains(&samples.len())
                     || !samples.iter().copied().all(valid_position)
                     || !draft.text.is_empty()
@@ -614,14 +700,29 @@ impl Diagram {
                 {
                     return Err("Invalid pencil stroke".into());
                 }
-                let mut node = ink::stroke(&draft.id, "pencil", samples)
-                    .size(w, h)
+                if let Some(saved) = &draft.ink {
+                    let mut node = ink::normalized(
+                        &draft.id,
+                        "pencil",
+                        draft.position,
+                        draft.size,
+                        saved.points.clone(),
+                    )
                     .sketch(draft.sketch);
-                node.position = draft.position;
-                additions.push(node);
+                    node.stroke_color = saved.stroke;
+                    node.z_index = saved.z;
+                    node.selected = saved.selected;
+                    restored.push((saved.index, node));
+                } else {
+                    let mut node = ink::stroke(&draft.id, "pencil", samples)
+                        .size(w, h)
+                        .sketch(draft.sketch);
+                    node.position = draft.position;
+                    additions.push(node);
+                }
                 continue;
             }
-            if draft.samples.is_some() {
+            if draft.samples.is_some() || draft.ink.is_some() {
                 return Err("Only pencil strokes accept samples".into());
             }
             let mut node = card(&draft.id, &draft.text, &draft.kind)
@@ -637,6 +738,15 @@ impl Diagram {
                 notes::fit(&mut node);
             }
             additions.push(node);
+        }
+        restored.sort_by_key(|(index, _)| *index);
+        let remaining = state.nodes.len() - removed.len() + additions.len();
+        if restored
+            .iter()
+            .enumerate()
+            .any(|(i, (slot, _))| *slot > remaining + i || (i > 0 && restored[i - 1].0 == *slot))
+        {
+            return Err("Invalid stroke order".into());
         }
         // Validate property edits against the original graph before installing the new nodes.
         if remove.iter().any(|id| {
@@ -668,6 +778,15 @@ impl Diagram {
         }
         changed.extend(nodes.len()..nodes.len() + additions.len());
         nodes.extend(additions);
+        for (slot, node) in restored {
+            for index in &mut changed {
+                if *index >= slot {
+                    *index += 1;
+                }
+            }
+            nodes.insert(slot, node);
+            changed.push(slot);
+        }
         self.state.rebuild_lookup();
         Ok(changed)
     }
@@ -791,6 +910,74 @@ impl Diagram {
 mod tests {
     use super::*;
     use crate::spaces::architecture::formats::card;
+
+    #[test]
+    fn eraser_splits_resized_native_ink_and_restores_it_in_place() {
+        let point = FlowPoint::new;
+        let original = ink::stroke("stroke-1", "pencil", &[point(4., 4.), point(104., 4.)])
+            .size(216., 16.)
+            .stroke_color(0x902152)
+            .z_index(3);
+        let state = FlowState::new(
+            vec![original.clone(), card("box", "Keep", "rectangle")],
+            vec![],
+        );
+        let saved = Drawing::snapshot(&state, &Library::new()).encode().unwrap();
+        let mut diagram = Diagram::decode(Board::Architecture, saved.as_bytes()).unwrap();
+        let baseline = diagram.state.nodes.clone();
+        let sweep = |whole| EraseProbe {
+            samples: vec![point(108., -20.), point(108., 40.)],
+            zoom: 2.,
+            whole,
+        };
+        let parts = sweep(false).preview(&diagram.state).unwrap().remove(0).1;
+        assert_eq!(parts.len(), 2);
+        assert!(sweep(true).preview(&diagram.state).unwrap()[0].1.is_empty());
+        let draft = |n: &gpui_flow::FlowNode, index: usize| {
+            json!({
+                "id":n.id,"kind":"pencil","position":n.position,"size":n.dimensions(),"text":"","sketch":n.sketch,
+                "ink":{"points":n.stroke_points,"stroke":n.stroke_color,"z":n.z_index,"index":index,"selected":false}
+            })
+        };
+        let edit = |remove: Vec<&str>, add: Vec<Value>| {
+            serde_json::from_value(json!({
+                "revision":"test","positions":{},"remove_nodes":remove,"add_nodes":add
+            }))
+            .unwrap()
+        };
+        let mut bad = draft(&parts[1], 1);
+        bad["ink"]["points"][0]["x"] = json!(1.5);
+        assert!(
+            diagram
+                .apply_layout(edit(vec!["stroke-1"], vec![draft(&parts[0], 0), bad]))
+                .is_err()
+        );
+        assert_eq!(diagram.state.nodes, baseline);
+        diagram
+            .apply_layout(edit(
+                vec!["stroke-1"],
+                vec![draft(&parts[0], 0), draft(&parts[1], 1)],
+            ))
+            .unwrap();
+        assert_eq!(&diagram.state.nodes[..2], parts);
+        assert!(
+            parts
+                .iter()
+                .all(|n| n.stroke_color == original.stroke_color && n.z_index == 3)
+        );
+        diagram
+            .apply_layout(edit(
+                vec!["stroke-1", &parts[1].id],
+                vec![draft(&original, 0)],
+            ))
+            .unwrap();
+        assert_eq!(
+            Drawing::snapshot(&diagram.state, &diagram.assets)
+                .encode()
+                .unwrap(),
+            saved
+        );
+    }
 
     #[test]
     fn pencil_preview_returns_drawing_bounds_and_rejects_invalid_input() {

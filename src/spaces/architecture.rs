@@ -4,7 +4,7 @@ mod canvas_file;
 mod cloud;
 mod direct;
 pub(crate) use direct::{CYCLE, Direction, change_shape};
-mod eraser;
+pub(crate) mod eraser;
 mod files;
 pub(crate) mod formats;
 pub(crate) mod ink;

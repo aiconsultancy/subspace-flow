@@ -19,16 +19,33 @@ pub fn stroke(id: &str, tool: &str, samples: &[FlowPoint]) -> FlowNode {
     }
     let pad = if tool == "arrow" { 10. } else { PADDING };
     let (width, height) = (right - x + pad * 2., bottom - y + pad * 2.);
-    let mut n = FlowNode::new(id, x - pad, y - pad)
+    let points = samples
+        .iter()
+        .map(|p| FlowPoint::new((p.x - x + pad) / width, (p.y - y + pad) / height))
+        .collect();
+    normalized(
+        id,
+        tool,
+        FlowPoint::new(x - pad, y - pad),
+        [width, height],
+        points,
+    )
+}
+
+pub(crate) fn normalized(
+    id: &str,
+    tool: &str,
+    position: FlowPoint,
+    [width, height]: [f32; 2],
+    points: Vec<FlowPoint>,
+) -> FlowNode {
+    let mut n = FlowNode::new(id, position.x, position.y)
         .size(width, height)
         .node_type(tool)
         .resizable(true)
         .min_size(8., 8.);
     n.connectable = false;
-    n.stroke_points = samples
-        .iter()
-        .map(|p| FlowPoint::new((p.x - x + pad) / width, (p.y - y + pad) / height))
-        .collect();
+    n.stroke_points = points;
     n
 }
 
