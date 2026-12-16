@@ -55,7 +55,7 @@ function showGrips() {
 }
 let copied,
   brushing = false;
-let editor;
+let editor, selectedEdge, picking, plainLines;
 let tool = "select";
 const tools = Array.from($("tools").querySelectorAll("button"));
 const undo = [],
@@ -90,7 +90,12 @@ async function request(path, method = "GET", edits, signal) {
   return result;
 }
 
-function connections(svg) {
+function connections(svg, highlight) {
+  plainLines = svg;
+  if (selectedEdge && highlight?.id === selectedEdge.link.id) {
+    selectedEdge.center = highlight.center;
+    svg = highlight.svg;
+  }
   // Images keep the server's SVG separate from the page's active DOM.
   const root = new DOMParser().parseFromString(
     svg,
@@ -272,12 +277,21 @@ function changes() {
   const add_nodes = Array.from(added, nodeDraft);
   const removed = new Set(savedEdges.keys());
   const add_edges = [];
-  const edge_labels = Object.create(null);
+  const edge_labels = Object.create(null),
+    edge_routes = Object.create(null);
   for (const edge of graph.edges) {
     const { id, source, target, label } = edge;
     if (!removed.delete(edge)) add_edges.push({ id, source, target });
-    if ((label ?? "") !== (savedEdges.get(edge) ?? ""))
-      edge_labels[id] = label ?? "";
+    const before = savedEdges.get(edge);
+    if ((label ?? "") !== (before?.label ?? "")) edge_labels[id] = label ?? "";
+    const previous = before?.route ?? straight;
+    const route = routeOf(edge);
+    if (
+      (route.edge_type !== previous.edge_type ||
+        route.waypoints !== previous.waypoints) &&
+      JSON.stringify(route) !== JSON.stringify(previous)
+    )
+      edge_routes[id] = route;
   }
   const remove_edges = Array.from(removed, (e) => e.id);
   return {
@@ -290,10 +304,23 @@ function changes() {
     remove_nodes,
     add_edges,
     edge_labels,
+    edge_routes,
     remove_edges,
   };
 }
 
+const straight = { edge_type: "Straight", waypoints: [] };
+function routeOf({
+  edge_type = straight.edge_type,
+  waypoints = straight.waypoints,
+}) {
+  return { edge_type, waypoints };
+}
+function rememberEdges() {
+  return new Map(
+    graph.edges.map((e) => [e, { label: e.label, route: routeOf(e) }]),
+  );
+}
 function nodeDraft(n) {
   return {
     id: n.id,
@@ -317,6 +344,7 @@ function editableText(n) {
 
 function chooseTool(next) {
   if (saving || drag || conflict) return;
+  clearEdge();
   tool = next;
   brushing = false;
   canvas.classList.toggle("drawing", tool !== "select");
@@ -589,12 +617,20 @@ async function branch(direction, kind) {
   }
 }
 
-async function editAt(e) {
+function clearEdge() {
+  picking?.abort();
+  picking = null;
+  if (!selectedEdge) return;
+  selectedEdge = null;
+  connections(plainLines);
+}
+
+async function pickAt(e, edit = false) {
+  clearEdge();
   const point = worldPoint(e);
-  if (!graph.edges.length) return newNote(point);
+  if (!graph.edges.length) return edit && newNote(point);
   const controller = new AbortController();
-  drag = { request: controller };
-  controls();
+  picking = controller;
   try {
     const { edge } = await request(
       "/api/preview",
@@ -602,40 +638,100 @@ async function editAt(e) {
       { ...changes(), pick_edge: { point, zoom } },
       controller.signal,
     );
-    if (drag?.request !== controller) return;
-    drag = null;
-    if (!edge) return newNote(point);
+    if (picking !== controller) return;
+    picking = null;
+    if (!edge) return edit && newNote(point);
     const link = graph.edges.find((item) => item.id === edge.id);
-    const box = canvas.getBoundingClientRect();
-    openEditor({
-      value: link.label ?? "",
-      name: "Connector label",
-      placeholder: "Label this connector",
-      box: {
-        x: box.x + tx + edge.center.x * zoom,
-        y: box.y + ty + edge.center.y * zoom,
-        width: 0,
-        height: 0,
-      },
-      finish(text, focus) {
-        if (focus) canvas.focus({ preventScroll: true });
-        if (text !== null) {
-          const label = text.trim() ? text : null;
-          if (label !== (link.label ?? null)) {
-            undo.push({ link, label: link.label });
-            redo.length = 0;
-            link.label = label;
-            preview();
-          }
-        }
-        controls();
-      },
-    });
+    selectedEdge = { link, center: edge.center };
+    if (previewing) generation++;
+    connections(plainLines, edge);
+    controls();
+    if (edit) editConnector();
   } catch (error) {
-    if (drag?.request === controller) {
-      drag = null;
+    if (picking === controller) {
+      picking = null;
       controls(error.message);
     }
+  }
+}
+
+function editConnector() {
+  if (!selectedEdge || editingBlocked()) return;
+  const { link, center } = selectedEdge;
+  const box = canvas.getBoundingClientRect();
+  openEditor({
+    value: link.label ?? "",
+    name: "Connector label",
+    placeholder: "Label this connector",
+    box: {
+      x: box.x + tx + center.x * zoom,
+      y: box.y + ty + center.y * zoom,
+      width: 0,
+      height: 0,
+    },
+    finish(text, focus) {
+      if (focus) canvas.focus({ preventScroll: true });
+      if (text !== null) {
+        const label = text.trim() ? text : null;
+        if (label !== (link.label ?? null)) {
+          undo.push({ link, previous: { label: link.label } });
+          redo.length = 0;
+          link.label = label;
+          preview();
+        }
+      }
+      controls();
+    },
+  });
+}
+
+function editingBlocked() {
+  return editor || saving || drag || conflict;
+}
+$("edge-label").onclick = editConnector;
+const routes = [...$("route").querySelectorAll("[data-route]")];
+for (const button of routes)
+  button.onclick = () => {
+    if (!selectedEdge || editingBlocked()) return;
+    const { link } = selectedEdge;
+    const previous = routeOf(link);
+    const edge_type = graph.routes[button.dataset.route];
+    if (
+      !previous.waypoints.length &&
+      JSON.stringify(previous.edge_type) === JSON.stringify(edge_type)
+    )
+      return;
+    undo.push({ link, previous });
+    redo.length = 0;
+    Object.assign(link, { edge_type, waypoints: [] });
+    if (!button.matches(":focus-visible"))
+      canvas.focus({ preventScroll: true });
+    controls();
+    preview();
+  };
+
+function showRoute() {
+  $("route").hidden = !selectedEdge || !!editor;
+  if ($("route").hidden) return;
+  const { edge_type, waypoints } = routeOf(selectedEdge.link);
+  const mode =
+    typeof edge_type === "string" ? edge_type : Object.keys(edge_type)[0];
+  const current =
+    mode === "Straight"
+      ? "Straight"
+      : mode.endsWith("Step")
+        ? "Elbow"
+        : "Curve";
+  $("edge-label").disabled = saving || conflict;
+  for (const button of routes) {
+    button.disabled = saving || conflict;
+    button.setAttribute(
+      "aria-pressed",
+      String(!waypoints.length && current === button.dataset.route),
+    );
+    button.title = waypoints.length
+      ? "Replace manual bends"
+      : `Use ${button.dataset.route} routing`;
   }
 }
 
@@ -764,6 +860,7 @@ function openEditor({ note = false, value, box, name, placeholder, finish }) {
 }
 
 function select(node, toggle = false) {
+  clearEdge();
   if (!toggle) selection.clear();
   if (node?.appearance || (node?.resize && !toggle)) {
     if (toggle)
@@ -916,6 +1013,7 @@ $("reset-colour").onclick = () => setColour(null);
 
 function controls(message) {
   const changed = dirty(changes());
+  showRoute();
   showGrips();
   $("format").hidden =
     !!editor ||
@@ -939,13 +1037,17 @@ function controls(message) {
           ? "Click or drag to draw · Shift for equal sides · Enter to place and label · Esc to cancel"
           : brushing
             ? "Click shapes to paint · Esc to finish"
-            : branchSource() && !editor
-              ? `${changed ? "Unsaved changes · " : ""}[ ] to change shape · Right-click an arrow to choose the next shape`
-              : changed
-                ? "Unsaved changes"
-                : graph.board === "architecture"
-                  ? "Double-click a shape or connector to label it · Double-click blank space for a note"
-                  : "Drag a box or use the arrow keys to move it."),
+            : selectedEdge && !editor
+              ? selectedEdge.link.waypoints?.length
+                ? "Choosing a route replaces manual bends · Undo restores them"
+                : `${changed ? "Unsaved changes · " : ""}Enter to edit label · Esc to deselect`
+              : branchSource() && !editor
+                ? `${changed ? "Unsaved changes · " : ""}[ ] to change shape · Right-click an arrow to choose the next shape`
+                : changed
+                  ? "Unsaved changes"
+                  : graph.board === "architecture"
+                    ? "Double-click a shape or connector to label it · Double-click blank space for a note"
+                    : "Drag a box or use the arrow keys to move it."),
   );
 }
 
@@ -960,12 +1062,14 @@ async function preview() {
     do {
       version = generation;
       const edits = changes();
+      if (selectedEdge) edits.focus_edge = selectedEdge.link.id;
       if (drag?.probe?.point) edits.probe = drag.probe;
       const result = dirty(edits)
         ? await request("/api/preview", "POST", edits, pending.signal)
         : graph;
       if (!saving && (!edits.probe || version === generation)) {
-        connections(result.connections);
+        if (!selectedEdge || version === generation)
+          connections(result.connections, result.highlight);
         if (result.arrow) showTarget(result.arrow);
         if (version === generation || drag?.direction)
           renderNodes(result, version === generation);
@@ -1051,15 +1155,21 @@ function record(group) {
 
 function restore(from, to) {
   if (saving || drag || !from.length) return;
+  picking?.abort();
+  picking = null;
   const group = from.pop();
   if (group.link) {
-    const { link, label } = group;
-    to.push({ link, label: link.label });
-    link.label = label;
+    const { link, previous } = group;
+    to.push({
+      link,
+      previous: "label" in previous ? { label: link.label } : routeOf(link),
+    });
+    Object.assign(link, previous);
     preview();
     controls();
     return;
   }
+  clearEdge();
   if (group.edge) {
     if (from === undo) graph.edges.splice(graph.edges.indexOf(group.edge), 1);
     else graph.edges.push(group.edge);
@@ -1113,13 +1223,16 @@ async function save() {
   controls("Saving…");
   let message;
   try {
-    const result = await request("/api/diagram", "PATCH", changes());
+    const result = await request("/api/diagram", "PATCH", {
+      ...changes(),
+      focus_edge: selectedEdge?.link.id,
+    });
     graph.revision = result.revision;
     graph.connections = result.connections;
-    connections(result.connections);
+    connections(result.connections, result.highlight);
     renderNodes(result);
     original = snapshot(graph.nodes);
-    savedEdges = new Map(graph.edges.map((e) => [e, e.label]));
+    savedEdges = rememberEdges();
     message = "Saved";
   } catch (e) {
     message = e.message;
@@ -1181,7 +1294,8 @@ canvas.onpointerdown = (e) => {
   if (!graph || saving || drag || e.button !== 0) return;
   if (e.target === editor) return;
   editor?.blur();
-  if (e.target.closest("#format,#tools")) return;
+  if (e.target.closest("#format,#tools,#route")) return;
+  clearEdge();
   if (e.target.dataset.connect) {
     e.preventDefault();
     const [source] = selection;
@@ -1289,7 +1403,7 @@ canvas.ondblclick = (e) => {
     !conflict &&
     (e.target === canvas || e.target === world)
   )
-    editAt(e);
+    pickAt(e, true);
 };
 canvas.onkeydown = (e) => {
   if (
@@ -1359,6 +1473,8 @@ canvas.onpointermove = (e) => {
     dy = e.clientY - drag.y;
   if (drag.group) move(drag.group, dx / zoom, dy / zoom);
   else {
+    if (!drag.panned && Math.hypot(dx, dy) < 4) return;
+    drag.panned = true;
     tx = drag.tx + dx;
     ty = drag.ty + dy;
     view();
@@ -1415,7 +1531,18 @@ canvas.onpointerup = (e) => {
     }
     if (drag.ghost) showGhost(e);
     if (drag.direction) resize(e);
+    const pick =
+      !drag.button &&
+      !drag.direction &&
+      !drag.ghost &&
+      !drag.panned &&
+      !e.shiftKey &&
+      !brushing &&
+      !conflict &&
+      graph.board === "architecture" &&
+      Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4;
     finish(false);
+    if (pick) pickAt(e);
   }
 };
 canvas.onpointercancel = canvas.onlostpointercapture = (e) => {
@@ -1437,6 +1564,11 @@ canvas.addEventListener(
 );
 document.onkeydown = (e) => {
   if (!graph || saving) return;
+  if (selectedEdge && e.key === "Enter" && !e.target.closest("button")) {
+    e.preventDefault();
+    editConnector();
+    return;
+  }
   if (drag) {
     if (e.key === "Escape") finish(true);
     return;
@@ -1533,7 +1665,7 @@ window.onbeforeunload = (e) => {
 };
 try {
   graph = await request("/api/scene");
-  savedEdges = new Map(graph.edges.map((e) => [e, e.label]));
+  savedEdges = rememberEdges();
   $("tools").hidden = !graph.shapes;
   $("board").textContent = {
     architecture: "Draw",

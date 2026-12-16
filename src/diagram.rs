@@ -84,8 +84,35 @@ pub struct Layout {
     remove_edges: HashSet<String>,
     #[serde(default)]
     edge_labels: HashMap<String, String>,
+    #[serde(default)]
+    edge_routes: HashMap<String, RouteEdit>,
+    pub focus_edge: Option<String>,
     pub pick_edge: Option<EdgePick>,
     pub probe: Option<Probe>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RouteEdit {
+    edge_type: gpui_flow::EdgeType,
+    waypoints: Vec<FlowPoint>,
+}
+
+impl RouteEdit {
+    fn valid(&self) -> bool {
+        use gpui_flow::EdgeType::*;
+        let distance = |v: f32| (0.0..=1e6).contains(&v);
+        self.waypoints.iter().all(|&p| valid_position(p))
+            && match self.edge_type {
+                Straight | SimpleBezier => true,
+                Step { offset } => distance(offset),
+                SmoothStep {
+                    offset,
+                    border_radius,
+                } => distance(offset) && distance(border_radius),
+                Bezier { curvature } => (0.0..=100.).contains(&curvature),
+            }
+    }
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -269,6 +296,7 @@ impl Diagram {
         if !layout.add_edges.is_empty()
             || !layout.remove_edges.is_empty()
             || !layout.edge_labels.is_empty()
+            || !layout.edge_routes.is_empty()
         {
             if self.board != Board::Architecture
                 || layout.remove_edges.len() > self.state.edges.len()
@@ -284,6 +312,7 @@ impl Diagram {
                 let remove = std::mem::take(&mut layout.remove_edges);
                 let add = std::mem::take(&mut layout.add_edges);
                 let mut labels = std::mem::take(&mut layout.edge_labels);
+                let mut routes = std::mem::take(&mut layout.edge_routes);
                 let mut unplaced: HashSet<_> =
                     layout.add_nodes.iter().map(|n| n.id.clone()).collect();
                 self.state.edges.retain(|e| {
@@ -328,20 +357,24 @@ impl Diagram {
                     }
                 }
                 for edge in &mut self.state.edges {
-                    let Some(text) = labels.remove(edge.id.as_ref()) else {
+                    if !edge.selectable || edge.hidden || edge.temporary {
                         continue;
-                    };
-                    if !edge.selectable
-                        || edge.hidden
-                        || edge.temporary
-                        || !valid_text(&text)
-                        || text.contains('\n')
-                    {
-                        return Err("Invalid connector label".into());
                     }
-                    edge.label = (!text.trim().is_empty()).then_some(text.into());
+                    if let Some(route) = routes.remove(edge.id.as_ref()) {
+                        if !route.valid() {
+                            return Err("Invalid connector route".into());
+                        }
+                        edge.edge_type = route.edge_type;
+                        edge.waypoints = route.waypoints;
+                    }
+                    if let Some(text) = labels.remove(edge.id.as_ref()) {
+                        if !valid_text(&text) || text.contains('\n') {
+                            return Err("Invalid connector label".into());
+                        }
+                        edge.label = (!text.trim().is_empty()).then_some(text.into());
+                    }
                 }
-                if !labels.is_empty() {
+                if !labels.is_empty() || !routes.is_empty() {
                     return Err("Unknown connector".into());
                 }
                 Ok(changed)
@@ -354,6 +387,7 @@ impl Diagram {
             return result;
         }
         if layout.probe.is_some()
+            || layout.focus_edge.is_some()
             || layout.pick_edge.is_some()
             || !layout.add_nodes.is_empty()
             || !layout.remove_nodes.is_empty()
@@ -806,6 +840,50 @@ mod tests {
             .unwrap();
         assert_eq!(diagram.state.nodes.len(), 1);
         assert!(diagram.state.edges.is_empty());
+    }
+
+    #[test]
+    fn route_changes_are_atomic_and_can_restore_manual_bends() {
+        let mut target = card("end", "End", "rectangle");
+        target.position = FlowPoint::new(380., 200.);
+        let link = gpui_flow::FlowEdge::new("link", "start", "end")
+            .label("Approved")
+            .waypoints(vec![FlowPoint::new(250., 90.)]);
+        let state = FlowState::new(
+            vec![card("start", "Start", "rectangle"), target],
+            vec![link],
+        );
+        let saved = Drawing::snapshot(&state, &Library::new()).encode().unwrap();
+        let mut diagram = Diagram::decode(Board::Architecture, saved.as_bytes()).unwrap();
+        let original = diagram.state.edges[0].clone();
+        let edit = |route: Value| -> Layout {
+            serde_json::from_value(
+                json!({"revision":"test","positions":{},"edge_routes":{"link":route}}),
+            )
+            .unwrap()
+        };
+        let mut invalid = edit(json!({"edge_type":"Straight","waypoints":[{"x":1e8,"y":0}]}));
+        invalid
+            .positions
+            .insert("start".into(), FlowPoint::new(20., 30.));
+        assert!(diagram.apply_layout(invalid).is_err());
+        assert_eq!(diagram.state.nodes[0].position, state.nodes[0].position);
+        assert_eq!(diagram.state.edges[0], original);
+        diagram
+            .apply_layout(edit(
+                json!({"edge_type":crate::flow_space::ELBOW,"waypoints":[]}),
+            ))
+            .unwrap();
+        let mut expected = original.clone();
+        expected.edge_type = crate::flow_space::ELBOW;
+        expected.waypoints.clear();
+        assert_eq!(diagram.state.edges[0], expected);
+        diagram
+            .apply_layout(edit(
+                json!({"edge_type":original.edge_type,"waypoints":original.waypoints}),
+            ))
+            .unwrap();
+        assert_eq!(diagram.state.edges[0], original);
     }
 
     #[test]
