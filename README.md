@@ -90,7 +90,9 @@ Drag a box, drag a boundary header to move its contents, or focus a box and pres
 
 In Draw, choose **Rectangle (R)**, **Diamond (D)**, **Ellipse (O)** or **Triangle (Y)**. Click to place a shape or drag to size it. Hold **Shift** for equal sides. The tool returns to Select after placement. Press **V** to switch back or **Escape** to cancel a drag.
 
-Choose **Pencil (P)** and drag to draw freehand. Pencil stays active between strokes. Press **Escape** during a stroke to cancel it, or **V** to select. Click the ink itself to move or resize it. You can still select a shape inside a loop. Each stroke is one undo step. Chrome keeps the original ink even if you pause. Desktop Draw also supports hold-to-recognise and partial erasing.
+Choose **Pencil (P)** and drag to draw freehand. Close a rectangle, diamond or ellipse and hold still for 420 ms. Release when the preview appears to create an editable shape. Release quickly or hold **Option/Alt** to keep the ink. Move again to continue drawing, or press **Escape** to cancel the stroke.
+
+Pencil stays active between strokes. Each stroke is one undo step. Press **V** to select, then double-click a recognised shape to label it. Click the ink itself to move or resize it. You can still select a shape inside a freehand loop. Partial erasing is available in desktop Draw.
 
 Click a connector with a shape tool or drag an existing basic shape until its centre meets the line. The preview outlines both neighbours and shows where they will move if space is tight. Release to insert the shape, or hold **Option/Alt** to place it without splitting the connector. The incoming segment keeps the label. One Undo restores the connector and all three positions. Connectors with manual bends or named ports are skipped.
 
@@ -136,6 +138,8 @@ For Draw nodes with `editableLabel: true` in `/api/scene`, send `labels` keyed b
 To create a Draw shape, include `"add_nodes":[{"id":"web-123","kind":"diamond","position":{"x":80,"y":40},"size":[160,88],"text":"Valid?","sketch":true}]`. Use a unique `web-` ID for `rectangle`, `diamond`, `ellipse` or `triangle`. For a note, use `kind: "text"` and a `note-` ID. The server fits notes and returns the resulting bounds. To undo a saved creation, send `"remove_nodes":["web-123"]`. Only editable, deletable, standalone nodes of these kinds with matching prefixes can be removed.
 
 For a Pencil stroke, use `"add_nodes":[{"id":"ink-123","kind":"pencil","position":{"x":20,"y":30},"size":[108,58],"text":"","sketch":true,"samples":[{"x":24,"y":34},{"x":124,"y":84}]}]`. Supply 2–4,096 points in drawing coordinates. Draw normalises them inside the stroke bounds with four units of padding on each side. `position` and `size` place the result, with a minimum of eight units per side. Moving or resizing ink preserves its normalised points. Use `remove_nodes` with the `ink-` ID to undo a saved stroke.
+
+To preview a closed loop, send `recognize` with `samples` and the current `zoom` alongside `revision` and empty `positions` to `POST /api/preview`. The response contains `shape` with `kind`, `x`, `y`, `width` and `height`, or `null` if the stroke should stay ink. Commit the chosen shape or stroke with `add_nodes`.
 
 To preview a connection, include `"probe":{"source":"api","point":{"x":300,"y":120},"zoom":1.5}` in `/api/preview`. The response reports `arrow.state` as `loose`, `blocked` or `attached`. For an attached arrow, use `arrow.target` in `"add_edges":[{"id":"arrow-123","source":"api","target":"db"}]`. Choose a unique `arrow-` ID. Send `"remove_edges":["arrow-123"]` to undo a saved arrow. You can create shapes and connect them in one request.
 
