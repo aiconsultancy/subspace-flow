@@ -1,9 +1,10 @@
 //! Saved graph operations shared by transports. Coordinates are in world units.
 use crate::spaces::{
     architecture::{
+        Direction,
         brush::Appearance,
         formats::{BASIC, Drawing, card, kind},
-        notes,
+        notes, placement,
         stencils::Library,
         tools::{self, LinkDrop},
     },
@@ -87,6 +88,7 @@ struct Arrow {
     id: String,
     source: String,
     target: String,
+    direction: Option<Direction>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -223,6 +225,8 @@ impl Diagram {
             let result = (|| {
                 let remove = std::mem::take(&mut layout.remove_edges);
                 let add = std::mem::take(&mut layout.add_edges);
+                let mut unplaced: HashSet<_> =
+                    layout.add_nodes.iter().map(|n| n.id.clone()).collect();
                 self.state.edges.retain(|e| {
                     !(e.deletable && e.id.starts_with("arrow-") && remove.contains(e.id.as_ref()))
                 });
@@ -238,6 +242,24 @@ impl Diagram {
                         target_handle: None,
                     };
                     let id = gpui_flow::EdgeId::from(edge.id);
+                    if let Some(direction) = edge.direction {
+                        if !unplaced.remove(c.target.as_ref()) {
+                            return Err("Directional placement needs a new target".into());
+                        }
+                        let source = self
+                            .state
+                            .get_node(&c.source)
+                            .ok_or("Unknown branch source")?;
+                        let target = self
+                            .state
+                            .get_node(&c.target)
+                            .ok_or("Unknown branch target")?;
+                        let point = placement(&self.state, target, Some(source), direction);
+                        if !valid_position(point) {
+                            return Err("Branch outside drawing limits".into());
+                        }
+                        self.state.get_node_mut(&c.target).unwrap().position = point;
+                    }
                     if !id.starts_with("arrow-")
                         || id.len() > 80
                         || self.state.get_node(&id).is_some()
@@ -566,6 +588,30 @@ mod tests {
                 .is_err()
         );
         assert_eq!(diagram.state.nodes.len(), 2);
+    }
+
+    #[test]
+    fn directional_arrows_avoid_existing_steps_and_cannot_reposition_saved_targets() {
+        let mut sibling = card("sibling", "Existing", "rectangle");
+        sibling.position = FlowPoint::new(240., 0.);
+        let state = FlowState::new(vec![card("start", "Start", "rectangle"), sibling], vec![]);
+        let saved = Drawing::snapshot(&state, &Library::new()).encode().unwrap();
+        let mut diagram = Diagram::decode(Board::Architecture, saved.as_bytes()).unwrap();
+        let mut batch = json!({"revision":"test","positions":{},"add_edges":[{"id":"arrow-step","source":"start","target":"sibling","direction":"right"}]});
+        assert!(
+            diagram
+                .apply_layout(serde_json::from_value(batch.clone()).unwrap())
+                .is_err()
+        );
+        assert_eq!(diagram.state.nodes[1].position, FlowPoint::new(240., 0.));
+        batch["add_edges"][0]["target"] = json!("web-next");
+        batch["add_nodes"] = json!([{"id":"web-next","kind":"rectangle","position":{"x":240,"y":120},"size":[176,88],"text":"Next","sketch":false}]);
+        let changed = diagram
+            .apply_layout(serde_json::from_value(batch).unwrap())
+            .unwrap();
+        assert_eq!(changed, [2]);
+        assert_eq!(diagram.state.nodes[2].position, FlowPoint::new(240., 120.));
+        assert_eq!(diagram.state.edges[0].target, "web-next");
     }
 
     #[test]

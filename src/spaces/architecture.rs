@@ -3,6 +3,7 @@ pub(crate) mod brush;
 mod canvas_file;
 mod cloud;
 mod direct;
+pub(crate) use direct::Direction;
 mod eraser;
 mod files;
 pub(crate) mod formats;
@@ -142,10 +143,30 @@ fn insert_toward(s: &mut FlowState, mut n: FlowNode, direction: direct::Directio
         return;
     }
     let (w, h) = s.canvas_size().unwrap_or((920., 600.));
-    let mid = s.viewport.screen_to_flow(w / 2., h / 2.);
     let (nw, nh) = n.dimensions();
-    let origin = s.nodes.iter().find(|n| n.selected).map_or(
-        FlowPoint::new(mid.x - nw / 2., mid.y - nh / 2.),
+    let p = placement(s, &n, s.nodes.iter().find(|n| n.selected), direction);
+    n.position = p;
+    place(s, n);
+    let (x, y) = s.viewport.flow_to_screen(p);
+    let mut view = s.viewport;
+    view.x += x.clamp(16., (w - nw * view.zoom - 16.).max(16.)) - x;
+    view.y += y.clamp(84., (h - nh * view.zoom - 48.).max(84.)) - y;
+    s.set_viewport(view);
+}
+
+pub(crate) fn placement(
+    s: &FlowState,
+    n: &FlowNode,
+    source: Option<&FlowNode>,
+    direction: Direction,
+) -> FlowPoint {
+    let (nw, nh) = n.dimensions();
+    let origin = source.map_or_else(
+        || {
+            let (w, h) = s.canvas_size().unwrap_or((920., 600.));
+            let mid = s.viewport.screen_to_flow(w / 2., h / 2.);
+            FlowPoint::new(mid.x - nw / 2., mid.y - nh / 2.)
+        },
         |old| {
             let (x, y) = (old.position.x, old.position.y);
             let (ow, oh) = old.dimensions();
@@ -161,7 +182,8 @@ fn insert_toward(s: &mut FlowState, mut n: FlowNode, direction: direct::Directio
     for _ in 0..=s.nodes.len() {
         let Some(hit) = s.nodes.iter().find(|a| {
             let (aw, ah) = a.dimensions();
-            a.z_index >= 0
+            a.id != n.id
+                && a.z_index >= 0
                 && p.x < a.position.x + aw + 12.
                 && p.x + nw + 12. > a.position.x
                 && p.y < a.position.y + ah + 12.
@@ -176,13 +198,7 @@ fn insert_toward(s: &mut FlowState, mut n: FlowNode, direction: direct::Directio
             _ => p.y = hit.position.y + hit.dimensions().1 + 32.,
         }
     }
-    n.position = p;
-    place(s, n);
-    let (x, y) = s.viewport.flow_to_screen(p);
-    let mut view = s.viewport;
-    view.x += x.clamp(16., (w - nw * view.zoom - 16.).max(16.)) - x;
-    view.y += y.clamp(84., (h - nh * view.zoom - 48.).max(84.)) - y;
-    s.set_viewport(view);
+    p
 }
 fn place(s: &mut FlowState, mut n: FlowNode) {
     if !s.nodes.is_empty() {
