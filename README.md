@@ -112,6 +112,8 @@ Click a shape and choose **Brush**, or **Copy style** then Shift-click multiple 
 
 Click a connector or its label to select it. Choose **Straight**, **Elbow** or **Curve** in the bottom toolbar. Choosing a route replaces manual bends, just as in desktop Draw. Undo restores them, even after saving in the same session. Press **Escape** to deselect. Drag the background to pan.
 
+Choose **Arrow** to remove the target marker or add a filled arrowhead. The source marker, label and bends stay in place. Undo restores the exact previous marker.
+
 Choose **+ Bend** to add a waypoint. Drag the orange handle, or focus it and use the arrow keys to nudge it by one drawing unit. Hold **Shift** to move ten units. **Escape** cancels a drag. One Undo reverses the whole drag. Moving a connected shape leaves the waypoint in place. **Clear bend** removes the waypoint and returns to the previous routing mode. On connectors with several waypoints, **Clear bends** removes them all.
 
 Press **Enter** on a selected connector, choose **Label** or double-click the connector to edit its text. Press **Enter** to apply, **Escape** to cancel, or clear the text and press **Enter** to remove the label.
@@ -134,6 +136,8 @@ When the target is in `add_nodes`, include `"direction":"right"` on the new edge
 To find a connector, send `"pick_edge":{"point":{"x":300,"y":120},"zoom":1.5}` to `/api/preview`. The response contains `edge` with its `id` and label `center` in drawing coordinates, or `null` for a miss. Send `"edge_labels":{"arrow-123":"Approved"}` to label an existing connector or one in `add_edges`. An empty string clears the label.
 
 To reroute a connector, send `"edge_routes":{"arrow-123":{"edge_type":"SimpleBezier","waypoints":[]}}`. The scene's `routes` map lists the desktop presets. Keep the prior `edge_type` and `waypoints` together for undo. Include `focus_edge` with a connector ID to request a highlighted SVG and its label centre. Selection does not change the saved stroke.
+
+Send `"end_markers":{"arrow-123":"None"}` to remove a target marker. The other values are `ArrowClosed`, `ArrowOpen` and `Diamond`. You can set a marker in the same request that creates the connector.
 
 To change an existing basic shape, send `"kinds":{"web-123":"diamond"}`. The `shapeCycle` array in `/api/scene` lists the supported kinds in keyboard order.
 

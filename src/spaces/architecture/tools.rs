@@ -156,7 +156,7 @@ pub(crate) fn append_link(
     e.floating = true;
     e.edge_type = EdgeType::Straight;
     e.marker_end = if arrow {
-        MarkerType::ArrowClosed
+        crate::flow_space::ARROW_HEAD
     } else {
         MarkerType::None
     };

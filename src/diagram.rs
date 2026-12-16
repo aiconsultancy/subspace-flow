@@ -86,6 +86,8 @@ pub struct Layout {
     edge_labels: HashMap<String, String>,
     #[serde(default)]
     edge_routes: HashMap<String, RouteEdit>,
+    #[serde(default)]
+    end_markers: HashMap<String, gpui_flow::MarkerType>,
     pub focus_edge: Option<String>,
     pub pick_edge: Option<EdgePick>,
     pub probe: Option<Probe>,
@@ -297,6 +299,7 @@ impl Diagram {
             || !layout.remove_edges.is_empty()
             || !layout.edge_labels.is_empty()
             || !layout.edge_routes.is_empty()
+            || !layout.end_markers.is_empty()
         {
             if self.board != Board::Architecture
                 || layout.remove_edges.len() > self.state.edges.len()
@@ -313,6 +316,7 @@ impl Diagram {
                 let add = std::mem::take(&mut layout.add_edges);
                 let mut labels = std::mem::take(&mut layout.edge_labels);
                 let mut routes = std::mem::take(&mut layout.edge_routes);
+                let mut markers = std::mem::take(&mut layout.end_markers);
                 let mut unplaced: HashSet<_> =
                     layout.add_nodes.iter().map(|n| n.id.clone()).collect();
                 self.state.edges.retain(|e| {
@@ -360,6 +364,9 @@ impl Diagram {
                     if !edge.selectable || edge.hidden || edge.temporary {
                         continue;
                     }
+                    if let Some(marker) = markers.remove(edge.id.as_ref()) {
+                        edge.marker_end = marker;
+                    }
                     if let Some(route) = routes.remove(edge.id.as_ref()) {
                         if !route.valid() {
                             return Err("Invalid connector route".into());
@@ -374,7 +381,7 @@ impl Diagram {
                         edge.label = (!text.trim().is_empty()).then_some(text.into());
                     }
                 }
-                if !labels.is_empty() || !routes.is_empty() {
+                if !labels.is_empty() || !routes.is_empty() || !markers.is_empty() {
                     return Err("Unknown connector".into());
                 }
                 Ok(changed)
@@ -817,6 +824,23 @@ mod tests {
             "arrow-1"
         );
         assert_eq!(edge.marker_end, gpui_flow::MarkerType::ArrowClosed);
+        let original = edge.clone();
+        let invalid = json!({"revision":"test","positions":{},
+            "end_markers":{"arrow-1":"None","missing":"Diamond"}});
+        assert!(
+            diagram
+                .apply_layout(serde_json::from_value(invalid).unwrap())
+                .is_err()
+        );
+        assert_eq!(diagram.state.edges[0], original);
+        let edit = json!({"revision":"test","positions":{},"end_markers":{"arrow-1":"None"}});
+        diagram
+            .apply_layout(serde_json::from_value(edit).unwrap())
+            .unwrap();
+        assert_eq!(
+            diagram.state.edges[0],
+            original.marker_end(gpui_flow::MarkerType::None)
+        );
         let before = diagram.state.nodes.clone();
         for labels in [
             json!({"arrow-1":"bad\nlabel"}),

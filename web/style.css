@@ -293,7 +293,7 @@ main:focus-visible {
   justify-content: center;
   color: var(--accent);
 }
-@media (max-width: 510px) {
+@media (max-width: 610px) {
   #route:not([hidden]) {
     gap: 1px;
     flex-wrap: wrap;
