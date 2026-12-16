@@ -112,6 +112,8 @@ Click a shape and choose **Brush**, or **Copy style** then Shift-click multiple 
 
 Click a connector or its label to select it. Choose **Straight**, **Elbow** or **Curve** in the bottom toolbar. Choosing a route replaces manual bends, just as in desktop Draw. Undo restores them, even after saving in the same session. Press **Escape** to deselect. Drag the background to pan.
 
+Choose **+ Bend** to add a waypoint. Drag the orange handle, or focus it and use the arrow keys to nudge it by one drawing unit. Hold **Shift** to move ten units. **Escape** cancels a drag. One Undo reverses the whole drag. Moving a connected shape leaves the waypoint in place. **Clear bend** removes the waypoint and returns to the previous routing mode. On connectors with several waypoints, **Clear bends** removes them all.
+
 Press **Enter** on a selected connector, choose **Label** or double-click the connector to edit its text. Press **Enter** to apply, **Escape** to cancel, or clear the text and press **Enter** to remove the label.
 
 | HTTP request | Result |
