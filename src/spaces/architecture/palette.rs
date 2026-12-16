@@ -16,6 +16,23 @@ const STROKES: [(&str, u32); 5] = [
     ("Indigo", 0x5546a8),
 ];
 
+pub(crate) fn browser_palette(state: &FlowState) -> serde_json::Value {
+    let defaults: std::collections::HashMap<_, _> = formats::BASIC
+        .iter()
+        .chain(formats::VISIO)
+        .map(|&(kind, _)| (kind, paint::color(kind)))
+        .collect();
+    // A copied custom fill can become the input to Reset stroke on another shape.
+    let outlines: std::collections::HashMap<_, _> = defaults
+        .values()
+        .copied()
+        .chain(FILLS.map(|(_, color)| color))
+        .chain(state.nodes.iter().filter_map(|n| n.fill_color))
+        .map(|fill| (fill, paint::default_stroke(fill)))
+        .collect();
+    serde_json::json!({"fill":FILLS,"stroke":STROKES,"defaults":defaults,"outlines":outlines})
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Channel {
     Fill,
@@ -252,6 +269,16 @@ impl Architecture {
 #[cfg(test)]
 mod tests {
     use super::{Channel, FlowState, Library, card, paint};
+
+    #[test]
+    fn browser_reset_uses_native_outlines_for_custom_and_default_fills() {
+        let mut shape = card("review", "Review", "diamond");
+        shape.fill_color = Some(0x101010);
+        let palette = super::browser_palette(&FlowState::new(vec![shape], vec![]));
+        assert_eq!(palette["outlines"][0x101010_u32.to_string()], 0xb4d6ef);
+        assert_eq!(palette["defaults"]["diamond"], 0xffedb5);
+        assert_eq!(palette["outlines"][0xffedb5_u32.to_string()], 0x263752);
+    }
 
     #[test]
     fn independent_colors_survive_export_and_reset_in_one_undo_step() {

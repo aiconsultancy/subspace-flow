@@ -234,6 +234,105 @@ main:focus-visible {
 }
 #format {
   bottom: 12px;
+  max-width: calc(100% - 16px);
+}
+#format:not([hidden]),
+#colours:not([hidden]),
+#swatches {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+#format:not([hidden]) {
+  flex-wrap: wrap;
+  width: max-content;
+}
+#colours {
+  padding-right: 4px;
+  border-right: 1px solid var(--line);
+}
+#fill,
+#stroke {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#fill::before,
+#stroke::before {
+  content: "";
+  width: 15px;
+  height: 15px;
+  box-sizing: border-box;
+  background: var(--fill);
+  border: 1px solid #21344b47;
+  border-radius: 50%;
+}
+#stroke::before {
+  border: 3px solid var(--stroke);
+}
+#colours [aria-pressed="true"]:not(.swatch) {
+  background: #d7f4ed;
+  color: var(--accent);
+}
+#swatches {
+  gap: 5px;
+  margin-inline: 4px;
+}
+#swatches .swatch {
+  padding: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid #21344b38;
+  background: var(--colour);
+  font-weight: 700;
+}
+#swatches .swatch:hover {
+  box-shadow:
+    0 0 0 2px white,
+    0 0 0 3px var(--accent);
+}
+#swatches .swatch[aria-pressed="true"]::after {
+  content: "✓";
+}
+#swatches[data-channel="stroke"] {
+  color: white;
+}
+#reset-colour {
+  display: flex;
+  padding: 7px;
+}
+#reset-colour svg {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+@media (max-width: 620px) {
+  #swatches {
+    gap: 3px;
+    margin-inline: 0;
+  }
+  #colours {
+    border: 0;
+    padding: 0;
+  }
+  #format:not([hidden]) {
+    width: 340px;
+  }
+  #fill,
+  #stroke {
+    padding: 5px;
+    gap: 4px;
+  }
+  #swatches .swatch {
+    width: 21px;
+    height: 21px;
+  }
 }
 #tools button {
   padding: 5px 10px;

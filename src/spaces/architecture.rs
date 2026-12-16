@@ -15,7 +15,7 @@ pub(crate) mod mcp;
 mod mcp_evaluation;
 pub(crate) mod notes;
 pub(crate) mod paint;
-mod palette;
+pub(crate) mod palette;
 mod recent;
 mod recognition;
 mod recovery;
