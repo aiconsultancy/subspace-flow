@@ -100,6 +100,8 @@ Select a shape or note and drag a handle to resize it. Hold **Shift** on a corne
 
 To add a connected step, select a top-level rectangle, diamond, ellipse or triangle and **click a round arrow**. You can also press **⌘ + Arrow** (Ctrl + Arrow on Windows and Linux). Draw copies the shape’s size and appearance, finds space in that direction and focuses the new label. Type and press **Enter**, or press **Escape** to leave the label blank. One undo removes the step and its arrow.
 
+**Right-click a round arrow** to choose a different shape for the next step. Click a choice or use ↑ and ↓ followed by Enter. Escape closes the menu. To change the selected shape in place, press `[` or `]` to cycle through rectangle, diamond, ellipse and triangle. Its label, colours, size and connections stay in place.
+
 To connect two existing shapes, **drag a round arrow** toward the second shape. Release when the target lights up and the dashed preview becomes a solid arrow. The pointer snaps within ten screen pixels at any zoom. Dropping on empty canvas, dragging back to the source or pressing **Escape** cancels the connection. Move or resize either shape and the arrow follows.
 
 Click a shape and choose **Brush**, or **Copy style** then Shift-click multiple targets and choose **Paste style**. The browser also accepts the desktop shortcuts (Ctrl+Alt+C/V on Windows and Linux). Editing existing connectors and managing files still require the desktop editor.
@@ -118,6 +120,8 @@ To create a Draw shape, include `"add_nodes":[{"id":"web-123","kind":"diamond","
 To preview a connection, include `"probe":{"source":"api","point":{"x":300,"y":120},"zoom":1.5}` in `/api/preview`. The response reports `arrow.state` as `loose`, `blocked` or `attached`. For an attached arrow, use `arrow.target` in `"add_edges":[{"id":"arrow-123","source":"api","target":"db"}]`. Choose a unique `arrow-` ID. Send `"remove_edges":["arrow-123"]` to undo a saved arrow. You can create shapes and connect them in one request.
 
 When the target is in `add_nodes`, include `"direction":"right"` on the new edge to have Draw place the target beside the source and avoid overlapping neighbours. The other directions are `left`, `up` and `down`. Read the resulting position from `bounds`.
+
+To change an existing basic shape, send `"kinds":{"web-123":"diamond"}`. The `shapeCycle` array in `/api/scene` lists the supported kinds in keyboard order.
 
 For Draw, include an optional `styles` object keyed by target ID. Use a source node’s `resolved` value from `/api/scene` to copy its visible colours, or its `appearance` to preserve automatic colours. Send `positions: {}` for a style-only edit.
 
