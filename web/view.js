@@ -397,7 +397,7 @@ function keyboardShape() {
 function reveal(box) {
   // Leave space for the next handle and both floating toolbars.
   const margin = 44 + 4 * zoom;
-  const bottom = matchMedia("(max-width: 620px)").matches ? 96 : 60;
+  const bottom = matchMedia("(max-width: 680px)").matches ? 96 : 60;
   const x = tx + box.x * zoom,
     y = ty + box.y * zoom;
   tx +=
@@ -717,7 +717,7 @@ function paint(nodes) {
 }
 
 let channel = "fill";
-function setColour(value) {
+function updateAppearance(change) {
   const [n] = selection;
   if (
     selection.size !== 1 ||
@@ -729,9 +729,10 @@ function setColour(value) {
     editor
   )
     return;
-  if (n.appearance[channel] === value || n.resolved[channel] === value) return;
+  const updated = change(n);
+  if (!updated) return;
   const group = snapshot([n]);
-  n.appearance = { ...n.appearance, [channel]: value };
+  n.appearance = { ...n.appearance, ...updated };
   const fill = n.appearance.fill ?? graph.palette.defaults[n.kind];
   n.resolved = {
     ...n.appearance,
@@ -742,11 +743,52 @@ function setColour(value) {
   preview();
 }
 
-function showColours() {
+function setColour(value) {
+  updateAppearance((n) => {
+    if (n.appearance[channel] === value || n.resolved[channel] === value)
+      return;
+    return { [channel]: value };
+  });
+}
+
+const styleToggle = $("style-toggle");
+let styling = false;
+styleToggle.onclick = () => {
+  styling = !styling;
+  showStyle();
+};
+const presetLabels = {
+  stroke_width: (v) => (v == null ? "Width Auto" : `Width ${v} px`),
+  opacity: (v) => `Opacity ${v}%`,
+  radius: (v) => `Radius ${v ?? 0} px`,
+};
+function showStyle() {
   const [n] = selection;
   const row = $("colours");
-  row.hidden = $("format").hidden || selection.size !== 1 || brushing;
-  if (row.hidden) return;
+  styleToggle.hidden = $("format").hidden || selection.size !== 1 || brushing;
+  row.hidden = styleToggle.hidden || styling;
+  $("presets").hidden = styleToggle.hidden || !styling;
+  if (styleToggle.hidden) return;
+  styleToggle.textContent = styling ? "Colours" : "Style";
+  styleToggle.title = styling
+    ? "Edit fill and stroke"
+    : "Edit outline width, opacity and corners";
+  styleToggle.setAttribute("aria-expanded", String(styling));
+  if (styling) {
+    const style = n.appearance.style;
+    for (const [key, values] of Object.entries(graph.palette.presets)) {
+      const button = $(key);
+      button.hidden = key === "radius" && n.kind !== "rectangle";
+      const current = key === "radius" && style[key] === 0 ? null : style[key];
+      const next = values[(values.indexOf(current) + 1) % values.length];
+      button.textContent = presetLabels[key](current);
+      button.title = `Next: ${presetLabels[key](next)}`;
+      button.disabled = saving || conflict;
+      button.onclick = () =>
+        updateAppearance(() => ({ style: { ...style, [key]: next } }));
+    }
+    return;
+  }
   for (const key of ["fill", "stroke"]) {
     const button = $(key);
     const hex = rgb(n.resolved[key]).toUpperCase();
@@ -786,7 +828,7 @@ function showColours() {
 for (const key of ["fill", "stroke"])
   $(key).onclick = () => {
     channel = key;
-    showColours();
+    showStyle();
   };
 $("reset-colour").onclick = () => setColour(null);
 
@@ -798,7 +840,7 @@ function controls(message) {
     !!drag?.probe ||
     ![...selection][0]?.appearance ||
     tool !== "select";
-  showColours();
+  showStyle();
   $("copy").disabled = $("brush").disabled = saving || selection.size !== 1;
   $("paste").disabled = saving || !copied || conflict;
   $("brush").setAttribute("aria-pressed", String(brushing));

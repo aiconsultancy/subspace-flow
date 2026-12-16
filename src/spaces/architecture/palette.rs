@@ -16,6 +16,18 @@ const STROKES: [(&str, u32); 5] = [
     ("Indigo", 0x5546a8),
 ];
 
+const WIDTHS: [Option<u8>; 4] = [None, Some(3), Some(5), Some(1)];
+const OPACITIES: [u8; 3] = [100, 75, 50];
+const RADII: [Option<u8>; 3] = [None, Some(12), Some(32)];
+
+fn advance<T: Copy + PartialEq>(values: &[T], current: T) -> T {
+    let index = values.iter().position(|&v| v == current);
+    index
+        .and_then(|i| values.get(i + 1))
+        .copied()
+        .unwrap_or(values[0])
+}
+
 pub(crate) fn browser_palette(state: &FlowState) -> serde_json::Value {
     let defaults: std::collections::HashMap<_, _> = formats::BASIC
         .iter()
@@ -30,7 +42,10 @@ pub(crate) fn browser_palette(state: &FlowState) -> serde_json::Value {
         .chain(state.nodes.iter().filter_map(|n| n.fill_color))
         .map(|fill| (fill, paint::default_stroke(fill)))
         .collect();
-    serde_json::json!({"fill":FILLS,"stroke":STROKES,"defaults":defaults,"outlines":outlines})
+    serde_json::json!({
+        "fill": FILLS, "stroke": STROKES, "defaults": defaults, "outlines": outlines,
+        "presets": {"stroke_width": WIDTHS, "opacity": OPACITIES, "radius": RADII}
+    })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -110,12 +125,7 @@ impl Architecture {
             ))
         };
         let mut next = style;
-        next.stroke_width = match style.stroke_width {
-            None => Some(3),
-            Some(3) => Some(5),
-            Some(5) => Some(1),
-            _ => None,
-        };
+        next.stroke_width = advance(&WIDTHS, style.stroke_width);
         row = row.child(add(
             "outline-width",
             80.,
@@ -125,11 +135,7 @@ impl Architecture {
             next,
         ));
         next = style;
-        next.opacity = match style.opacity {
-            100 => 75,
-            75 => 50,
-            _ => 100,
-        };
+        next.opacity = advance(&OPACITIES, style.opacity);
         row = row.child(add(
             "shape-opacity",
             96.,
@@ -138,11 +144,7 @@ impl Architecture {
         ));
         if rectangle {
             next = style;
-            next.radius = match style.radius {
-                None | Some(0) => Some(12),
-                Some(12) => Some(32),
-                _ => None,
-            };
+            next.radius = advance(&RADII, style.radius.filter(|&r| r != 0));
             row = row.child(add(
                 "corner-radius",
                 76.,
