@@ -1114,7 +1114,7 @@ impl Dashboard for Architecture {
                             })
                             .into_any_element()
                     })
-                    .on_connect(|_, id, s| {
+                    .on_edge_created(|_, id, s| {
                         let sketch = sketch::active(s);
                         if let Some(e) = s.edges.iter_mut().find(|e| e.id == *id) {
                             connector(e);

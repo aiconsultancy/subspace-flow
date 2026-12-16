@@ -26,6 +26,15 @@ pub fn highlight(diagram: &mut Diagram, id: &str) -> Option<Value> {
         .position(|e| e.id.as_ref() == id && e.selectable && !e.hidden && !e.temporary)?;
     let (x, y) = gpui_flow::edges::compute_edge_label_position(state, &state.edges[index])?;
     let center = state.viewport.screen_to_flow(x, y);
+    let edge = &state.edges[index];
+    let endpoints = if crate::diagram::reconnectable(edge) {
+        let ((sx, sy), _, (tx, ty), _) = gpui_flow::edges::edge_endpoints(state, edge)?;
+        Some(
+            json!({"source":state.viewport.screen_to_flow(sx,sy),"target":state.viewport.screen_to_flow(tx,ty)}),
+        )
+    } else {
+        None
+    };
     let edge = &mut state.edges[index];
     let original = (edge.color, edge.stroke_width);
     edge.color = Some(0x00877c);
@@ -33,7 +42,7 @@ pub fn highlight(diagram: &mut Diagram, id: &str) -> Option<Value> {
     let svg = connections(diagram);
     let edge = &mut diagram.state.edges[index];
     (edge.color, edge.stroke_width) = original;
-    Some(json!({"id":id,"center":center,"svg":svg}))
+    Some(json!({"id":id,"center":center,"endpoints":endpoints,"svg":svg}))
 }
 
 pub fn describe(diagram: &Diagram, name: &str) -> Value {

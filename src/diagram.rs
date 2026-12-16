@@ -88,6 +88,8 @@ pub struct Layout {
     edge_routes: HashMap<String, RouteEdit>,
     #[serde(default)]
     end_markers: HashMap<String, gpui_flow::MarkerType>,
+    #[serde(default)]
+    endpoints: HashMap<String, Endpoints>,
     pub focus_edge: Option<String>,
     pub pick_edge: Option<EdgePick>,
     pub probe: Option<Probe>,
@@ -139,6 +141,45 @@ pub struct Probe {
     source: String,
     point: FlowPoint,
     zoom: f32,
+    reconnect: Option<Reconnect>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reconnect {
+    id: String,
+    end: End,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum End {
+    Source,
+    Target,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Endpoints {
+    source: String,
+    target: String,
+}
+
+pub(crate) fn reconnectable(e: &gpui_flow::FlowEdge) -> bool {
+    e.selectable
+        && !e.hidden
+        && !e.temporary
+        && e.source_handle.is_none()
+        && e.target_handle.is_none()
+}
+
+fn connection(edge: &gpui_flow::FlowEdge) -> Connection {
+    Connection {
+        source: edge.source.clone(),
+        target: edge.target.clone(),
+        source_handle: None,
+        target_handle: None,
+    }
 }
 
 #[derive(Deserialize)]
@@ -240,6 +281,33 @@ impl Diagram {
             return Err("Invalid connection preview".into());
         }
         let s = &mut self.state;
+        if let Some(reconnect) = probe.reconnect {
+            let index = s
+                .edges
+                .iter()
+                .position(|e| e.id.as_ref() == reconnect.id && reconnectable(e))
+                .ok_or("Unknown connector")?;
+            let Some(node) = tools::snap_node(s, probe.point, probe.zoom) else {
+                return Ok(json!({"state":"loose"}));
+            };
+            let edge = &s.edges[index];
+            let mut candidate = connection(edge);
+            let end = match reconnect.end {
+                End::Source => &mut candidate.source,
+                End::Target => &mut candidate.target,
+            };
+            if *end == node {
+                return Ok(json!({"state":"blocked"}));
+            }
+            *end = node.clone();
+            if !s.is_valid_reconnection(&candidate, Some(&edge.id)) {
+                return Ok(json!({"state":"blocked"}));
+            }
+            let edge = &mut s.edges[index];
+            edge.source = candidate.source;
+            edge.target = candidate.target;
+            return Ok(json!({"state":"attached","target":node}));
+        }
         let drop = tools::target_at_zoom(s, probe.source.into(), probe.point, probe.zoom);
         match drop {
             LinkDrop::Loose => Ok(json!({"state":"loose"})),
@@ -300,6 +368,7 @@ impl Diagram {
             || !layout.edge_labels.is_empty()
             || !layout.edge_routes.is_empty()
             || !layout.end_markers.is_empty()
+            || !layout.endpoints.is_empty()
         {
             if self.board != Board::Architecture
                 || layout.remove_edges.len() > self.state.edges.len()
@@ -317,6 +386,7 @@ impl Diagram {
                 let mut labels = std::mem::take(&mut layout.edge_labels);
                 let mut routes = std::mem::take(&mut layout.edge_routes);
                 let mut markers = std::mem::take(&mut layout.end_markers);
+                let mut endpoints = std::mem::take(&mut layout.endpoints);
                 let mut unplaced: HashSet<_> =
                     layout.add_nodes.iter().map(|n| n.id.clone()).collect();
                 self.state.edges.retain(|e| {
@@ -325,7 +395,28 @@ impl Diagram {
                 if self.state.edges.len() + remove.len() != edges.len() {
                     return Err("Unknown or protected arrow".into());
                 }
+                // Detach before removing nodes on undo; validate after adding new targets.
+                let mut moved = Vec::new();
+                for (i, edge) in self.state.edges.iter_mut().enumerate() {
+                    if reconnectable(edge)
+                        && let Some(ends) = endpoints.remove(edge.id.as_ref())
+                    {
+                        edge.source = ends.source.into();
+                        edge.target = ends.target.into();
+                        moved.push(i);
+                    }
+                }
                 let changed = self.apply_node_batch(layout)?;
+                if !endpoints.is_empty()
+                    || moved.into_iter().any(|i| {
+                        let edge = &self.state.edges[i];
+                        !self
+                            .state
+                            .is_valid_reconnection(&connection(edge), Some(&edge.id))
+                    })
+                {
+                    return Err("Invalid connector endpoints".into());
+                }
                 for edge in add {
                     let c = Connection {
                         source: edge.source.into(),
@@ -864,6 +955,44 @@ mod tests {
             .unwrap();
         assert_eq!(diagram.state.nodes.len(), 1);
         assert!(diagram.state.edges.is_empty());
+    }
+
+    #[test]
+    fn reconnect_validates_the_final_graph_and_rolls_back_invalid_edits() {
+        let nodes = ["a", "b", "c"].map(|id| card(id, id, "rectangle"));
+        let edges = vec![
+            gpui_flow::FlowEdge::new("first", "a", "b").label("Approved"),
+            gpui_flow::FlowEdge::new("second", "a", "c"),
+        ];
+        let state = FlowState::new(nodes.into(), edges);
+        let saved = Drawing::snapshot(&state, &Library::new()).encode().unwrap();
+        let mut diagram = Diagram::decode(Board::Architecture, saved.as_bytes()).unwrap();
+        let edit = |ends: Value| -> Layout {
+            serde_json::from_value(
+                json!({"revision":"test","positions":{"a":{"x":42,"y":50}},"endpoints":ends}),
+            )
+            .unwrap()
+        };
+        let original = diagram.state.edges.clone();
+        for target in ["a", "c", "missing"] {
+            assert!(
+                diagram
+                    .apply_layout(edit(json!({"first":{"source":"a","target":target}})))
+                    .is_err()
+            );
+            assert_eq!(diagram.state.edges, original);
+            assert_eq!(diagram.state.nodes[0].position, state.nodes[0].position);
+        }
+        let swap =
+            json!({"first":{"source":"a","target":"c"},"second":{"source":"a","target":"b"}});
+        diagram.state.edges[0].selectable = false;
+        assert!(diagram.apply_layout(edit(swap.clone())).is_err());
+        diagram.state.edges[0].selectable = true;
+        diagram.apply_layout(edit(swap)).unwrap();
+        let mut expected = original;
+        expected[0].target = "c".into();
+        expected[1].target = "b".into();
+        assert_eq!(diagram.state.edges, expected);
     }
 
     #[test]

@@ -119,13 +119,17 @@ pub(super) fn target_drop(s: &FlowState, source: SharedString, b: FlowPoint) -> 
     target_at_zoom(s, source, b, s.viewport.zoom)
 }
 
+pub(crate) fn snap_node(s: &FlowState, point: FlowPoint, zoom: f32) -> Option<SharedString> {
+    node_at(s, point, 0.).or_else(|| node_at(s, point, 10. / zoom))
+}
+
 pub(crate) fn target_at_zoom(
     s: &FlowState,
     source: SharedString,
     b: FlowPoint,
     zoom: f32,
 ) -> LinkDrop {
-    let Some(target) = node_at(s, b, 0.).or_else(|| node_at(s, b, 10. / zoom)) else {
+    let Some(target) = snap_node(s, b, zoom) else {
         return LinkDrop::Loose;
     };
     let connection = Connection {
