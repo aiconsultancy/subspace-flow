@@ -21,7 +21,7 @@ mod recovery;
 pub(crate) mod stencils;
 #[cfg(test)]
 mod tests;
-mod tools;
+pub(crate) mod tools;
 use super::builder::document;
 use crate::flow_space::{
     FlowSpaceCore, STANDARD_KEYS, edge_actions, flow_tokens, sidebar_footer_toast, sidebar_heading,

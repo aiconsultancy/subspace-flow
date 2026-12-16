@@ -103,7 +103,7 @@ fn node_at(s: &FlowState, p: FlowPoint, margin: f32) -> Option<SharedString> {
         .map(|n| n.id.clone())
 }
 
-pub(super) enum LinkDrop {
+pub(crate) enum LinkDrop {
     Loose,
     Blocked,
     Attached(Connection),
@@ -116,7 +116,16 @@ fn link_drop(s: &FlowState, a: FlowPoint, b: FlowPoint) -> LinkDrop {
     target_drop(s, source, b)
 }
 pub(super) fn target_drop(s: &FlowState, source: SharedString, b: FlowPoint) -> LinkDrop {
-    let Some(target) = node_at(s, b, 0.).or_else(|| node_at(s, b, 10. / s.viewport.zoom)) else {
+    target_at_zoom(s, source, b, s.viewport.zoom)
+}
+
+pub(crate) fn target_at_zoom(
+    s: &FlowState,
+    source: SharedString,
+    b: FlowPoint,
+    zoom: f32,
+) -> LinkDrop {
+    let Some(target) = node_at(s, b, 0.).or_else(|| node_at(s, b, 10. / zoom)) else {
         return LinkDrop::Loose;
     };
     let connection = Connection {
@@ -132,26 +141,38 @@ pub(super) fn target_drop(s: &FlowState, source: SharedString, b: FlowPoint) -> 
     }
 }
 
+pub(crate) fn append_link(
+    s: &mut FlowState,
+    connection: &Connection,
+    id: SharedString,
+    arrow: bool,
+) -> bool {
+    let sketch = sketch::active(s);
+    let count = s.edges.len();
+    s.add_edge_from_connection(connection, id);
+    let Some(e) = s.edges.get_mut(count) else {
+        return false;
+    };
+    e.floating = true;
+    e.edge_type = EdgeType::Straight;
+    e.marker_end = if arrow {
+        MarkerType::ArrowClosed
+    } else {
+        MarkerType::None
+    };
+    e.sketch = sketch;
+    true
+}
+
 pub(super) fn connect(s: &mut FlowState, connection: Connection, arrow: bool) {
     let id = s.unique_id("link");
-    let sketch = sketch::active(s);
     s.push_undo();
-    s.add_edge_from_connection(&connection, id.clone());
+    append_link(s, &connection, id.clone(), arrow);
     for n in &mut s.nodes {
         n.selected = false;
     }
     for e in &mut s.edges {
         e.selected = e.id == id;
-        if e.selected {
-            e.floating = true;
-            e.edge_type = EdgeType::Straight;
-            e.marker_end = if arrow {
-                MarkerType::ArrowClosed
-            } else {
-                MarkerType::None
-            };
-            e.sketch = sketch;
-        }
     }
 }
 

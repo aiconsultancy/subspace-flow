@@ -5,10 +5,11 @@ use crate::spaces::{
         formats::{BASIC, Drawing, card, kind},
         notes,
         stencils::Library,
+        tools::{self, LinkDrop},
     },
     builder::document::{Document, write_file},
 };
-use gpui_flow::{FlowPoint, FlowState};
+use gpui_flow::{Connection, FlowPoint, FlowState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -73,6 +74,27 @@ pub struct Layout {
     add_nodes: Vec<NewNode>,
     #[serde(default)]
     remove_nodes: HashSet<String>,
+    #[serde(default)]
+    add_edges: Vec<Arrow>,
+    #[serde(default)]
+    remove_edges: HashSet<String>,
+    pub probe: Option<Probe>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Arrow {
+    id: String,
+    source: String,
+    target: String,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Probe {
+    source: String,
+    point: FlowPoint,
+    zoom: f32,
 }
 
 #[derive(Deserialize)]
@@ -145,7 +167,7 @@ impl Diagram {
             let mut node = json!({
                 "id":n.id,"label":n.label,"kind":n.node_type,"parent":n.parent_id,
                 "x":n.position.x,"y":n.position.y,"width":width,"height":height,
-                "z":n.z_index,"hidden":n.hidden,"draggable":n.draggable,
+                "z":n.z_index,"hidden":n.hidden,"draggable":n.draggable,"connectable":n.connectable,
                 "fill":n.fill_color,"stroke":n.stroke_color,"sketch":n.sketch,
                 "shape_style":n.shape_style,
                 "shape":n.shape,"handles":n.handles,"stroke_points":n.stroke_points
@@ -165,8 +187,76 @@ impl Diagram {
             "edges":self.state.edges,"assets":artwork,"viewport":self.state.viewport})
     }
 
-    pub fn apply_layout(&mut self, layout: Layout) -> Result<Vec<usize>, String> {
-        if !layout.add_nodes.is_empty() || !layout.remove_nodes.is_empty() {
+    pub fn preview_arrow(&mut self, probe: Probe) -> Result<Value, String> {
+        if self.board != Board::Architecture
+            || !valid_position(probe.point)
+            || !probe.zoom.is_finite()
+            || probe.zoom <= 0.
+        {
+            return Err("Invalid connection preview".into());
+        }
+        let s = &mut self.state;
+        let drop = tools::target_at_zoom(s, probe.source.into(), probe.point, probe.zoom);
+        match drop {
+            LinkDrop::Loose => Ok(json!({"state":"loose"})),
+            LinkDrop::Attached(c) if s.edges.len() < 5000 => {
+                let id = s.unique_id("preview");
+                tools::append_link(s, &c, id, true);
+                Ok(json!({"state":"attached","target":c.target}))
+            }
+            _ => Ok(json!({"state":"blocked"})),
+        }
+    }
+
+    pub fn apply_layout(&mut self, mut layout: Layout) -> Result<Vec<usize>, String> {
+        if !layout.add_edges.is_empty() || !layout.remove_edges.is_empty() {
+            if self.board != Board::Architecture
+                || layout.remove_edges.len() > self.state.edges.len()
+                || self.state.edges.len() - layout.remove_edges.len() + layout.add_edges.len()
+                    > 5000
+            {
+                return Err("Expected a Draw document with at most 5,000 edges".into());
+            }
+            // A bad endpoint must roll back accompanying moves, creations and removals.
+            let nodes = self.state.nodes.clone();
+            let edges = self.state.edges.clone();
+            let result = (|| {
+                let remove = std::mem::take(&mut layout.remove_edges);
+                let add = std::mem::take(&mut layout.add_edges);
+                self.state.edges.retain(|e| {
+                    !(e.deletable && e.id.starts_with("arrow-") && remove.contains(e.id.as_ref()))
+                });
+                if self.state.edges.len() + remove.len() != edges.len() {
+                    return Err("Unknown or protected arrow".into());
+                }
+                let changed = self.apply_node_batch(layout)?;
+                for edge in add {
+                    let c = Connection {
+                        source: edge.source.into(),
+                        target: edge.target.into(),
+                        source_handle: None,
+                        target_handle: None,
+                    };
+                    let id = gpui_flow::EdgeId::from(edge.id);
+                    if !id.starts_with("arrow-")
+                        || id.len() > 80
+                        || self.state.get_node(&id).is_some()
+                        || !tools::append_link(&mut self.state, &c, id, true)
+                    {
+                        return Err("Invalid or duplicate arrow".into());
+                    }
+                }
+                Ok(changed)
+            })();
+            if result.is_err() {
+                self.state.nodes = nodes;
+                self.state.edges = edges;
+                self.state.rebuild_lookup();
+            }
+            return result;
+        }
+        if layout.probe.is_some() || !layout.add_nodes.is_empty() || !layout.remove_nodes.is_empty()
+        {
             return self.apply_node_batch(layout);
         }
         self.apply_properties(layout)
@@ -476,6 +566,44 @@ mod tests {
                 .is_err()
         );
         assert_eq!(diagram.state.nodes.len(), 2);
+    }
+
+    #[test]
+    fn arrow_batches_validate_against_the_edited_graph_and_roll_back_together() {
+        let state = FlowState::new(vec![card("start", "Start", "ellipse").sketch(true)], vec![]);
+        let saved = Drawing::snapshot(&state, &Library::new()).encode().unwrap();
+        let mut diagram = Diagram::decode(Board::Architecture, saved.as_bytes()).unwrap();
+        let batch = json!({"revision":"test","positions":{"start":{"x":30,"y":40}},
+            "add_nodes":[{"id":"web-end","kind":"rectangle","position":{"x":300,"y":40},"size":[160,88],"text":"End","sketch":true}],
+            "add_edges":[{"id":"arrow-1","source":"start","target":"web-end"}]});
+        let before = diagram.state.nodes.clone();
+        for target in ["missing", "start", "web-end"] {
+            let mut invalid = batch.clone();
+            invalid["add_edges"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":"arrow-2","source":"start","target":target}));
+            assert!(
+                diagram
+                    .apply_layout(serde_json::from_value(invalid).unwrap())
+                    .is_err()
+            );
+            assert_eq!(diagram.state.nodes, before);
+            assert!(diagram.state.edges.is_empty());
+            assert!(diagram.state.get_node(&"web-end".into()).is_none());
+        }
+        diagram
+            .apply_layout(serde_json::from_value(batch).unwrap())
+            .unwrap();
+        let edge = &diagram.state.edges[0];
+        assert!(edge.floating && edge.sketch);
+        assert_eq!(edge.marker_end, gpui_flow::MarkerType::ArrowClosed);
+        let undo = json!({"revision":"test","positions":{},"remove_nodes":["web-end"],"remove_edges":["arrow-1"]});
+        diagram
+            .apply_layout(serde_json::from_value(undo).unwrap())
+            .unwrap();
+        assert_eq!(diagram.state.nodes.len(), 1);
+        assert!(diagram.state.edges.is_empty());
     }
 
     #[test]

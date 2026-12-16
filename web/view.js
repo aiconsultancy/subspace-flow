@@ -13,10 +13,23 @@ for (const direction of ["nw", "ne", "se", "sw", "e", "w", "n", "s"]) {
   grip.style.cursor = `${direction}-resize`;
   grips.append(grip);
 }
+for (const [side, arrow] of Object.entries({
+  n: "↑",
+  s: "↓",
+  w: "←",
+  e: "→",
+})) {
+  const handle = document.createElement("span");
+  handle.dataset.connect = side;
+  handle.title = "Drag to connect";
+  handle.textContent = arrow;
+  grips.append(handle);
+}
 function showGrips() {
   const n = selection.size === 1 && [...selection][0];
   grips.hidden =
     !n?.resize ||
+    !!drag?.probe ||
     !!editor ||
     brushing ||
     tool !== "select" ||
@@ -26,12 +39,13 @@ function showGrips() {
   const w = n.width * zoom,
     h = n.height * zoom;
   for (const g of grips.children) {
-    const dir = g.dataset.direction;
-    g.hidden =
-      (dir.length === 1 && (dir === "w" || dir === "e" ? h : w) < 46) ||
-      (n.kind === "text" && dir.includes("n")) ||
-      ((w < 24 || h < 24) && dir !== "se");
-    const offset = 4 * zoom;
+    const dir = g.dataset.direction ?? g.dataset.connect;
+    g.hidden = g.dataset.connect
+      ? n.connectable === false
+      : (dir.length === 1 && (dir === "w" || dir === "e" ? h : w) < 46) ||
+        (n.kind === "text" && dir.includes("n")) ||
+        ((w < 24 || h < 24) && dir !== "se");
+    const offset = 4 * zoom + (g.dataset.connect ? 25 : 0);
     g.style.left = `${tx + n.x * zoom + (dir.includes("w") ? -offset : dir.includes("e") ? w + offset : w / 2)}px`;
     g.style.top = `${ty + n.y * zoom + (dir.includes("n") ? -offset : dir.includes("s") ? h + offset : h / 2)}px`;
   }
@@ -45,6 +59,7 @@ const undo = [],
   redo = [];
 let graph,
   original,
+  savedEdges,
   drag,
   saving = false,
   conflict = false;
@@ -241,7 +256,19 @@ function changes() {
     sketch: n.sketch,
     wrap: n.wrap,
   }));
-  return { positions, sizes, styles, labels, add_nodes, remove_nodes };
+  const removed = new Set(savedEdges);
+  const add_edges = graph.edges.filter((edge) => !removed.delete(edge));
+  const remove_edges = Array.from(removed, (e) => e.id);
+  return {
+    positions,
+    sizes,
+    styles,
+    labels,
+    add_nodes,
+    remove_nodes,
+    add_edges,
+    remove_edges,
+  };
 }
 
 function dirty(edits) {
@@ -509,7 +536,10 @@ function controls(message) {
   const changed = dirty(changes());
   showGrips();
   $("format").hidden =
-    !!editor || ![...selection][0]?.appearance || tool !== "select";
+    !!editor ||
+    !!drag?.probe ||
+    ![...selection][0]?.appearance ||
+    tool !== "select";
   $("copy").disabled = $("brush").disabled = saving || selection.size !== 1;
   $("paste").disabled = saving || !copied || conflict;
   $("brush").setAttribute("aria-pressed", String(brushing));
@@ -545,17 +575,22 @@ async function preview() {
     do {
       version = generation;
       const edits = changes();
+      if (drag?.probe?.point) edits.probe = drag.probe;
       const result = dirty(edits)
         ? await request("/api/preview", "POST", edits, pending.signal)
         : graph;
-      if (!saving) {
+      if (!saving && (!edits.probe || version === generation)) {
         connections(result.connections);
+        if (result.arrow) showTarget(result.arrow);
         if (version === generation || drag?.direction)
           renderNodes(result, version === generation);
       }
     } while (version !== generation && !saving);
   } catch (e) {
-    if (e.name !== "AbortError") controls(e.message);
+    if (e.name !== "AbortError") {
+      if (drag?.probe) endArrow();
+      controls(e.message);
+    }
   } finally {
     previewing = false;
   }
@@ -631,7 +666,12 @@ function record(group) {
 function restore(from, to) {
   if (saving || drag || !from.length) return;
   const group = from.pop();
-  if (group.created) {
+  if (group.edge) {
+    if (from === undo) graph.edges.splice(graph.edges.indexOf(group.edge), 1);
+    else graph.edges.push(group.edge);
+    to.push(group);
+    preview();
+  } else if (group.created) {
     const n = group.created;
     if (from === undo) {
       selection.delete(n);
@@ -667,6 +707,7 @@ async function save() {
     connections(result.connections);
     renderNodes(result);
     original = snapshot(graph.nodes);
+    savedEdges = graph.edges.slice();
     message = "Saved";
   } catch (e) {
     message = e.message;
@@ -676,11 +717,97 @@ async function save() {
   }
 }
 
+function aim(e) {
+  const { line, anchor, probe } = drag;
+  probe.point = worldPoint(e);
+  const dx = e.clientX - anchor.x,
+    dy = e.clientY - anchor.y;
+  line.style.width = `${Math.hypot(dx, dy)}px`;
+  line.style.transform = `rotate(${Math.atan2(dy, dx)}rad)`;
+  line.hidden = false;
+  line.classList.remove("blocked");
+  drag.target?.classList.remove("target");
+  preview();
+}
+
+function showTarget({ state, target }) {
+  if (drag.released) {
+    if (target) {
+      const edge = {
+        id: `arrow-${crypto.randomUUID()}`,
+        source: drag.probe.source,
+        target,
+      };
+      graph.edges.push(edge);
+      undo.push({ edge });
+      redo.length = 0;
+    }
+    endArrow();
+    return;
+  }
+  drag.line.hidden = !!target;
+  drag.line.classList.toggle("blocked", state === "blocked");
+  drag.target = buttons.get(target);
+  drag.target?.classList.add("target");
+  status(
+    target
+      ? "Release to connect"
+      : state === "blocked"
+        ? "Cannot connect here"
+        : "Drag to another shape · Esc to cancel",
+  );
+}
+
+function endArrow() {
+  drag.target?.classList.remove("target");
+  drag.line.remove();
+  drag = null;
+  controls();
+}
+
 canvas.onpointerdown = (e) => {
   if (!graph || saving || drag || e.button !== 0) return;
   if (e.target === editor) return;
   editor?.blur();
   if (e.target.closest("#format,#tools")) return;
+  if (e.target.dataset.connect) {
+    e.preventDefault();
+    const [source] = selection;
+    const line = document.createElement("div");
+    line.id = "arrow-preview";
+    const box = canvas.getBoundingClientRect();
+    const start = { x: e.clientX, y: e.clientY };
+    const side = e.target.dataset.connect;
+    const bounds = buttons.get(source.id).getBoundingClientRect();
+    const anchor = {
+      x:
+        side === "w"
+          ? bounds.left
+          : side === "e"
+            ? bounds.right
+            : bounds.left + bounds.width / 2,
+      y:
+        side === "n"
+          ? bounds.top
+          : side === "s"
+            ? bounds.bottom
+            : bounds.top + bounds.height / 2,
+    };
+    line.style.left = `${anchor.x - box.left}px`;
+    line.style.top = `${anchor.y - box.top}px`;
+    line.hidden = true;
+    canvas.append(line);
+    canvas.setPointerCapture(e.pointerId);
+    drag = {
+      id: e.pointerId,
+      line,
+      start,
+      anchor,
+      probe: { source: source.id, zoom },
+    };
+    controls("Drag to another shape · Esc to cancel");
+    return;
+  }
   if (e.target.dataset.direction) {
     e.preventDefault();
     canvas.setPointerCapture(e.pointerId);
@@ -800,6 +927,10 @@ function resize(e) {
 }
 canvas.onpointermove = (e) => {
   if (drag?.id !== e.pointerId) return;
+  if (drag.probe) {
+    if (!drag.released) aim(e);
+    return;
+  }
   if (drag.direction) return resize(e);
   if (drag.ghost) return showGhost(e);
   const dx = e.clientX - drag.x,
@@ -812,6 +943,11 @@ canvas.onpointermove = (e) => {
   }
 };
 function finish(cancel) {
+  if (drag.probe) {
+    endArrow();
+    preview();
+    return;
+  }
   const current = drag;
   drag = null;
   if (current.ghost) {
@@ -835,13 +971,20 @@ function finish(cancel) {
 }
 canvas.onpointerup = (e) => {
   if (drag?.id === e.pointerId) {
+    if (drag.probe) {
+      if (Math.hypot(e.clientX - drag.start.x, e.clientY - drag.start.y) < 4)
+        return finish(true);
+      drag.released = true;
+      aim(e);
+      return;
+    }
     if (drag.ghost) showGhost(e);
     if (drag.direction) resize(e);
     finish(false);
   }
 };
 canvas.onpointercancel = canvas.onlostpointercapture = (e) => {
-  if (drag?.id === e.pointerId) finish(true);
+  if (drag?.id === e.pointerId && !drag.released) finish(true);
 };
 canvas.addEventListener(
   "wheel",
@@ -938,6 +1081,7 @@ window.onbeforeunload = (e) => {
 };
 try {
   graph = await request("/api/scene");
+  savedEdges = graph.edges.slice();
   $("tools").hidden = !graph.shapes;
   $("board").textContent = {
     architecture: "Draw",
