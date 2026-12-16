@@ -42,6 +42,7 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
     if diagram.board == Board::Architecture {
         graph["shapeCycle"] = json!(CYCLE);
         graph["bendOffset"] = json!(crate::flow_space::BEND_OFFSET_PX);
+        graph["arrowHead"] = json!(crate::flow_space::ARROW_HEAD);
         graph["routes"] = json!({"Straight":gpui_flow::EdgeType::Straight,"Elbow":crate::flow_space::ELBOW,"Curve":gpui_flow::EdgeType::SimpleBezier});
         graph["palette"] = palette::browser_palette(state);
         let sketch = state.nodes.is_empty() || crate::sketch::active(state);

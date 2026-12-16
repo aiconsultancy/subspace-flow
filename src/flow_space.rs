@@ -705,6 +705,7 @@ pub fn render_edge_toolbar(
 
 pub(crate) const ELBOW: gpui_flow::EdgeType = gpui_flow::EdgeType::Step { offset: 18. };
 pub(crate) const BEND_OFFSET_PX: f32 = 24.;
+pub(crate) const ARROW_HEAD: gpui_flow::MarkerType = gpui_flow::MarkerType::ArrowClosed;
 
 pub(crate) fn edge_actions(
     edge: &gpui_flow::FlowEdge,
@@ -795,7 +796,7 @@ pub(crate) fn edge_actions(
             edge.marker_end != MarkerType::None,
             |e| {
                 e.marker_end = if e.marker_end == MarkerType::None {
-                    MarkerType::ArrowClosed
+                    ARROW_HEAD
                 } else {
                     MarkerType::None
                 };

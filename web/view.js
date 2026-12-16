@@ -291,11 +291,15 @@ function changes() {
   const removed = new Set(savedEdges.keys());
   const add_edges = [];
   const edge_labels = Object.create(null),
+    end_markers = Object.create(null),
     edge_routes = Object.create(null);
   for (const edge of graph.edges) {
     const { id, source, target, label } = edge;
     if (!removed.delete(edge)) add_edges.push({ id, source, target });
     const before = savedEdges.get(edge);
+    const marker = edge.marker_end ?? graph.arrowHead;
+    if (marker !== (before?.marker_end ?? graph.arrowHead))
+      end_markers[id] = marker;
     if ((label ?? "") !== (before?.label ?? "")) edge_labels[id] = label ?? "";
     const previous = before?.route ?? straight;
     const route = routeOf(edge);
@@ -317,6 +321,7 @@ function changes() {
     remove_nodes,
     add_edges,
     edge_labels,
+    end_markers,
     edge_routes,
     remove_edges,
   };
@@ -331,7 +336,10 @@ function routeOf({
 }
 function rememberEdges() {
   return new Map(
-    graph.edges.map((e) => [e, { label: e.label, route: routeOf(e) }]),
+    graph.edges.map((e) => [
+      e,
+      { label: e.label, marker_end: e.marker_end, route: routeOf(e) },
+    ]),
   );
 }
 function nodeDraft(n) {
@@ -702,6 +710,15 @@ function editingBlocked() {
   return editor || saving || drag || conflict;
 }
 $("edge-label").onclick = editConnector;
+$("arrowhead").onclick = () => {
+  if (!selectedEdge || editingBlocked()) return;
+  const { link } = selectedEdge;
+  undo.push({ link, previous: { marker_end: link.marker_end } });
+  redo.length = 0;
+  link.marker_end = link.marker_end === "None" ? graph.arrowHead : "None";
+  controls();
+  preview();
+};
 const routes = [...$("route").querySelectorAll("[data-route]")];
 function applyRoute(link, next) {
   if (next.waypoints.some((p) => Math.abs(p.x) > 1e6 || Math.abs(p.y) > 1e6))
@@ -799,6 +816,11 @@ function showRoute() {
         ? "Elbow"
         : "Curve";
   $("edge-label").disabled = saving || conflict;
+  const arrow = $("arrowhead");
+  const marked = selectedEdge.link.marker_end !== "None";
+  arrow.disabled = saving || conflict;
+  arrow.setAttribute("aria-pressed", String(marked));
+  arrow.title = marked ? "Remove target marker" : "Add target arrowhead";
   $("bend").disabled = saving || conflict;
   $("bend").textContent =
     waypoints.length > 1
@@ -1245,7 +1267,9 @@ function restore(from, to) {
     const { link, previous } = group;
     to.push({
       link,
-      previous: "label" in previous ? { label: link.label } : routeOf(link),
+      previous: Object.fromEntries(
+        Object.keys(previous).map((key) => [key, link[key]]),
+      ),
     });
     Object.assign(link, previous);
     preview();
