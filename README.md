@@ -114,6 +114,8 @@ Click a connector or its label to select it. Choose **Straight**, **Elbow** or *
 
 Choose **Arrow** to remove the target marker or add a filled arrowhead. The source marker, label and bends stay in place. Undo restores the exact previous marker.
 
+Drag either end ring on a selected Draw connector to another shape. The route previews the new attachment before you release. **Escape**, an empty drop or an invalid connection leaves the original in place. The label, manual bends and markers stay with the connector. Connectors tied to named ports do not show these rings.
+
 Choose **+ Bend** to add a waypoint. Drag the orange handle, or focus it and use the arrow keys to nudge it by one drawing unit. Hold **Shift** to move ten units. **Escape** cancels a drag. One Undo reverses the whole drag. Moving a connected shape leaves the waypoint in place. **Clear bend** removes the waypoint and returns to the previous routing mode. On connectors with several waypoints, **Clear bends** removes them all.
 
 Press **Enter** on a selected connector, choose **Label** or double-click the connector to edit its text. Press **Enter** to apply, **Escape** to cancel, or clear the text and press **Enter** to remove the label.
@@ -138,6 +140,8 @@ To find a connector, send `"pick_edge":{"point":{"x":300,"y":120},"zoom":1.5}` t
 To reroute a connector, send `"edge_routes":{"arrow-123":{"edge_type":"SimpleBezier","waypoints":[]}}`. The scene's `routes` map lists the desktop presets. Keep the prior `edge_type` and `waypoints` together for undo. Include `focus_edge` with a connector ID to request a highlighted SVG and its label centre. Selection does not change the saved stroke.
 
 Send `"end_markers":{"arrow-123":"None"}` to remove a target marker. The other values are `ArrowClosed`, `ArrowOpen` and `Diamond`. You can set a marker in the same request that creates the connector.
+
+To reconnect an existing edge, send `"endpoints":{"arrow-123":{"source":"shape-1","target":"shape-4"}}`. Send both node IDs. For a new connector, put the final IDs in `add_edges`. Preview a drop by including `"reconnect":{"id":"arrow-123","end":"target"}` in the connection probe. Use `"source"` for the opposite end.
 
 To change an existing basic shape, send `"kinds":{"web-123":"diamond"}`. The `shapeCycle` array in `/api/scene` lists the supported kinds in keyboard order.
 
