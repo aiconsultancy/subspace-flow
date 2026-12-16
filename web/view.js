@@ -95,6 +95,7 @@ function connections(svg, highlight) {
   if (selectedEdge && highlight?.id === selectedEdge.link.id) {
     selectedEdge.center = highlight.center;
     svg = highlight.svg;
+    showBends();
   }
   // Images keep the server's SVG separate from the page's active DOM.
   const root = new DOMParser().parseFromString(
@@ -190,6 +191,7 @@ function place(n) {
 
 function view() {
   showGrips();
+  showBends();
   world.style.transform = `translate(${tx}px,${ty}px) scale(${zoom})`;
   $("scale").textContent = `${Math.round(zoom * 100)}%`;
 }
@@ -203,10 +205,21 @@ function fit() {
     view();
     return;
   }
-  const x = Math.min(...nodes.map((n) => n.x)),
+  let x = Math.min(...nodes.map((n) => n.x)),
     y = Math.min(...nodes.map((n) => n.y));
-  const w = Math.max(...nodes.map((n) => n.x + n.width)) - x;
-  const h = Math.max(...nodes.map((n) => n.y + n.height)) - y;
+  let right = Math.max(...nodes.map((n) => n.x + n.width));
+  let bottom = Math.max(...nodes.map((n) => n.y + n.height));
+  for (const edge of graph.edges) {
+    if (edge.hidden || edge.temporary) continue;
+    for (const point of edge.waypoints ?? []) {
+      x = Math.min(x, point.x);
+      y = Math.min(y, point.y);
+      right = Math.max(right, point.x);
+      bottom = Math.max(bottom, point.y);
+    }
+  }
+  const w = right - x,
+    h = bottom - y;
   const clearance = graph.shapes ? Math.min(120, canvas.clientHeight / 4) : 0;
   const sides = graph.shapes ? Math.min(44, canvas.clientWidth / 4) : 0;
   zoom = Math.min(
@@ -690,6 +703,15 @@ function editingBlocked() {
 }
 $("edge-label").onclick = editConnector;
 const routes = [...$("route").querySelectorAll("[data-route]")];
+function applyRoute(link, next) {
+  if (next.waypoints.some((p) => Math.abs(p.x) > 1e6 || Math.abs(p.y) > 1e6))
+    return;
+  undo.push({ link, previous: routeOf(link) });
+  redo.length = 0;
+  Object.assign(link, next);
+  controls();
+  preview();
+}
 for (const button of routes)
   button.onclick = () => {
     if (!selectedEdge || editingBlocked()) return;
@@ -701,16 +723,70 @@ for (const button of routes)
       JSON.stringify(previous.edge_type) === JSON.stringify(edge_type)
     )
       return;
-    undo.push({ link, previous });
-    redo.length = 0;
-    Object.assign(link, { edge_type, waypoints: [] });
+    applyRoute(link, { edge_type, waypoints: [] });
     if (!button.matches(":focus-visible"))
       canvas.focus({ preventScroll: true });
-    controls();
-    preview();
   };
 
+$("bend").onclick = () => {
+  if (!selectedEdge || editingBlocked()) return;
+  const { link, center } = selectedEdge;
+  const waypoints = link.waypoints?.length
+    ? []
+    : [{ x: center.x, y: center.y - graph.bendOffset / zoom }];
+  applyRoute(link, { waypoints });
+};
+
+function showBends() {
+  const container = $("bends");
+  const points = selectedEdge?.link.waypoints ?? [];
+  container.hidden = !!editor || saving || conflict;
+  if (container.childElementCount !== points.length) {
+    container.replaceChildren();
+    points.forEach((_, index) => {
+      const grip = document.createElement("button");
+      grip.dataset.bend = index;
+      grip.setAttribute("aria-label", `Bend ${index + 1}`);
+      grip.title = "Drag to move bend · Arrow keys to nudge";
+      container.append(grip);
+    });
+  }
+  points.forEach((p, i) => {
+    const { center, link } = selectedEdge;
+    const nearLabel =
+      link.label &&
+      Math.abs(p.y - center.y) * zoom < 12 + 9 * zoom &&
+      Math.abs(p.x - center.x) * zoom < 12 + link.label.length * 4 * zoom;
+    // Keep the handle clear of the label. Freeze its offset during a drag
+    // so that a moving label cannot pull the handle away from the pointer.
+    const lift =
+      drag?.bend === i
+        ? drag.lift
+        : nearLabel
+          ? Math.max(0, 14 + (p.y - center.y + 8) * zoom)
+          : 0;
+    const grip = container.children[i];
+    grip.style.setProperty("--lift", `${lift}px`);
+    grip.style.left = `${tx + p.x * zoom}px`;
+    grip.style.top = `${ty + p.y * zoom - lift}px`;
+  });
+}
+
+function moveBend(e) {
+  const { link, previous, bend, x, y } = drag;
+  const origin = previous.waypoints[bend];
+  const point = {
+    x: origin.x + (e.clientX - x) / zoom,
+    y: origin.y + (e.clientY - y) / zoom,
+  };
+  if (Math.abs(point.x) > 1e6 || Math.abs(point.y) > 1e6) return;
+  link.waypoints = previous.waypoints.with(bend, point);
+  showBends();
+  preview();
+}
+
 function showRoute() {
+  showBends();
   $("route").hidden = !selectedEdge || !!editor;
   if ($("route").hidden) return;
   const { edge_type, waypoints } = routeOf(selectedEdge.link);
@@ -723,6 +799,13 @@ function showRoute() {
         ? "Elbow"
         : "Curve";
   $("edge-label").disabled = saving || conflict;
+  $("bend").disabled = saving || conflict;
+  $("bend").textContent =
+    waypoints.length > 1
+      ? "Clear bends"
+      : waypoints.length
+        ? "Clear bend"
+        : "+ Bend";
   for (const button of routes) {
     button.disabled = saving || conflict;
     button.setAttribute(
@@ -1039,7 +1122,7 @@ function controls(message) {
             ? "Click shapes to paint · Esc to finish"
             : selectedEdge && !editor
               ? selectedEdge.link.waypoints?.length
-                ? "Choosing a route replaces manual bends · Undo restores them"
+                ? "Drag the orange handle to move a bend · Choosing a route replaces bends"
                 : `${changed ? "Unsaved changes · " : ""}Enter to edit label · Esc to deselect`
               : branchSource() && !editor
                 ? `${changed ? "Unsaved changes · " : ""}[ ] to change shape · Right-click an arrow to choose the next shape`
@@ -1068,7 +1151,7 @@ async function preview() {
         ? await request("/api/preview", "POST", edits, pending.signal)
         : graph;
       if (!saving && (!edits.probe || version === generation)) {
-        if (!selectedEdge || version === generation)
+        if (!selectedEdge || version === generation || drag?.bend != null)
           connections(result.connections, result.highlight);
         if (result.arrow) showTarget(result.arrow);
         if (version === generation || drag?.direction)
@@ -1295,6 +1378,21 @@ canvas.onpointerdown = (e) => {
   if (e.target === editor) return;
   editor?.blur();
   if (e.target.closest("#format,#tools,#route")) return;
+  if (e.target.dataset.bend != null && selectedEdge && !conflict) {
+    const { link } = selectedEdge;
+    drag = {
+      id: e.pointerId,
+      bend: Number(e.target.dataset.bend),
+      link,
+      previous: routeOf(link),
+      x: e.clientX,
+      y: e.clientY,
+      lift: parseFloat(e.target.style.getPropertyValue("--lift")),
+    };
+    e.target.setPointerCapture(e.pointerId);
+    controls("Drag to move bend · Esc to cancel");
+    return;
+  }
   clearEdge();
   if (e.target.dataset.connect) {
     e.preventDefault();
@@ -1458,6 +1556,7 @@ function resize(e) {
 }
 canvas.onpointermove = (e) => {
   if (drag?.id !== e.pointerId) return;
+  if (drag.bend != null) return moveBend(e);
   if (drag.probe) {
     if (
       !drag.released &&
@@ -1494,6 +1593,19 @@ function finish(cancel) {
   }
   const current = drag;
   drag = null;
+  if (current.bend != null) {
+    const { link, previous, bend } = current;
+    const a = link.waypoints[bend],
+      b = previous.waypoints[bend];
+    if (cancel || (a.x === b.x && a.y === b.y)) Object.assign(link, previous);
+    else {
+      undo.push({ link, previous });
+      redo.length = 0;
+    }
+    controls();
+    preview();
+    return;
+  }
   if (current.ghost) {
     current.ghost.remove();
     if (cancel) chooseTool("select");
@@ -1515,6 +1627,11 @@ function finish(cancel) {
 }
 canvas.onpointerup = (e) => {
   if (drag?.id === e.pointerId) {
+    if (drag.bend != null) {
+      moveBend(e);
+      finish(false);
+      return;
+    }
     if (drag.probe) {
       if (
         !drag.probe.point &&
@@ -1635,10 +1752,22 @@ document.onkeydown = (e) => {
     ArrowDown: [0, 1],
     ArrowUp: [0, -1],
   }[e.key];
-  if (!step || !e.target.matches(".node")) return;
+  if (!step) return;
+  const [dx, dy] = step.map((v) => v * (e.shiftKey ? 10 : 1));
+  if (e.target.dataset.bend != null && selectedEdge && !editingBlocked()) {
+    e.preventDefault();
+    const { link } = selectedEdge;
+    const index = Number(e.target.dataset.bend),
+      p = link.waypoints[index];
+    applyRoute(link, {
+      waypoints: link.waypoints.with(index, { x: p.x + dx, y: p.y + dy }),
+    });
+    return;
+  }
+  if (!e.target.matches(".node")) return;
   e.preventDefault();
   const group = groupFor(e.target.dataset.id);
-  move(group, ...step.map((v) => v * (e.shiftKey ? 10 : 1)));
+  move(group, dx, dy);
   record(group);
 };
 $("undo").onclick = () => restore(undo, redo);
