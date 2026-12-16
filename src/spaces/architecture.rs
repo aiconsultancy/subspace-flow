@@ -3,7 +3,7 @@ pub(crate) mod brush;
 mod canvas_file;
 mod cloud;
 mod direct;
-pub(crate) use direct::Direction;
+pub(crate) use direct::{CYCLE, Direction, change_shape};
 mod eraser;
 mod files;
 pub(crate) mod formats;

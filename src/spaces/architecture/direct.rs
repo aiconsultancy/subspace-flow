@@ -41,8 +41,16 @@ pub(super) fn source_node(state: &FlowState) -> Option<&FlowNode> {
     selected_shape(state).filter(|n| n.parent_id.is_none())
 }
 
+pub(crate) const CYCLE: [&str; 4] = ["rectangle", "diamond", "ellipse", "triangle"];
+
+pub(crate) fn change_shape(node: &mut FlowNode, next: &str) {
+    // Keep the displayed fill even when the original shape used its default.
+    node.fill_color = Some(node.fill_color.unwrap_or_else(|| paint::color(kind(node))));
+    node.node_type = Some(next.to_owned().into());
+    node.shape = None;
+}
+
 pub(super) fn cycle_shape(state: &mut FlowState, backwards: bool) -> bool {
-    const CYCLE: [&str; 4] = ["rectangle", "diamond", "ellipse", "triangle"];
     let Some(node) = selected_shape(state) else {
         return false;
     };
@@ -59,13 +67,9 @@ pub(super) fn cycle_shape(state: &mut FlowState, backwards: bool) -> bool {
     let step = if backwards { CYCLE.len() - 1 } else { 1 };
     let next = CYCLE[(index + step) % CYCLE.len()];
     let id = node.id.clone();
-    // The implicit fill is different for each primitive.
-    let fill = node.fill_color.unwrap_or_else(|| paint::color(kind(node)));
     state.push_undo();
     let node = state.get_node_mut(&id).expect("selected shape");
-    node.fill_color = Some(fill);
-    node.node_type = Some(next.into());
-    node.shape = None;
+    change_shape(node, next);
     true
 }
 
