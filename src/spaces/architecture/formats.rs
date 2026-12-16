@@ -155,7 +155,7 @@ fn validate(graph: &Document) -> Result<(), String> {
     }
     graph.validate()?;
     for n in &graph.nodes {
-        if n.stroke_points.len() > 4096
+        if n.stroke_points.len() > super::ink::MAX_POINTS
             || n.stroke_points
                 .iter()
                 .any(|p| !(0.0..=1.0).contains(&p.x) || !(0.0..=1.0).contains(&p.y))

@@ -143,7 +143,10 @@ function mount(node) {
   const button = document.createElement("button");
   button.className = "node";
   button.dataset.id = node.id;
-  button.setAttribute("aria-label", node.label || node.id);
+  button.setAttribute(
+    "aria-label",
+    node.kind === "pencil" ? "Pencil stroke" : node.label || node.id,
+  );
   button.title = node.label;
   button.disabled = !node.draggable;
   button.classList.toggle("frame", node.kind === "Boundary");
@@ -180,6 +183,18 @@ function mount(node) {
     if (node.stroke != null) button.style.borderColor = rgb(node.stroke);
     if (node.panel)
       button.style.background = `url("${image(node.panel)}") center/100% 100% no-repeat`;
+  }
+  if (node.kind === "pencil" && node.stroke_points?.length) {
+    // Leave the empty area inside a loop available to shapes underneath it.
+    button.classList.add("ink");
+    const hit = strokeLayer();
+    hit.setAttribute("viewBox", "0 0 1 1");
+    hit.setAttribute("preserveAspectRatio", "none");
+    hit.firstChild.setAttribute(
+      "points",
+      node.stroke_points.map((p) => `${p.x},${p.y}`).join(" "),
+    );
+    button.append(hit);
   }
   buttons.set(node.id, button);
   world.append(button);
@@ -357,6 +372,7 @@ function rememberEdges() {
 }
 function nodeDraft(n) {
   return {
+    samples: n.samples,
     id: n.id,
     kind: n.kind,
     appearance: n.appearance,
@@ -380,6 +396,7 @@ function chooseTool(next) {
   if (saving || drag || conflict) return;
   clearEdge();
   tool = next;
+  if (next === "pencil") select(null);
   brushing = false;
   canvas.classList.toggle("drawing", tool !== "select");
   for (const b of tools)
@@ -395,6 +412,77 @@ function worldPoint(e) {
     x: (e.clientX - box.left - tx) / zoom,
     y: (e.clientY - box.top - ty) / zoom,
   };
+}
+
+function strokeLayer() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  const line = document.createElementNS(ns, "polyline");
+  line.setAttribute("fill", "none");
+  line.setAttribute("stroke", "#273449");
+  line.setAttribute("stroke-width", "2.5");
+  line.setAttribute("stroke-linecap", "round");
+  line.setAttribute("stroke-linejoin", "round");
+  svg.append(line);
+  return svg;
+}
+
+function sampleInk(e, final = false) {
+  const { samples, ink } = drag;
+  if (samples.length >= graph.pencil.maxPoints - (final ? 0 : 1)) return;
+  const last = samples.at(-1),
+    p = worldPoint(e);
+  if (last && Math.hypot(last.x - p.x, last.y - p.y) <= (final ? 0 : 1)) return;
+  samples.push(p);
+  const point = ink.createSVGPoint();
+  Object.assign(point, p);
+  ink.firstChild.points.appendItem(point);
+}
+
+function finishInk({ ink, samples }, cancel) {
+  const box = ink.firstChild.getBBox();
+  ink.remove();
+  if (
+    cancel ||
+    samples.length < 2 ||
+    (samples.length === 2 && Math.hypot(box.width, box.height) < 2)
+  ) {
+    controls();
+    return;
+  }
+  const pad = graph.pencil.padding,
+    x = box.x - pad,
+    y = box.y - pad,
+    width = box.width + 2 * pad,
+    height = box.height + 2 * pad;
+  ink.removeAttribute("id");
+  ink.setAttribute("viewBox", `${x} ${y} ${width} ${height}`);
+  const n = {
+    id: `ink-${crypto.randomUUID()}`,
+    kind: "pencil",
+    label: "",
+    samples,
+    stroke_points: samples.map((p) => ({
+      x: (p.x - x) / width,
+      y: (p.y - y) / height,
+    })),
+    x,
+    y,
+    width,
+    height,
+    z: 0,
+    draggable: true,
+    connectable: false,
+    resize: { minWidth: 8, minHeight: 8 },
+    sketch: graph.shapes.rectangle.appearance.sketch,
+    symbol: new XMLSerializer().serializeToString(ink),
+  };
+  graph.nodes.push(n);
+  mount(n);
+  undo.push({ created: n });
+  redo.length = 0;
+  controls();
+  preview();
 }
 
 function shapeBox(a, b, square) {
@@ -1218,21 +1306,25 @@ function controls(message) {
     message ||
       (conflict
         ? "File changed. Reload before saving."
-        : tool !== "select"
-          ? "Click or drag to draw · Shift for equal sides · Enter to place and label · Esc to cancel"
-          : brushing
-            ? "Click shapes to paint · Esc to finish"
-            : selectedEdge && !editor
-              ? selectedEdge.link.waypoints?.length
-                ? "Drag an end to reconnect · Orange moves the bend · Changing route clears bends"
-                : `${changed ? "Unsaved changes · " : ""}Enter to edit label · Esc to deselect`
-              : branchSource() && !editor
-                ? `${changed ? "Unsaved changes · " : ""}[ ] to change shape · Right-click an arrow to choose the next shape`
-                : changed
-                  ? "Unsaved changes"
-                  : graph.board === "architecture"
-                    ? "Double-click a shape or connector to label it · Double-click blank space for a note"
-                    : "Drag a box or use the arrow keys to move it."),
+        : tool === "pencil"
+          ? `${changed ? "Unsaved changes · " : ""}Drag to draw · Esc cancels a stroke · V to select`
+          : tool !== "select"
+            ? "Click or drag to draw · Shift for equal sides · Enter to place and label · Esc to cancel"
+            : brushing
+              ? "Click shapes to paint · Esc to finish"
+              : selectedEdge && !editor
+                ? selectedEdge.link.waypoints?.length
+                  ? "Drag an end to reconnect · Orange moves the bend · Changing route clears bends"
+                  : `${changed ? "Unsaved changes · " : ""}Enter to edit label · Esc to deselect`
+                : selection.size === 1 && [...selection][0].kind === "pencil"
+                  ? `${changed ? "Unsaved changes · " : ""}Drag the stroke to move it · Drag a handle to resize`
+                  : branchSource() && !editor
+                    ? `${changed ? "Unsaved changes · " : ""}[ ] to change shape · Right-click an arrow to choose the next shape`
+                    : changed
+                      ? "Unsaved changes"
+                      : graph.board === "architecture"
+                        ? "Double-click a shape or connector to label it · Double-click blank space for a note"
+                        : "Drag a box or use the arrow keys to move it."),
   );
 }
 
@@ -1284,7 +1376,7 @@ async function preview() {
 
 function renderNodes(result, applyBounds = true) {
   for (const n of graph.nodes) {
-    if (!n.appearance && !n.editableLabel) continue;
+    if (!n.appearance && !n.editableLabel && !n.resize) continue;
     const button = buttons.get(n.id);
     if (applyBounds && result.bounds && Object.hasOwn(result.bounds, n.id)) {
       const start = drag?.group?.find((item) => item.n === n);
@@ -1294,7 +1386,7 @@ function renderNodes(result, applyBounds = true) {
     button.style.width = `${n.width}px`;
     button.style.height = `${n.height}px`;
     button.title = n.label;
-    button.setAttribute("aria-label", n.label || n.id);
+    if (n.kind !== "pencil") button.setAttribute("aria-label", n.label || n.id);
     place(n);
     const svg =
       result.symbols && Object.hasOwn(result.symbols, n.id)
@@ -1585,6 +1677,17 @@ canvas.onpointerdown = (e) => {
     controls();
     return;
   }
+  if (tool === "pencil" && !conflict) {
+    e.preventDefault();
+    const ink = strokeLayer();
+    ink.id = "pencil-preview";
+    world.append(ink);
+    canvas.setPointerCapture(e.pointerId);
+    drag = { id: e.pointerId, ink, samples: [] };
+    sampleInk(e);
+    controls();
+    return;
+  }
   if (tool !== "select" && !conflict) {
     const ghost = new Image();
     ghost.id = "ghost";
@@ -1630,6 +1733,7 @@ canvas.onpointerdown = (e) => {
   controls();
 };
 canvas.ondblclick = (e) => {
+  if (tool !== "select") return;
   const button = e.target.closest(".node");
   if (button) editLabel(graph.nodes.find((n) => n.id === button.dataset.id));
   else if (
@@ -1696,6 +1800,11 @@ function resize(e) {
 }
 canvas.onpointermove = (e) => {
   if (drag?.id !== e.pointerId || drag.released) return;
+  if (drag.ink) {
+    for (const sample of e.getCoalescedEvents?.() ?? []) sampleInk(sample);
+    sampleInk(e);
+    return;
+  }
   if (drag.bend != null) return moveBend(e);
   if (drag.probe) {
     if (
@@ -1744,6 +1853,7 @@ function finish(cancel, split) {
   const current = drag;
   if (current.outlined) showInsertion(null);
   drag = null;
+  if (current.ink) return finishInk(current, cancel);
   if (current.bend != null) {
     const { link, previous, bend } = current;
     const a = link.waypoints[bend],
@@ -1787,6 +1897,11 @@ function finish(cancel, split) {
 }
 canvas.onpointerup = (e) => {
   if (drag?.id === e.pointerId) {
+    if (drag.ink) {
+      sampleInk(e, true);
+      finish(false);
+      return;
+    }
     if (drag.bend != null) {
       moveBend(e);
       finish(false);
@@ -1908,7 +2023,7 @@ document.onkeydown = (e) => {
       return;
     }
     const b = tools.find((b) => b.textContent.trim() === e.key.toUpperCase());
-    if (b || (tool !== "select" && e.key === "Enter")) {
+    if (b || (Object.hasOwn(graph.shapes, tool) && e.key === "Enter")) {
       e.preventDefault();
       if (!e.repeat) {
         if (b) chooseTool(b.dataset.tool);

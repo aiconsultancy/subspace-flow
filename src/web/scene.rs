@@ -5,7 +5,7 @@ use crate::{
             CYCLE,
             brush::Appearance,
             formats::{BASIC, card},
-            notes, paint, palette,
+            ink, notes, paint, palette,
         },
         mindmap,
     },
@@ -50,6 +50,7 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
     let mut graph = diagram.describe(name);
     if diagram.board == Board::Architecture {
         graph["shapeCycle"] = json!(CYCLE);
+        graph["pencil"] = json!({"padding":ink::PADDING,"maxPoints":ink::MAX_POINTS});
         graph["bendOffset"] = json!(crate::flow_space::BEND_OFFSET_PX);
         graph["arrowHead"] = json!(crate::flow_space::ARROW_HEAD);
         graph["routes"] = json!({"Straight":gpui_flow::EdgeType::Straight,"Elbow":crate::flow_space::ELBOW,"Curve":gpui_flow::EdgeType::SimpleBezier});

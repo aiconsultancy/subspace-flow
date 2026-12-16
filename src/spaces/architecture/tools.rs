@@ -659,7 +659,7 @@ impl Architecture {
                 if let Some((a, _)) = s.drag {
                     let p = s.point(e.position, cx);
                     if matches!(s.tool, "pencil" | "eraser")
-                        && s.pen.len() < 4095
+                        && s.pen.len() < ink::MAX_POINTS - 1
                         && s.pen
                             .last()
                             .is_some_and(|last| (last.x - p.x).hypot(last.y - p.y) > 1.0)

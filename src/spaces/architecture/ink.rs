@@ -1,6 +1,13 @@
 use super::*;
 use std::fmt::Write as _;
 
+pub(crate) const PADDING: f32 = 4.;
+pub(crate) const MAX_POINTS: usize = 4096;
+
+pub(crate) fn editable(n: &FlowNode) -> bool {
+    kind(n) == "pencil" && !n.stroke_points.is_empty() && n.selectable && n.draggable && !n.hidden
+}
+
 pub fn stroke(id: &str, tool: &str, samples: &[FlowPoint]) -> FlowNode {
     let first = samples[0];
     let (mut x, mut y, mut right, mut bottom) = (first.x, first.y, first.x, first.y);
@@ -10,7 +17,7 @@ pub fn stroke(id: &str, tool: &str, samples: &[FlowPoint]) -> FlowNode {
         right = right.max(p.x);
         bottom = bottom.max(p.y);
     }
-    let pad = if tool == "arrow" { 10. } else { 4. };
+    let pad = if tool == "arrow" { 10. } else { PADDING };
     let (width, height) = (right - x + pad * 2., bottom - y + pad * 2.);
     let mut n = FlowNode::new(id, x - pad, y - pad)
         .size(width, height)
