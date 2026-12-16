@@ -237,6 +237,7 @@ main:focus-visible {
   max-width: calc(100% - 16px);
 }
 #format:not([hidden]),
+#presets:not([hidden]),
 #colours:not([hidden]),
 #swatches {
   display: flex;
@@ -248,7 +249,9 @@ main:focus-visible {
   flex-wrap: wrap;
   width: max-content;
 }
+#presets,
 #colours {
+  width: 336px;
   padding-right: 4px;
   border-right: 1px solid var(--line);
 }
@@ -270,6 +273,10 @@ main:focus-visible {
 }
 #stroke::before {
   border: 3px solid var(--stroke);
+}
+#style-toggle {
+  min-width: 74px;
+  color: var(--accent);
 }
 #colours [aria-pressed="true"]:not(.swatch) {
   background: #d7f4ed;
@@ -312,17 +319,27 @@ main:focus-visible {
   stroke-linejoin: round;
   stroke-linecap: round;
 }
-@media (max-width: 620px) {
+#presets button {
+  font-variant-numeric: tabular-nums;
+  min-width: 94px;
+}
+@media (max-width: 680px) {
   #swatches {
     gap: 3px;
     margin-inline: 0;
   }
+  #presets,
   #colours {
+    width: 100%;
     border: 0;
     padding: 0;
   }
   #format:not([hidden]) {
     width: 340px;
+  }
+  #format > button,
+  #presets button {
+    padding-inline: 6px;
   }
   #fill,
   #stroke {
