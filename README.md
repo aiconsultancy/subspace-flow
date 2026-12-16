@@ -106,6 +106,8 @@ To connect two existing shapes, **drag a round arrow** toward the second shape. 
 
 Select a basic or flowchart shape and choose **Fill** or **Stroke** in the bottom toolbar. Click a swatch to apply it, or hover to see its name and hex value. The reset arrow restores just the active colour. An automatic stroke follows the fill until you choose a stroke colour.
 
+Choose **Style** to adjust outline width, opacity and, for rectangles, corner radius. Click a value to cycle through the desktop presets. Hover to see the next value. Choose **Colours** to return to the swatches.
+
 Click a shape and choose **Brush**, or **Copy style** then Shift-click multiple targets and choose **Paste style**. The browser also accepts the desktop shortcuts (Ctrl+Alt+C/V on Windows and Linux). Editing existing connectors and managing files still require the desktop editor.
 
 | HTTP request | Result |
