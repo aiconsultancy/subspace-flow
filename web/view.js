@@ -7,6 +7,8 @@ const selection = new Set();
 let copied,
   brushing = false;
 let editor;
+let tool = "select";
+const tools = Array.from($("tools").querySelectorAll("button"));
 const undo = [],
   redo = [];
 let graph,
@@ -126,7 +128,12 @@ function view() {
 function fit() {
   if (!graph) return;
   const nodes = graph.nodes.filter((n) => !n.hidden);
-  if (!nodes.length) return;
+  if (!nodes.length) {
+    zoom = 1;
+    tx = ty = 0;
+    view();
+    return;
+  }
   const x = Math.min(...nodes.map((n) => n.x)),
     y = Math.min(...nodes.map((n) => n.y));
   const w = Math.max(...nodes.map((n) => n.x + n.width)) - x;
@@ -168,13 +175,13 @@ function snapshot(nodes) {
 
 function changes() {
   const added = new Set(graph.nodes);
-  const remove_notes = [];
+  const remove_nodes = [];
   const positions = Object.create(null),
     labels = Object.create(null),
     styles = Object.create(null);
   for (const { n, x, y, width, height, label, appearance } of original) {
     if (!added.delete(n)) {
-      remove_notes.push(n.id);
+      remove_nodes.push(n.id);
       continue;
     }
     if (n.x !== x || n.y !== y) positions[n.id] = { x: n.x, y: n.y };
@@ -188,14 +195,16 @@ function changes() {
     )
       styles[n.id] = n.appearance;
   }
-  const add_notes = Array.from(added, (n) => ({
+  const add_nodes = Array.from(added, (n) => ({
     id: n.id,
+    kind: n.kind,
+    appearance: n.appearance,
     position: { x: n.x, y: n.y },
     size: [n.width, n.height],
     text: n.label,
     sketch: n.sketch,
   }));
-  return { positions, styles, labels, add_notes, remove_notes };
+  return { positions, styles, labels, add_nodes, remove_nodes };
 }
 
 function dirty(edits) {
@@ -206,16 +215,122 @@ function editableText(n) {
   return n.kind === "text" ? n.label : n.label.split("\n", 1)[0];
 }
 
-function newNote(e) {
+function chooseTool(next) {
+  if (saving || drag || conflict) return;
+  tool = next;
+  brushing = false;
+  canvas.classList.toggle("drawing", tool !== "select");
+  for (const b of tools)
+    b.setAttribute("aria-pressed", String(b.dataset.tool === tool));
+  canvas.focus({ preventScroll: true });
+  controls();
+}
+for (const b of tools) b.onclick = () => chooseTool(b.dataset.tool);
+
+function worldPoint(e) {
   const box = canvas.getBoundingClientRect();
+  return {
+    x: (e.clientX - box.left - tx) / zoom,
+    y: (e.clientY - box.top - ty) / zoom,
+  };
+}
+
+function shapeBox(a, b, square) {
+  let dx = b.x - a.x,
+    dy = b.y - a.y;
+  const span = Math.max(Math.abs(dx), Math.abs(dy));
+  if (span < 5) return { x: a.x - 80, y: a.y - 44, width: 160, height: 88 };
+  if (square) {
+    dx = Math.sign(dx || 1) * Math.max(64, span);
+    dy = Math.sign(dy || 1) * Math.max(64, span);
+  }
+  return {
+    x: a.x + Math.min(0, dx),
+    y: a.y + Math.min(0, dy),
+    width: Math.max(64, Math.abs(dx)),
+    height: Math.max(44, Math.abs(dy)),
+  };
+}
+
+function showGhost(e) {
+  const box = shapeBox(drag.start, worldPoint(e), e.shiftKey);
+  Object.assign(drag.ghost.style, {
+    left: `${box.x}px`,
+    top: `${box.y}px`,
+    width: `${box.width}px`,
+    height: `${box.height}px`,
+  });
+  drag.box = box;
+}
+
+function createShape(box, label) {
+  const template = graph.shapes[tool];
+  const n = {
+    ...box,
+    ...template,
+    kind: tool,
+    id: `web-${crypto.randomUUID()}`,
+    label: "",
+    z: 0,
+    sketch: template.appearance.sketch,
+    draggable: true,
+    editableLabel: true,
+  };
+  chooseTool("select");
+  graph.nodes.push(n);
+  mount(n);
+  undo.push({ created: n });
+  redo.length = 0;
+  select(n);
+  buttons.get(n.id).focus({ preventScroll: true });
+  preview();
+  if (label) editLabel(n);
+}
+
+function keyboardShape() {
+  const source = selection.size === 1 ? [...selection][0] : null;
+  const box = {
+    width: 176,
+    height: 88,
+    x: source
+      ? source.x + source.width + 64
+      : (canvas.clientWidth / 2 - tx) / zoom - 88,
+    y: source ? source.y : (canvas.clientHeight / 2 - ty) / zoom - 44,
+  };
+  for (let i = 0; i <= graph.nodes.length; i++) {
+    const hit = graph.nodes.find(
+      (n) =>
+        !n.hidden &&
+        n.z >= 0 &&
+        box.x < n.x + n.width + 12 &&
+        box.x + box.width + 12 > n.x &&
+        box.y < n.y + n.height + 12 &&
+        box.y + box.height + 12 > n.y,
+    );
+    if (!hit) break;
+    box.y = hit.y + hit.height + 32;
+  }
+  // Keep the new label in reach, clear of the tool strip and style controls.
+  const x = tx + box.x * zoom,
+    y = ty + box.y * zoom;
+  tx +=
+    Math.max(16, Math.min(x, canvas.clientWidth - box.width * zoom - 16)) - x;
+  ty +=
+    Math.max(84, Math.min(y, canvas.clientHeight - box.height * zoom - 72)) - y;
+  view();
+  createShape(box, true);
+}
+
+function newNote(e) {
+  const point = worldPoint(e);
   const width = 160,
     height = 44;
   const n = {
     id: `note-${crypto.randomUUID()}`,
     kind: "text",
     label: "",
-    x: (e.clientX - box.left - tx) / zoom - width / 2,
-    y: (e.clientY - box.top - ty) / zoom - height / 2,
+    x: point.x - width / 2,
+    y: point.y - height / 2,
     width,
     height,
     z: 0,
@@ -350,7 +465,7 @@ function paint(nodes) {
 
 function controls(message) {
   const changed = dirty(changes());
-  $("format").hidden = !!editor || !selection.size;
+  $("format").hidden = !!editor || !selection.size || tool !== "select";
   $("copy").disabled = $("brush").disabled = saving || selection.size !== 1;
   $("paste").disabled = saving || !copied || conflict;
   $("brush").setAttribute("aria-pressed", String(brushing));
@@ -363,13 +478,15 @@ function controls(message) {
     message ||
       (conflict
         ? "File changed. Reload before saving."
-        : brushing
-          ? "Click shapes to paint · Esc to finish"
-          : changed
-            ? "Unsaved changes"
-            : graph.board === "architecture"
-              ? "Double-click blank space to add a note · Double-click a label to edit"
-              : "Drag a box or use the arrow keys to move it."),
+        : tool !== "select"
+          ? "Click or drag to draw · Shift for equal sides · Enter to place and label · Esc to cancel"
+          : brushing
+            ? "Click shapes to paint · Esc to finish"
+            : changed
+              ? "Unsaved changes"
+              : graph.board === "architecture"
+                ? "Double-click blank space to add a note · Double-click a label to edit"
+                : "Drag a box or use the arrow keys to move it."),
   );
 }
 
@@ -472,6 +589,7 @@ function restore(from, to) {
   if (group.created) {
     const n = group.created;
     if (from === undo) {
+      selection.delete(n);
       graph.nodes.splice(graph.nodes.indexOf(n), 1);
       unmount(n);
     } else {
@@ -517,7 +635,23 @@ canvas.onpointerdown = (e) => {
   if (!graph || saving || drag || e.button !== 0) return;
   if (e.target === editor) return;
   editor?.blur();
-  if (e.target.closest("#format")) return;
+  if (e.target.closest("#format,#tools")) return;
+  if (tool !== "select" && !conflict) {
+    const ghost = new Image();
+    ghost.id = "ghost";
+    ghost.src = image(
+      graph.shapes[tool].symbol.replace(
+        "<svg ",
+        '<svg preserveAspectRatio="none" ',
+      ),
+    );
+    world.append(ghost);
+    canvas.setPointerCapture(e.pointerId);
+    drag = { id: e.pointerId, ghost, start: worldPoint(e) };
+    showGhost(e);
+    controls();
+    return;
+  }
   const button = e.target.closest(".node");
   if (button?.disabled) return;
   const node = button && graph.nodes.find((n) => n.id === button.dataset.id);
@@ -571,6 +705,7 @@ canvas.onkeydown = (e) => {
 };
 canvas.onpointermove = (e) => {
   if (drag?.id !== e.pointerId) return;
+  if (drag.ghost) return showGhost(e);
   const dx = e.clientX - drag.x,
     dy = e.clientY - drag.y;
   if (drag.group) move(drag.group, dx / zoom, dy / zoom);
@@ -583,6 +718,12 @@ canvas.onpointermove = (e) => {
 function finish(cancel) {
   const current = drag;
   drag = null;
+  if (current.ghost) {
+    current.ghost.remove();
+    if (cancel) chooseTool("select");
+    else createShape(current.box, false);
+    return;
+  }
   current.button?.classList.remove("active");
   if (cancel && current.group) move(current.group, 0, 0);
   if (cancel && !current.group) {
@@ -593,9 +734,12 @@ function finish(cancel) {
   record(current.group || []);
 }
 canvas.onpointerup = (e) => {
-  if (drag?.id === e.pointerId) finish(false);
+  if (drag?.id === e.pointerId) {
+    if (drag.ghost) showGhost(e);
+    finish(false);
+  }
 };
-canvas.onlostpointercapture = (e) => {
+canvas.onpointercancel = canvas.onlostpointercapture = (e) => {
   if (drag?.id === e.pointerId) finish(true);
 };
 canvas.addEventListener(
@@ -619,7 +763,8 @@ document.onkeydown = (e) => {
     return;
   }
   if (e.key === "Escape") {
-    if (brushing) brushing = false;
+    if (tool !== "select") chooseTool("select");
+    else if (brushing) brushing = false;
     else select(null);
     controls();
     return;
@@ -644,6 +789,17 @@ document.onkeydown = (e) => {
       $(e.shiftKey ? "redo" : "undo").click();
     }
     return;
+  }
+  if (graph.shapes && !e.altKey && !e.shiftKey && !conflict) {
+    const b = tools.find((b) => b.textContent.trim() === e.key.toUpperCase());
+    if (b || (tool !== "select" && e.key === "Enter")) {
+      e.preventDefault();
+      if (!e.repeat) {
+        if (b) chooseTool(b.dataset.tool);
+        else keyboardShape();
+      }
+      return;
+    }
   }
   const step = {
     ArrowLeft: [-1, 0],
@@ -681,6 +837,7 @@ window.onbeforeunload = (e) => {
 };
 try {
   graph = await request("/api/scene");
+  $("tools").hidden = !graph.shapes;
   $("board").textContent = {
     architecture: "Draw",
     mindmap: "Mind Map",

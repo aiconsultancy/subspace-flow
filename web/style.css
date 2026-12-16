@@ -160,9 +160,9 @@ main:focus-visible {
   border: 0;
   box-shadow: none;
 }
+#tools,
 #format {
   position: absolute;
-  top: 12px;
   left: 50%;
   transform: translateX(-50%);
   background: white;
@@ -171,6 +171,41 @@ main:focus-visible {
   padding: 4px;
   white-space: nowrap;
   box-shadow: 0 3px 12px #21344b16;
+}
+#tools {
+  top: 12px;
+}
+#format {
+  bottom: 12px;
+}
+#tools button {
+  padding: 5px 10px;
+  color: #526479;
+  font-size: 10px;
+}
+#tools svg {
+  display: block;
+  margin-bottom: 3px;
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+}
+#tools button[aria-pressed="true"] {
+  background: #d7f4ed;
+  color: var(--accent);
+}
+main.drawing,
+main.drawing .node {
+  cursor: crosshair;
+}
+#ghost {
+  position: absolute;
+  pointer-events: none;
+  opacity: 0.72;
+  outline: 1px dashed var(--accent);
 }
 #brush[aria-pressed="true"] {
   background: var(--accent);

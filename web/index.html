@@ -27,6 +27,34 @@
   </header>
   <main aria-label="Diagram canvas" tabindex="0">
     <div id="world"><img id="lines" alt="" draggable="false" /></div>
+    <div id="tools" hidden role="group" aria-label="Drawing tools">
+      <button
+        data-tool="select"
+        aria-label="Select"
+        title="Select · V"
+        aria-pressed="true"
+      >
+        <svg viewBox="0 0 24 24"><path d="M4 3l16 9-7 1-3 7z" /></svg>V
+      </button>
+      <button
+        data-tool="rectangle"
+        aria-label="Rectangle"
+        title="Rectangle · R"
+      >
+        <svg viewBox="0 0 24 24">
+          <rect x="3" y="4" width="18" height="16" rx="2" /></svg
+        >R
+      </button>
+      <button data-tool="diamond" aria-label="Diamond" title="Diamond · D">
+        <svg viewBox="0 0 24 24"><path d="M12 2l10 10-10 10L2 12z" /></svg>D
+      </button>
+      <button data-tool="ellipse" aria-label="Ellipse" title="Ellipse · O">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /></svg>O
+      </button>
+      <button data-tool="triangle" aria-label="Triangle" title="Triangle · Y">
+        <svg viewBox="0 0 24 24"><path d="M12 3l10 17H2z" /></svg>Y
+      </button>
+    </div>
     <div id="format" hidden role="group" aria-label="Shape style">
       <button id="copy" title="Copy style (⌥⌘C)">Copy style</button>
       <button id="paste" title="Paste style (⌥⌘V)">Paste style</button>

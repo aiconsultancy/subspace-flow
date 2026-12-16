@@ -1,7 +1,11 @@
 use crate::{
     diagram::{Board, Diagram},
     spaces::{
-        architecture::{brush::Appearance, notes, paint},
+        architecture::{
+            brush::Appearance,
+            formats::{BASIC, card},
+            notes, paint,
+        },
         mindmap,
     },
 };
@@ -16,6 +20,16 @@ pub fn connections(diagram: &Diagram) -> String {
 pub fn describe(diagram: &Diagram, name: &str) -> Value {
     let state = &diagram.state;
     let mut graph = diagram.describe(name);
+    if diagram.board == Board::Architecture {
+        let sketch = state.nodes.is_empty() || crate::sketch::active(state);
+        for &(kind, _) in BASIC {
+            let n = card(kind, "", kind).size(160., 88.).sketch(sketch);
+            if let Some(style) = Appearance::read(&n) {
+                graph["shapes"][kind] = json!({"appearance":style,"resolved":style.resolved(&n),
+                    "symbol":symbol(&n,paint::fragment(&n,&diagram.assets))});
+            }
+        }
+    }
     for (i, n) in state.nodes.iter().enumerate() {
         let node = &mut graph["nodes"][i];
         if n.hidden || node.get("asset").is_some() {
