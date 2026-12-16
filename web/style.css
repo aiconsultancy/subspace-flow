@@ -167,7 +167,46 @@ main:focus-visible {
   height: 20px;
   touch-action: none;
 }
-#grips span::after {
+#grips [data-connect]:not([hidden]) {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  font: bold 15px/1 system-ui;
+  color: var(--accent);
+  background: #dcf5ef;
+  border: 1px solid #93cfc3;
+  cursor: crosshair;
+}
+#grips [data-connect]:hover {
+  background: var(--accent);
+  color: white;
+}
+#arrow-preview {
+  position: absolute;
+  transform-origin: left center;
+  color: var(--accent);
+  border-top: 2px dashed;
+  pointer-events: none;
+}
+#arrow-preview::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: -5px;
+  width: 6px;
+  height: 6px;
+  border-top: 2px solid;
+  border-right: 2px solid;
+  transform: rotate(45deg);
+}
+#arrow-preview.blocked {
+  color: #b84335;
+}
+.node.target {
+  outline: 3px solid var(--accent);
+  outline-offset: 4px;
+}
+#grips [data-direction]::after {
   content: "";
   position: absolute;
   inset: 5px;
