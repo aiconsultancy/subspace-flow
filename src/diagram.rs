@@ -81,7 +81,9 @@ pub struct Layout {
     #[serde(default)]
     add_edges: Vec<Arrow>,
     #[serde(default)]
-    remove_edges: HashSet<String>,
+    pub(crate) remove_edges: HashSet<String>,
+    #[serde(default)]
+    pub(crate) restore_edges: HashMap<String, usize>,
     #[serde(default)]
     edge_labels: HashMap<String, String>,
     #[serde(default)]
@@ -106,11 +108,13 @@ pub(crate) struct EraseProbe {
     whole: bool,
 }
 
+pub(crate) struct Sweep {
+    pub cuts: Vec<(String, Vec<gpui_flow::FlowNode>)>,
+    pub links: HashSet<gpui_flow::EdgeId>,
+}
+
 impl EraseProbe {
-    pub(crate) fn preview(
-        self,
-        state: &FlowState,
-    ) -> Result<Vec<(String, Vec<gpui_flow::FlowNode>)>, String> {
+    pub(crate) fn preview(self, state: &FlowState) -> Result<Sweep, String> {
         if !self.zoom.is_finite()
             || self.zoom <= 0.
             || self.zoom > 5.
@@ -152,7 +156,10 @@ impl EraseProbe {
                 changes.push((n.id.to_string(), parts));
             }
         }
-        Ok(changes)
+        Ok(Sweep {
+            cuts: changes,
+            links: eraser::hit_links(state, &brush, radius),
+        })
     }
 }
 
@@ -463,6 +470,7 @@ impl Diagram {
 
     pub fn apply_layout(&mut self, mut layout: Layout) -> Result<Vec<usize>, String> {
         if !layout.add_edges.is_empty()
+            || !layout.restore_edges.is_empty()
             || !layout.remove_edges.is_empty()
             || !layout.edge_labels.is_empty()
             || !layout.edge_routes.is_empty()
@@ -481,6 +489,7 @@ impl Diagram {
             let edges = self.state.edges.clone();
             let result = (|| {
                 let remove = std::mem::take(&mut layout.remove_edges);
+                let restore = std::mem::take(&mut layout.restore_edges);
                 let add = std::mem::take(&mut layout.add_edges);
                 let mut labels = std::mem::take(&mut layout.edge_labels);
                 let mut routes = std::mem::take(&mut layout.edge_routes);
@@ -488,9 +497,9 @@ impl Diagram {
                 let mut endpoints = std::mem::take(&mut layout.endpoints);
                 let mut unplaced: HashSet<_> =
                     layout.add_nodes.iter().map(|n| n.id.clone()).collect();
-                self.state.edges.retain(|e| {
-                    !(e.deletable && e.id.starts_with("arrow-") && remove.contains(e.id.as_ref()))
-                });
+                self.state
+                    .edges
+                    .retain(|e| !(eraser::removable(e) && remove.contains(e.id.as_ref())));
                 if self.state.edges.len() + remove.len() != edges.len() {
                     return Err("Unknown or protected arrow".into());
                 }
@@ -553,6 +562,7 @@ impl Diagram {
                         let (outgoing, existing) = self.state.edges.split_last_mut().unwrap();
                         let incoming = existing
                             .iter()
+                            .chain(edges.iter().filter(|e| remove.contains(e.id.as_ref())))
                             .find(|e| e.id.as_ref() == id && reconnectable(e))
                             .ok_or("Unknown connector style")?;
                         outgoing.color = incoming.color;
@@ -562,6 +572,35 @@ impl Diagram {
                         outgoing.floating = incoming.floating;
                         outgoing.animated = incoming.animated;
                         outgoing.particle = incoming.particle;
+                    }
+                }
+                if !restore.is_empty() {
+                    // Restored links start at the end of the loaded graph. Reinsert
+                    // them in drawing order after other additions and removals.
+                    let mut ordered = Vec::new();
+                    for (id, index) in restore {
+                        let i = self
+                            .state
+                            .edges
+                            .iter()
+                            .position(|e| e.id.as_ref() == id)
+                            .ok_or("Missing restored connector")?;
+                        let edge = self.state.edges.remove(i);
+                        if self.state.get_node(&edge.source).is_none()
+                            || self.state.get_node(&edge.target).is_none()
+                        {
+                            return Err("Missing restored endpoint".into());
+                        }
+                        ordered.push((index, edge));
+                    }
+                    ordered.sort_by_key(|(i, _)| *i);
+                    let mut previous = None;
+                    for (i, edge) in ordered {
+                        if i > self.state.edges.len() || previous == Some(i) {
+                            return Err("Invalid connector order".into());
+                        }
+                        self.state.edges.insert(i, edge);
+                        previous = Some(i);
                     }
                 }
                 for edge in &mut self.state.edges {
@@ -930,9 +969,18 @@ mod tests {
             zoom: 2.,
             whole,
         };
-        let parts = sweep(false).preview(&diagram.state).unwrap().remove(0).1;
+        let parts = sweep(false)
+            .preview(&diagram.state)
+            .unwrap()
+            .cuts
+            .remove(0)
+            .1;
         assert_eq!(parts.len(), 2);
-        assert!(sweep(true).preview(&diagram.state).unwrap()[0].1.is_empty());
+        assert!(
+            sweep(true).preview(&diagram.state).unwrap().cuts[0]
+                .1
+                .is_empty()
+        );
         let draft = |n: &gpui_flow::FlowNode, index: usize| {
             json!({
                 "id":n.id,"kind":"pencil","position":n.position,"size":n.dimensions(),"text":"","sketch":n.sketch,

@@ -122,22 +122,36 @@ pub(crate) fn pieces(
     Some(pieces)
 }
 
-pub(super) fn erase(s: &mut FlowState, path: &[FlowPoint], whole: bool) {
-    let radius = RADIUS / s.viewport.zoom;
-    let Some(brush) = sweep(path, radius, usize::MAX) else {
-        return;
-    };
+pub(crate) fn removable(edge: &gpui_flow::FlowEdge) -> bool {
+    edge.deletable && !edge.hidden && !edge.temporary
+}
+
+pub(crate) fn hit_links(
+    s: &FlowState,
+    brush: &[FlowPoint],
+    radius: f32,
+) -> HashSet<gpui_flow::EdgeId> {
     let mut links = HashSet::new();
     if !s.edges.is_empty() {
-        for &p in &brush {
+        let threshold = radius * s.viewport.zoom;
+        for &p in brush {
             let (x, y) = s.viewport.flow_to_screen(p);
-            if let Some(id) = gpui_flow::edges::hit_test_edges(s, x, y, RADIUS)
-                && s.edges.iter().any(|e| e.id == id && e.deletable)
+            if let Some(id) = gpui_flow::edges::hit_test_edges(s, x, y, threshold)
+                && s.edges.iter().any(|e| e.id == id && removable(e))
             {
                 links.insert(id);
             }
         }
     }
+    links
+}
+
+pub(super) fn erase(s: &mut FlowState, path: &[FlowPoint], whole: bool) {
+    let radius = RADIUS / s.viewport.zoom;
+    let Some(brush) = sweep(path, radius, usize::MAX) else {
+        return;
+    };
+    let mut links = hit_links(s, &brush, radius);
     let mut changes = vec![];
     for (index, n) in s.nodes.iter().enumerate() {
         if n.hidden || !n.deletable || n.stroke_points.is_empty() {

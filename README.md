@@ -94,7 +94,7 @@ Choose **Pencil (P)** and drag to draw freehand. Close a rectangle, diamond or e
 
 Pencil stays active between strokes. Each stroke is one undo step. Press **V** to select, then double-click a recognised shape to label it. Click the ink itself to move or resize it. You can still select a shape inside a freehand loop.
 
-Choose **Eraser (E)** and drag across standalone Pencil ink. Release to cut the stroke into pieces you can move and resize separately. Hold **Shift** on release to remove every touched stroke in full. **Escape** cancels the sweep. One Undo restores all the affected strokes, even after saving. In Chrome, the eraser leaves shapes and connectors alone.
+Choose **Eraser (E)** and drag across standalone Pencil ink or connectors. Connectors that will be removed turn red. Release to remove them and cut the ink into independently editable pieces. Hold **Shift** on release to remove whole strokes. The shapes at either end stay in place. **Escape** cancels the sweep. One Undo restores the ink and connectors together, even after saving in the same session.
 
 Click a connector with a shape tool or drag an existing basic shape until its centre meets the line. The preview outlines both neighbours and shows where they will move if space is tight. Release to insert the shape, or hold **Option/Alt** to place it without splitting the connector. The incoming segment keeps the label. One Undo restores the connector and all three positions. Connectors with manual bends or named ports are skipped.
 
@@ -143,7 +143,11 @@ For a Pencil stroke, use `"add_nodes":[{"id":"ink-123","kind":"pencil","position
 
 To preview a closed loop, send `recognize` with `samples` and the current `zoom` alongside `revision` and empty `positions` to `POST /api/preview`. The response contains `shape` with `kind`, `x`, `y`, `width` and `height`, or `null` if the stroke should stay ink. Commit the chosen shape or stroke with `add_nodes`.
 
-To cut ink, send `"erase":{"samples":[{"x":80,"y":40},{"x":80,"y":120}],"zoom":1,"whole":false}` with the current edits to `POST /api/preview`. `cuts` maps each touched `stroke-` or `ink-` ID to its remaining pieces. An empty list means removal. Commit the sweep in one request with `remove_nodes` and `add_nodes`. Keep the original ID for the first piece. For each piece, supply `ink` instead of `samples`: `points` contains the returned normalised `stroke_points`, `stroke` the original colour, `z` the stacking level, `index` the final zero-based node position and `selected` the selection flag.
+To preview a sweep, send `"erase":{"samples":[{"x":80,"y":40},{"x":80,"y":120}],"zoom":1,"whole":false}` with the current edits to `POST /api/preview`. `links` lists the IDs of removable connectors and `highlight` contains the highlighted SVG when any are hit. `cuts` maps each touched `stroke-` or `ink-` ID to its remaining pieces. An empty list means removal.
+
+Commit the sweep in one request with `remove_edges`, `remove_nodes` and `add_nodes`. Keep the original stroke ID for the first piece. For each piece, supply `ink` instead of `samples`: `points` contains the returned normalised `stroke_points`, `stroke` the original colour, `z` the stacking level, `index` the final zero-based node position and `selected` the selection flag.
+
+To undo a saved connector removal, pass the ID and its zero-based drawing order, for example `"restore_edges":{"link-3":0}`. The loopback server keeps the removed connector in memory, including its ports, markers, bends and styling. Restoration requires the same running server and a continuous revision history. Restarting the server or changing the file externally ends that history.
 
 To preview a connection, include `"probe":{"source":"api","point":{"x":300,"y":120},"zoom":1.5}` in `/api/preview`. The response reports `arrow.state` as `loose`, `blocked` or `attached`. For an attached arrow, use `arrow.target` in `"add_edges":[{"id":"arrow-123","source":"api","target":"db"}]`. Choose a unique `arrow-` ID. Send `"remove_edges":["arrow-123"]` to undo a saved arrow. You can create shapes and connect them in one request.
 
