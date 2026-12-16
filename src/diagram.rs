@@ -82,7 +82,17 @@ pub struct Layout {
     add_edges: Vec<Arrow>,
     #[serde(default)]
     remove_edges: HashSet<String>,
+    #[serde(default)]
+    edge_labels: HashMap<String, String>,
+    pub pick_edge: Option<EdgePick>,
     pub probe: Option<Probe>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EdgePick {
+    point: FlowPoint,
+    zoom: f32,
 }
 
 #[derive(Deserialize)]
@@ -213,8 +223,53 @@ impl Diagram {
         }
     }
 
+    pub fn pick_edge(&self, pick: EdgePick) -> Result<Value, String> {
+        use gpui_flow::edges::{compute_edge_label_position, hit_test_edges};
+        if self.board != Board::Architecture
+            || !valid_position(pick.point)
+            || !(0.02..=5.).contains(&pick.zoom)
+        {
+            return Err("Invalid connector pick".into());
+        }
+        let s = &self.state;
+        let (x, y) = s.viewport.flow_to_screen(pick.point);
+        let scale = s.viewport.zoom;
+        let hit = hit_test_edges(s, x, y, 8. * scale / pick.zoom);
+        let mut line = Value::Null;
+        for edge in s
+            .edges
+            .iter()
+            .rev()
+            .filter(|e| e.selectable && !e.hidden && !e.temporary)
+        {
+            let on_line = hit.as_ref() == Some(&edge.id);
+            if !on_line && edge.label.is_none() {
+                continue;
+            }
+            let Some((cx, cy)) = compute_edge_label_position(s, edge) else {
+                continue;
+            };
+            let center = s.viewport.screen_to_flow(cx, cy);
+            let target = json!({"id":edge.id,"center":center});
+            // Include the 13px label and its halo when the route bends away.
+            if let Some(text) = &edge.label
+                && (x - cx).abs() <= scale * (text.chars().count() as f32 * 3.8 + 3.)
+                && (y - cy).abs() <= 11. * scale
+            {
+                return Ok(target);
+            }
+            if on_line {
+                line = target;
+            }
+        }
+        Ok(line)
+    }
+
     pub fn apply_layout(&mut self, mut layout: Layout) -> Result<Vec<usize>, String> {
-        if !layout.add_edges.is_empty() || !layout.remove_edges.is_empty() {
+        if !layout.add_edges.is_empty()
+            || !layout.remove_edges.is_empty()
+            || !layout.edge_labels.is_empty()
+        {
             if self.board != Board::Architecture
                 || layout.remove_edges.len() > self.state.edges.len()
                 || self.state.edges.len() - layout.remove_edges.len() + layout.add_edges.len()
@@ -228,6 +283,7 @@ impl Diagram {
             let result = (|| {
                 let remove = std::mem::take(&mut layout.remove_edges);
                 let add = std::mem::take(&mut layout.add_edges);
+                let mut labels = std::mem::take(&mut layout.edge_labels);
                 let mut unplaced: HashSet<_> =
                     layout.add_nodes.iter().map(|n| n.id.clone()).collect();
                 self.state.edges.retain(|e| {
@@ -271,6 +327,23 @@ impl Diagram {
                         return Err("Invalid or duplicate arrow".into());
                     }
                 }
+                for edge in &mut self.state.edges {
+                    let Some(text) = labels.remove(edge.id.as_ref()) else {
+                        continue;
+                    };
+                    if !edge.selectable
+                        || edge.hidden
+                        || edge.temporary
+                        || !valid_text(&text)
+                        || text.contains('\n')
+                    {
+                        return Err("Invalid connector label".into());
+                    }
+                    edge.label = (!text.trim().is_empty()).then_some(text.into());
+                }
+                if !labels.is_empty() {
+                    return Err("Unknown connector".into());
+                }
                 Ok(changed)
             })();
             if result.is_err() {
@@ -280,7 +353,10 @@ impl Diagram {
             }
             return result;
         }
-        if layout.probe.is_some() || !layout.add_nodes.is_empty() || !layout.remove_nodes.is_empty()
+        if layout.probe.is_some()
+            || layout.pick_edge.is_some()
+            || !layout.add_nodes.is_empty()
+            || !layout.remove_nodes.is_empty()
         {
             return self.apply_node_batch(layout);
         }
@@ -676,7 +752,8 @@ mod tests {
         let mut diagram = Diagram::decode(Board::Architecture, saved.as_bytes()).unwrap();
         let batch = json!({"revision":"test","positions":{"start":{"x":30,"y":40}},
             "add_nodes":[{"id":"web-end","kind":"rectangle","position":{"x":300,"y":40},"size":[160,88],"text":"End","sketch":true}],
-            "add_edges":[{"id":"arrow-1","source":"start","target":"web-end"}]});
+            "add_edges":[{"id":"arrow-1","source":"start","target":"web-end"}],
+            "edge_labels":{"arrow-1":"Accept & send"}});
         let before = diagram.state.nodes.clone();
         for target in ["missing", "start", "web-end"] {
             let mut invalid = batch.clone();
@@ -698,7 +775,31 @@ mod tests {
             .unwrap();
         let edge = &diagram.state.edges[0];
         assert!(edge.floating && edge.sketch);
+        assert_eq!(edge.label.as_deref(), Some("Accept & send"));
+        let (x, y) = gpui_flow::edges::compute_edge_label_position(&diagram.state, edge).unwrap();
+        let point = diagram.state.viewport.screen_to_flow(x, y);
+        assert_eq!(
+            diagram.pick_edge(EdgePick { point, zoom: 2. }).unwrap()["id"],
+            "arrow-1"
+        );
         assert_eq!(edge.marker_end, gpui_flow::MarkerType::ArrowClosed);
+        let before = diagram.state.nodes.clone();
+        for labels in [
+            json!({"arrow-1":"bad\nlabel"}),
+            json!({"arrow-1":"new","unknown":"oops"}),
+        ] {
+            let edit = json!({"revision":"test","positions":{"start":{"x":500,"y":30}},"edge_labels":labels});
+            assert!(
+                diagram
+                    .apply_layout(serde_json::from_value(edit).unwrap())
+                    .is_err()
+            );
+            assert_eq!(diagram.state.nodes, before);
+            assert_eq!(
+                diagram.state.edges[0].label.as_deref(),
+                Some("Accept & send")
+            );
+        }
         let undo = json!({"revision":"test","positions":{},"remove_nodes":["web-end"],"remove_edges":["arrow-1"]});
         diagram
             .apply_layout(serde_json::from_value(undo).unwrap())

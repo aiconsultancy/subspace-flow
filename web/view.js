@@ -104,6 +104,19 @@ function connections(svg) {
     width: `${w}px`,
     height: `${h}px`,
   });
+  // The exported halo and foreground share an anchor. Centre both on the
+  // route and leave enough clearance for the two strokes of a sketch arrow.
+  const labels = root.querySelectorAll("text");
+  if (graph.board === "architecture" && labels.length) {
+    for (const label of labels) {
+      label.setAttribute("dominant-baseline", "central");
+      if (label.hasAttribute("stroke")) {
+        label.setAttribute("stroke-linejoin", "round");
+        label.setAttribute("stroke-width", "10");
+      }
+    }
+    svg = new XMLSerializer().serializeToString(root);
+  }
   lines.src = image(svg);
 }
 
@@ -257,8 +270,15 @@ function changes() {
       styles[n.id] = n.appearance;
   }
   const add_nodes = Array.from(added, nodeDraft);
-  const removed = new Set(savedEdges);
-  const add_edges = graph.edges.filter((edge) => !removed.delete(edge));
+  const removed = new Set(savedEdges.keys());
+  const add_edges = [];
+  const edge_labels = Object.create(null);
+  for (const edge of graph.edges) {
+    const { id, source, target, label } = edge;
+    if (!removed.delete(edge)) add_edges.push({ id, source, target });
+    if ((label ?? "") !== (savedEdges.get(edge) ?? ""))
+      edge_labels[id] = label ?? "";
+  }
   const remove_edges = Array.from(removed, (e) => e.id);
   return {
     positions,
@@ -269,6 +289,7 @@ function changes() {
     add_nodes,
     remove_nodes,
     add_edges,
+    edge_labels,
     remove_edges,
   };
 }
@@ -537,7 +558,7 @@ async function branch(direction, kind) {
   edits.add_edges.push({ ...edge, direction });
   const controller = new AbortController();
   pending?.abort();
-  drag = { branch: controller };
+  drag = { request: controller };
   controls("Adding step…");
   try {
     const result = await request(
@@ -546,7 +567,7 @@ async function branch(direction, kind) {
       edits,
       controller.signal,
     );
-    if (drag?.branch !== controller) return;
+    if (drag?.request !== controller) return;
     drag = null;
     Object.assign(n, result.bounds[n.id]);
     n.symbol = result.symbols[n.id];
@@ -561,15 +582,64 @@ async function branch(direction, kind) {
     select(n);
     editLabel(n, false, true);
   } catch (e) {
-    if (drag?.branch === controller) {
+    if (drag?.request === controller) {
       drag = null;
       controls(e.message);
     }
   }
 }
 
-function newNote(e) {
+async function editAt(e) {
   const point = worldPoint(e);
+  if (!graph.edges.length) return newNote(point);
+  const controller = new AbortController();
+  drag = { request: controller };
+  controls();
+  try {
+    const { edge } = await request(
+      "/api/preview",
+      "POST",
+      { ...changes(), pick_edge: { point, zoom } },
+      controller.signal,
+    );
+    if (drag?.request !== controller) return;
+    drag = null;
+    if (!edge) return newNote(point);
+    const link = graph.edges.find((item) => item.id === edge.id);
+    const box = canvas.getBoundingClientRect();
+    openEditor({
+      value: link.label ?? "",
+      name: "Connector label",
+      placeholder: "Label this connector",
+      box: {
+        x: box.x + tx + edge.center.x * zoom,
+        y: box.y + ty + edge.center.y * zoom,
+        width: 0,
+        height: 0,
+      },
+      finish(text, focus) {
+        if (focus) canvas.focus({ preventScroll: true });
+        if (text !== null) {
+          const label = text.trim() ? text : null;
+          if (label !== (link.label ?? null)) {
+            undo.push({ link, label: link.label });
+            redo.length = 0;
+            link.label = label;
+            preview();
+          }
+        }
+        controls();
+      },
+    });
+  } catch (error) {
+    if (drag?.request === controller) {
+      drag = null;
+      controls(error.message);
+    }
+  }
+}
+
+function newNote(point) {
   const width = 160,
     height = 44;
   const n = {
@@ -600,13 +670,47 @@ function editLabel(n, draft = false, initialStep = false) {
     return;
   const button = buttons.get(n.id);
   const note = n.kind === "text";
+  const value = editableText(n);
+  button.classList.add("editing");
+  openEditor({
+    note,
+    value,
+    box: button.getBoundingClientRect(),
+    name: note ? "Note text" : "Shape label",
+    placeholder: draft ? "Type a note" : initialStep ? "Name this step" : "",
+    finish(text, focus) {
+      button.classList.remove("editing");
+      if (draft && !text?.trim()) {
+        unmount(n);
+        if (focus) canvas.focus({ preventScroll: true });
+        controls();
+        return;
+      }
+      if (focus) button.focus({ preventScroll: true });
+      if (text !== null && text !== value) {
+        const group = snapshot([n]);
+        n.label = text + n.label.slice(value.length);
+        if (draft) {
+          graph.nodes.push(n);
+          button.textContent = n.label;
+          button.setAttribute("aria-label", n.label);
+          undo.push({ created: n });
+          redo.length = 0;
+          controls();
+        } else if (!initialStep) record(group);
+        else controls();
+        preview();
+      } else controls();
+    },
+  });
+}
+
+function openEditor({ note = false, value, box, name, placeholder, finish }) {
   const field = document.createElement(note ? "textarea" : "input");
   field.id = "label-editor";
-  if (draft) field.placeholder = "Type a note";
-  if (initialStep) field.placeholder = "Name this step";
-  field.setAttribute("aria-label", note ? "Note text" : "Shape label");
-  field.value = editableText(n);
-  const box = button.getBoundingClientRect();
+  field.placeholder = placeholder;
+  field.setAttribute("aria-label", name);
+  field.value = value;
   const width = Math.min(
     canvas.clientWidth - 16,
     Math.max(210, Math.min(box.width, 480)),
@@ -625,34 +729,13 @@ function editLabel(n, draft = false, initialStep = false) {
     if (editor !== field) return;
     editor = null;
     field.remove();
-    button.classList.remove("editing");
-    if (draft && (!commit || !field.value.trim())) {
-      unmount(n);
-      if (focus) canvas.focus({ preventScroll: true });
-      controls();
-      return;
-    }
-    if (focus) button.focus({ preventScroll: true });
-    if (commit && field.value !== editableText(n)) {
-      const group = snapshot([n]);
-      n.label = field.value + n.label.slice(editableText(n).length);
-      if (draft) {
-        graph.nodes.push(n);
-        button.textContent = n.label;
-        button.setAttribute("aria-label", n.label);
-        undo.push({ created: n });
-        redo.length = 0;
-        controls();
-      } else if (!initialStep) record(group);
-      else controls();
-      preview();
-    } else controls();
+    finish(commit ? field.value : null, focus);
   }
   field.onblur = () => finishEdit(true, false);
   field.oninput = () => {
     position();
     $("save").disabled =
-      conflict || (field.value === editableText(n) && !dirty(changes()));
+      conflict || (field.value === value && !dirty(changes()));
   };
   field.onkeydown = (e) => {
     e.stopPropagation();
@@ -669,7 +752,6 @@ function editLabel(n, draft = false, initialStep = false) {
     }
   };
   editor = field;
-  button.classList.add("editing");
   canvas.append(field);
   position();
   field.focus({ preventScroll: true });
@@ -862,7 +944,7 @@ function controls(message) {
               : changed
                 ? "Unsaved changes"
                 : graph.board === "architecture"
-                  ? "Double-click blank space to add a note · Double-click a label to edit"
+                  ? "Double-click a shape or connector to label it · Double-click blank space for a note"
                   : "Drag a box or use the arrow keys to move it."),
   );
 }
@@ -970,6 +1052,14 @@ function record(group) {
 function restore(from, to) {
   if (saving || drag || !from.length) return;
   const group = from.pop();
+  if (group.link) {
+    const { link, label } = group;
+    to.push({ link, label: link.label });
+    link.label = label;
+    preview();
+    controls();
+    return;
+  }
   if (group.edge) {
     if (from === undo) graph.edges.splice(graph.edges.indexOf(group.edge), 1);
     else graph.edges.push(group.edge);
@@ -1029,7 +1119,7 @@ async function save() {
     connections(result.connections);
     renderNodes(result);
     original = snapshot(graph.nodes);
-    savedEdges = graph.edges.slice();
+    savedEdges = new Map(graph.edges.map((e) => [e, e.label]));
     message = "Saved";
   } catch (e) {
     message = e.message;
@@ -1199,7 +1289,7 @@ canvas.ondblclick = (e) => {
     !conflict &&
     (e.target === canvas || e.target === world)
   )
-    newNote(e);
+    editAt(e);
 };
 canvas.onkeydown = (e) => {
   if (
@@ -1275,8 +1365,8 @@ canvas.onpointermove = (e) => {
   }
 };
 function finish(cancel) {
-  if (drag.branch) {
-    drag.branch.abort();
+  if (drag.request) {
+    drag.request.abort();
     drag = null;
     controls();
     return;
@@ -1443,7 +1533,7 @@ window.onbeforeunload = (e) => {
 };
 try {
   graph = await request("/api/scene");
-  savedEdges = graph.edges.slice();
+  savedEdges = new Map(graph.edges.map((e) => [e, e.label]));
   $("tools").hidden = !graph.shapes;
   $("board").textContent = {
     architecture: "Draw",
