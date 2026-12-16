@@ -94,6 +94,7 @@ function connections(svg, highlight) {
   plainLines = svg;
   if (selectedEdge && highlight?.id === selectedEdge.link.id) {
     selectedEdge.center = highlight.center;
+    selectedEdge.endpoints = highlight.endpoints;
     svg = highlight.svg;
     showBends();
   }
@@ -291,12 +292,15 @@ function changes() {
   const removed = new Set(savedEdges.keys());
   const add_edges = [];
   const edge_labels = Object.create(null),
+    endpoints = Object.create(null),
     end_markers = Object.create(null),
     edge_routes = Object.create(null);
   for (const edge of graph.edges) {
     const { id, source, target, label } = edge;
     if (!removed.delete(edge)) add_edges.push({ id, source, target });
     const before = savedEdges.get(edge);
+    if (before && (before.source !== source || before.target !== target))
+      endpoints[id] = { source, target };
     const marker = edge.marker_end ?? graph.arrowHead;
     if (marker !== (before?.marker_end ?? graph.arrowHead))
       end_markers[id] = marker;
@@ -321,6 +325,7 @@ function changes() {
     remove_nodes,
     add_edges,
     edge_labels,
+    endpoints,
     end_markers,
     edge_routes,
     remove_edges,
@@ -338,7 +343,13 @@ function rememberEdges() {
   return new Map(
     graph.edges.map((e) => [
       e,
-      { label: e.label, marker_end: e.marker_end, route: routeOf(e) },
+      {
+        source: e.source,
+        target: e.target,
+        label: e.label,
+        marker_end: e.marker_end,
+        route: routeOf(e),
+      },
     ]),
   );
 }
@@ -755,9 +766,17 @@ $("bend").onclick = () => {
 };
 
 function showBends() {
+  const ends = selectedEdge?.endpoints;
+  $("endpoints").hidden = !ends || !!editor || saving || conflict || !!drag;
+  if (ends)
+    for (const grip of $("endpoints").children) {
+      const p = ends[grip.dataset.endpoint];
+      grip.style.left = `${tx + p.x * zoom}px`;
+      grip.style.top = `${ty + p.y * zoom}px`;
+    }
   const container = $("bends");
   const points = selectedEdge?.link.waypoints ?? [];
-  container.hidden = !!editor || saving || conflict;
+  container.hidden = !!editor || saving || conflict || !!drag?.probe;
   if (container.childElementCount !== points.length) {
     container.replaceChildren();
     points.forEach((_, index) => {
@@ -1144,7 +1163,7 @@ function controls(message) {
             ? "Click shapes to paint · Esc to finish"
             : selectedEdge && !editor
               ? selectedEdge.link.waypoints?.length
-                ? "Drag the orange handle to move a bend · Choosing a route replaces bends"
+                ? "Drag an end to reconnect · Orange moves the bend · Changing route clears bends"
                 : `${changed ? "Unsaved changes · " : ""}Enter to edit label · Esc to deselect`
               : branchSource() && !editor
                 ? `${changed ? "Unsaved changes · " : ""}[ ] to change shape · Right-click an arrow to choose the next shape`
@@ -1364,7 +1383,14 @@ function aim(e) {
 
 function showTarget({ state, target }) {
   if (drag.released) {
-    if (target) {
+    const reconnect = drag.probe.reconnect;
+    if (target && reconnect) {
+      const { link } = selectedEdge;
+      const key = reconnect.end;
+      undo.push({ link, previous: { [key]: link[key] } });
+      link[key] = target;
+      redo.length = 0;
+    } else if (target) {
       const edge = {
         id: `arrow-${crypto.randomUUID()}`,
         source: drag.probe.source,
@@ -1417,30 +1443,37 @@ canvas.onpointerdown = (e) => {
     controls("Drag to move bend · Esc to cancel");
     return;
   }
-  clearEdge();
-  if (e.target.dataset.connect) {
-    e.preventDefault();
-    const [source] = selection;
+  const end = e.target.dataset.endpoint;
+  if (!end) clearEdge();
+  if (e.target.dataset.connect || end) {
+    if (!end) e.preventDefault();
+    const fixed = end === "source" ? "target" : "source";
+    const sourceId = end ? selectedEdge.link[fixed] : [...selection][0].id;
     const line = document.createElement("div");
     line.id = "arrow-preview";
     const box = canvas.getBoundingClientRect();
     const start = { x: e.clientX, y: e.clientY };
     const side = e.target.dataset.connect;
-    const bounds = buttons.get(source.id).getBoundingClientRect();
-    const anchor = {
-      x:
-        side === "w"
-          ? bounds.left
-          : side === "e"
-            ? bounds.right
-            : bounds.left + bounds.width / 2,
-      y:
-        side === "n"
-          ? bounds.top
-          : side === "s"
-            ? bounds.bottom
-            : bounds.top + bounds.height / 2,
-    };
+    const bounds = end ? null : buttons.get(sourceId).getBoundingClientRect();
+    const anchor = end
+      ? {
+          x: box.left + tx + selectedEdge.endpoints[fixed].x * zoom,
+          y: box.top + ty + selectedEdge.endpoints[fixed].y * zoom,
+        }
+      : {
+          x:
+            side === "w"
+              ? bounds.left
+              : side === "e"
+                ? bounds.right
+                : bounds.left + bounds.width / 2,
+          y:
+            side === "n"
+              ? bounds.top
+              : side === "s"
+                ? bounds.bottom
+                : bounds.top + bounds.height / 2,
+        };
     line.style.left = `${anchor.x - box.left}px`;
     line.style.top = `${anchor.y - box.top}px`;
     line.hidden = true;
@@ -1452,7 +1485,11 @@ canvas.onpointerdown = (e) => {
       side,
       start,
       anchor,
-      probe: { source: source.id, zoom },
+      probe: {
+        source: sourceId,
+        zoom,
+        reconnect: end ? { id: selectedEdge.link.id, end } : undefined,
+      },
     };
     controls(
       branchSource()
@@ -1663,7 +1700,7 @@ canvas.onpointerup = (e) => {
       ) {
         const direction = directions[drag.side];
         endArrow();
-        branch(direction);
+        if (direction) branch(direction);
         return;
       }
       drag.released = true;
