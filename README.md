@@ -98,7 +98,9 @@ To edit a shape or note, double-click it or focus it and press **Enter**. Type t
 
 Select a shape or note and drag a handle to resize it. Hold **Shift** on a corner to keep the proportions. Notes wrap to the new width and grow taller as needed. Attached connectors follow. **Escape** cancels the drag.
 
-Click a shape and choose **Brush**, or **Copy style** then Shift-click multiple targets and choose **Paste style**. The browser also accepts the desktop shortcuts (Ctrl+Alt+C/V on Windows and Linux). Editing connectors and managing files still require the desktop editor.
+To connect two shapes, select the first and drag a **round arrow** toward the second. Release when the target lights up and the dashed preview becomes a solid arrow. The pointer snaps within ten screen pixels at any zoom. Dropping on empty canvas, dragging back to the source or pressing **Escape** cancels the connection. Move or resize either shape and the arrow follows.
+
+Click a shape and choose **Brush**, or **Copy style** then Shift-click multiple targets and choose **Paste style**. The browser also accepts the desktop shortcuts (Ctrl+Alt+C/V on Windows and Linux). Editing existing connectors and managing files still require the desktop editor.
 
 | HTTP request | Result |
 |---|---|
@@ -110,6 +112,8 @@ Click a shape and choose **Brush**, or **Copy style** then Shift-click multiple 
 For Draw nodes with `editableLabel: true` in `/api/scene`, send `labels` keyed by node ID, for example `{"revision":"…","positions":{},"labels":{"api":{"text":"Checkout"}}}`. Supply the title only for shapes and the full text for notes. For nodes with `resize` limits, send `"sizes":{"api":[180,90]}` to set width and height in drawing units. The response includes the resulting bounds after size limits and note wrapping.
 
 To create a Draw shape, include `"add_nodes":[{"id":"web-123","kind":"diamond","position":{"x":80,"y":40},"size":[160,88],"text":"Valid?","sketch":true}]`. Use a unique `web-` ID for `rectangle`, `diamond`, `ellipse` or `triangle`. For a note, use `kind: "text"` and a `note-` ID. The server fits notes and returns the resulting bounds. To undo a saved creation, send `"remove_nodes":["web-123"]`. Only editable, deletable, standalone nodes of these kinds with matching prefixes can be removed.
+
+To preview a connection, include `"probe":{"source":"api","point":{"x":300,"y":120},"zoom":1.5}` in `/api/preview`. The response reports `arrow.state` as `loose`, `blocked` or `attached`. For an attached arrow, use `arrow.target` in `"add_edges":[{"id":"arrow-123","source":"api","target":"db"}]`. Choose a unique `arrow-` ID. Send `"remove_edges":["arrow-123"]` to undo a saved arrow. You can create shapes and connect them in one request.
 
 For Draw, include an optional `styles` object keyed by target ID. Use a source node’s `resolved` value from `/api/scene` to copy its visible colours, or its `appearance` to preserve automatic colours. Send `positions: {}` for a style-only edit.
 
