@@ -4,6 +4,9 @@ const canvas = document.querySelector("main");
 const world = $("world");
 const buttons = new Map();
 const selection = new Set();
+// The server retains deleted connectors. Diff undo edits against the
+// connector's last saved properties, even across intervening saves.
+const removedEdges = new WeakMap();
 const grips = document.createElement("div");
 grips.id = "grips";
 $("tools").before(grips);
@@ -111,6 +114,10 @@ function connections(svg, highlight) {
     svg = highlight.svg;
     showBends();
   }
+  drawLines(svg);
+}
+
+function drawLines(svg) {
   // Images keep the server's SVG separate from the page's active DOM.
   const root = new DOMParser().parseFromString(
     svg,
@@ -319,15 +326,18 @@ function changes() {
   const add_nodes = Array.from(added, nodeDraft);
   const removed = new Set(savedEdges.keys());
   const add_edges = [];
+  const restore_edges = Object.create(null);
   const edge_labels = Object.create(null),
     endpoints = Object.create(null),
     end_markers = Object.create(null),
     edge_routes = Object.create(null);
-  for (const edge of graph.edges) {
+  for (const [index, edge] of graph.edges.entries()) {
     const { id, source, target, label } = edge;
-    if (!removed.delete(edge))
-      add_edges.push({ id, source, target, inherit: edge.inherit });
-    const before = savedEdges.get(edge);
+    const before = savedEdges.get(edge) ?? removedEdges.get(edge);
+    if (!removed.delete(edge)) {
+      if (before) restore_edges[id] = index;
+      else add_edges.push({ id, source, target, inherit: edge.inherit });
+    }
     if (before && (before.source !== source || before.target !== target))
       endpoints[id] = { source, target };
     const marker = edge.marker_end ?? graph.arrowHead;
@@ -358,6 +368,7 @@ function changes() {
     end_markers,
     edge_routes,
     remove_edges,
+    restore_edges,
   };
 }
 
@@ -479,11 +490,12 @@ function eraserTip(ink) {
   return tip;
 }
 
-function replaceInk(nodes) {
+function applySweep({ nodes, edges }) {
   const keep = new Set(nodes);
   for (const n of graph.nodes) if (!keep.has(n)) unmount(n);
   selection.clear();
-  graph.nodes = nodes;
+  graph.nodes = nodes.slice();
+  graph.edges = edges.slice();
   let next = null;
   for (let i = nodes.length - 1; i >= 0; i--) {
     const n = nodes[i];
@@ -500,45 +512,40 @@ function replaceInk(nodes) {
   preview();
 }
 
-async function eraseInk(whole) {
-  const stroke = drag;
-  stroke.released = true;
-  stroke.controller = new AbortController();
-  try {
-    const { cuts } = await request(
-      "/api/preview",
-      "POST",
-      {
-        ...changes(),
-        erase: { samples: stroke.samples, zoom, whole },
-      },
-      stroke.controller.signal,
-    );
-    if (drag !== stroke) return;
-    stroke.ink.remove();
-    drag = null;
-    if (!Object.keys(cuts).length) return controls();
-    const before = graph.nodes.slice();
-    const after = before.flatMap((n) =>
-      Object.hasOwn(cuts, n.id)
-        ? cuts[n.id].map((part, i) => ({
-            ...n,
-            ...part,
-            id: i ? `ink-${crypto.randomUUID()}` : n.id,
-            samples: undefined,
-            selected: false,
-            preview: undefined,
-          }))
-        : n,
-    );
-    undo.push({ sweep: { before, after: after.slice() } });
-    redo.length = 0;
-    replaceInk(after);
-  } catch (error) {
-    if (drag !== stroke) return;
-    finish(true);
-    controls(error.message);
+function showSweep({ cuts, links, highlight }) {
+  if (!drag.released) {
+    if (highlight) {
+      drawLines(highlight);
+      status(
+        `Release to erase ${links.length === 1 ? "1 connector" : `${links.length} connectors`} · Esc cancels`,
+      );
+    }
+    return;
   }
+  drag.ink.remove();
+  drag = null;
+  if (!Object.keys(cuts).length && !links.length) return controls();
+  const before = { nodes: graph.nodes, edges: graph.edges };
+  const nodes = before.nodes.flatMap((n) =>
+    Object.hasOwn(cuts, n.id)
+      ? cuts[n.id].map((part, i) => ({
+          ...n,
+          ...part,
+          id: i ? `ink-${crypto.randomUUID()}` : n.id,
+          samples: undefined,
+          selected: false,
+          preview: undefined,
+        }))
+      : n,
+  );
+  const removed = new Set(links);
+  const after = {
+    nodes,
+    edges: before.edges.filter((edge) => !removed.has(edge.id)),
+  };
+  undo.push({ sweep: { before, after } });
+  redo.length = 0;
+  applySweep(after);
 }
 
 function showRecognition(raw) {
@@ -1501,7 +1508,7 @@ function controls(message) {
       (conflict
         ? "File changed. Reload before saving."
         : tool === "eraser"
-          ? `${changed ? "Unsaved changes · " : ""}Drag across ink · Shift erases whole strokes · Esc cancels`
+          ? `${changed ? "Unsaved changes · " : ""}Erase ink and connectors · Shift for whole strokes · Esc cancels`
           : tool === "pencil"
             ? `${changed ? "Unsaved changes · " : ""}Hold a closed loop for a shape · Esc cancels · V to select`
             : tool !== "select"
@@ -1535,6 +1542,8 @@ async function preview() {
     do {
       version = generation;
       const edits = changes();
+      if (drag?.eraser)
+        edits.erase = { samples: drag.samples, zoom, whole: !!drag.whole };
       if (selectedEdge) edits.focus_edge = selectedEdge.link.id;
       if (drag?.probe?.point) edits.probe = drag.probe;
       if (drag?.insert) {
@@ -1544,6 +1553,10 @@ async function preview() {
       const result = dirty(edits)
         ? await request("/api/preview", "POST", edits, pending.signal)
         : graph;
+      if (edits.erase) {
+        if (drag?.eraser && version === generation) showSweep(result);
+        continue;
+      }
       if (
         !saving &&
         (!(edits.probe || edits.insert) || version === generation)
@@ -1562,7 +1575,7 @@ async function preview() {
   } catch (e) {
     if (e.name !== "AbortError") {
       if (drag?.probe) endArrow();
-      if (drag?.insert) finish(true);
+      if (drag?.insert || drag?.eraser) finish(true);
       controls(e.message);
     }
   } finally {
@@ -1646,9 +1659,7 @@ function restore(from, to) {
   if (group.sweep) {
     clearEdge();
     to.push(group);
-    replaceInk(
-      (from === undo ? group.sweep.before : group.sweep.after).slice(),
-    );
+    applySweep(from === undo ? group.sweep.before : group.sweep.after);
     return;
   }
   if (group.link) {
@@ -1728,7 +1739,10 @@ async function save() {
     connections(result.connections, result.highlight);
     renderNodes(result);
     original = snapshot(graph.nodes);
-    savedEdges = rememberEdges();
+    const current = rememberEdges();
+    for (const [edge, baseline] of savedEdges)
+      if (!current.has(edge)) removedEdges.set(edge, baseline);
+    savedEdges = current;
     message = "Saved";
   } catch (e) {
     message = e.message;
@@ -1891,6 +1905,7 @@ canvas.onpointerdown = (e) => {
     if (tool === "eraser") drag.eraser = eraserTip(ink);
     sampleInk(e);
     controls();
+    if (drag.eraser && graph.edges.length) preview();
     return;
   }
   if (tool !== "select" && !conflict) {
@@ -2001,6 +2016,7 @@ canvas.onpointermove = (e) => {
     for (const sample of e.getCoalescedEvents?.() ?? []) sampleInk(sample);
     sampleInk(e);
     if (!drag.eraser) checkPause(e);
+    else if (graph.edges.length) preview();
     return;
   }
   if (drag.bend != null) return moveBend(e);
@@ -2052,8 +2068,8 @@ function finish(cancel, split) {
   if (current.outlined) showInsertion(null);
   drag = null;
   if (current.eraser) {
-    current.controller?.abort();
     current.ink.remove();
+    connections(plainLines);
     controls();
     return;
   }
@@ -2103,7 +2119,11 @@ canvas.onpointerup = (e) => {
   if (drag?.id === e.pointerId) {
     if (drag.ink) {
       sampleInk(e, true);
-      if (drag.eraser) return eraseInk(e.shiftKey);
+      if (drag.eraser) {
+        drag.whole = e.shiftKey;
+        drag.released = true;
+        return preview();
+      }
       checkPause(e, true);
       finish(false);
       return;

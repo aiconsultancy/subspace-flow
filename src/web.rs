@@ -11,7 +11,14 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
-use std::{convert::Infallible, path::PathBuf, process::ExitCode, time::Duration};
+use std::{
+    collections::HashMap,
+    convert::Infallible,
+    path::PathBuf,
+    process::ExitCode,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 pub fn launch() -> ExitCode {
     match start() {
@@ -47,6 +54,7 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
         .block_on(async {
             let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
             let host = listener.local_addr()?.to_string();
+            let history = Arc::new(Mutex::new(EdgeHistory::default()));
             println!("http://{host}/");
             loop {
                 let (stream, _) = listener.accept().await?;
@@ -54,6 +62,7 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
                     host: host.clone(),
                     board,
                     path: path.clone(),
+                    history: history.clone(),
                 };
                 let service = service_fn(move |req| config.clone().respond(req));
                 tokio::spawn(async move {
@@ -70,6 +79,15 @@ struct Server {
     host: String,
     board: Board,
     path: PathBuf,
+    history: Arc<Mutex<EdgeHistory>>,
+}
+
+// Undo can restore only connectors removed from this document by this server.
+// Keep the original Rust values rather than trusting client-supplied edge data.
+#[derive(Default)]
+struct EdgeHistory {
+    revision: String,
+    removed: HashMap<String, gpui_flow::FlowEdge>,
 }
 type Reply = Response<Full<Bytes>>;
 fn reply(status: u16, mime: &str, body: impl Into<Bytes>) -> Reply {
@@ -181,10 +199,39 @@ impl Server {
         let probe = layout.probe.clone();
         let pick = layout.pick_edge;
         let focus = layout.focus_edge.clone();
+        let removed: Vec<_> = diagram
+            .state
+            .edges
+            .iter()
+            .filter(|e| save && layout.remove_edges.contains(e.id.as_ref()))
+            .cloned()
+            .collect();
+        if !layout.restore_edges.is_empty() {
+            let history = self
+                .history
+                .lock()
+                .map_err(|_| "Connector history unavailable")?;
+            for id in layout.restore_edges.keys() {
+                if history.revision != diagram.revision
+                    || layout.remove_edges.contains(id)
+                    || diagram.state.edges.iter().any(|e| e.id.as_ref() == id)
+                {
+                    return Err("Invalid connector restore".into());
+                }
+                diagram.state.edges.push(
+                    history
+                        .removed
+                        .get(id)
+                        .ok_or("Unknown removed connector")?
+                        .clone(),
+                );
+            }
+        }
         let painted = diagram.apply_layout(layout)?;
         if let Some(erase) = erase {
             let mut cuts = serde_json::Map::new();
-            for (id, parts) in erase.preview(&diagram.state)? {
+            let sweep = erase.preview(&diagram.state)?;
+            for (id, parts) in sweep.cuts {
                 cuts.insert(
                     id,
                     Value::Array(
@@ -195,7 +242,19 @@ impl Server {
                     ),
                 );
             }
-            return Ok(json_reply(200, json!({"cuts":cuts})));
+            let highlight = (!sweep.links.is_empty()).then(|| {
+                for edge in &mut diagram.state.edges {
+                    if sweep.links.contains(&edge.id) {
+                        edge.color = Some(0xb72740);
+                        edge.stroke_width = Some(edge.stroke_width.unwrap_or(2.) + 2.);
+                    }
+                }
+                scene::connections(&diagram)
+            });
+            return Ok(json_reply(
+                200,
+                json!({"cuts":cuts,"links":sweep.links,"highlight":highlight}),
+            ));
         }
         if let Some(pick) = pick {
             let hit = diagram.pick_edge(pick)?;
@@ -206,7 +265,22 @@ impl Server {
         }
         let arrow = probe.map(|p| diagram.preview_arrow(p)).transpose()?;
         let revision = if save {
-            diagram.save(&self.path)?
+            let mut history = self
+                .history
+                .lock()
+                .map_err(|_| "Connector history unavailable")?;
+            let revision = diagram.save(&self.path)?;
+            if history.revision != diagram.revision {
+                history.removed.clear();
+            }
+            history.revision = revision.clone();
+            for edge in &diagram.state.edges {
+                history.removed.remove(edge.id.as_ref());
+            }
+            for edge in removed {
+                history.removed.insert(edge.id.to_string(), edge);
+            }
+            revision
         } else {
             diagram.revision.clone()
         };
@@ -236,4 +310,70 @@ enum Operation {
     Scene,
     Save(Layout),
     Preview(Layout),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spaces::architecture::{
+        formats::{Drawing, card},
+        stencils::Library,
+    };
+    use gpui_flow::{FlowEdge, FlowPoint, FlowState, MarkerType};
+
+    #[test]
+    fn saved_sweep_restores_exact_edges_in_order_only_in_the_current_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("draw.json");
+        let nodes = ["a", "b", "c"].map(|id| card(id, id, "rectangle")).to_vec();
+        let mut first = FlowEdge::new("native", "a", "b")
+            .label("Paid")
+            .color(0x247399)
+            .marker_start(MarkerType::Diamond)
+            .marker_end(MarkerType::None);
+        first.waypoints = vec![FlowPoint::new(132., 67.)];
+        first.dashed = true;
+        let mut protected = FlowEdge::new("fixed", "b", "c");
+        protected.deletable = false;
+        let edges = vec![first, protected, FlowEdge::new("arrow-last", "c", "a")];
+        let state = FlowState::new(nodes, edges.clone());
+        std::fs::write(
+            &path,
+            Drawing::snapshot(&state, &Library::new()).encode().unwrap(),
+        )
+        .unwrap();
+        let server = Server {
+            host: String::new(),
+            board: Board::Architecture,
+            path: path.clone(),
+            history: Default::default(),
+        };
+        let load = || Diagram::load(Board::Architecture, &path).unwrap();
+        let edit = |mut body: Value| {
+            body["revision"] = json!(load().revision);
+            body["positions"] = json!({});
+            serde_json::from_value(body).unwrap()
+        };
+        let save = |body| server.clone().apply(Operation::Save(edit(body)));
+        assert!(save(json!({"remove_edges":["native","fixed"]})).is_err());
+        assert_eq!(load().state.edges, edges);
+        save(json!({"remove_edges":["native","arrow-last"]})).unwrap();
+        let restore = json!({"restore_edges":{"native":0,"arrow-last":2}});
+        assert!(save(json!({"restore_edges":{"unknown":0}})).is_err());
+        assert!(save(json!({"restore_edges":{"native":1,"arrow-last":1}})).is_err());
+        server
+            .clone()
+            .apply(Operation::Preview(edit(restore.clone())))
+            .unwrap();
+        assert_eq!(load().state.edges, edges[1..2]);
+        save(json!({"labels":{"a":{"text":"Changed"}}})).unwrap();
+        save(restore.clone()).unwrap();
+        assert_eq!(load().state.edges, edges);
+        save(json!({"remove_edges":["native","arrow-last"]})).unwrap();
+        let mut external = load();
+        external.state.nodes[0].label = "External".into();
+        external.save(&path).unwrap();
+        assert!(save(restore).is_err());
+        assert_eq!(load().state.edges, edges[1..2]);
+    }
 }
