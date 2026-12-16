@@ -1,6 +1,11 @@
 use super::{Architecture, Context, FlowNode, FlowPoint, Task, card};
 use std::time::Duration;
 
+pub(crate) const HOLD_MS: u64 = 420;
+pub(crate) const SLOP: f32 = 4.;
+pub(crate) const CLOSE: f32 = 48.;
+pub(crate) const MIN_SAMPLES: usize = 8;
+
 #[derive(Default)]
 pub(super) struct Pause {
     pending: Option<(FlowPoint, Task<()>)>,
@@ -11,21 +16,21 @@ impl Architecture {
     pub(super) fn pencil_moved(&mut self, point: FlowPoint, cx: &mut Context<Self>) {
         let zoom = self.core.state.read(cx).viewport.zoom;
         if let Some((anchor, _)) = &self.pause.pending
-            && (point.x - anchor.x).hypot(point.y - anchor.y) * zoom < 4.
+            && (point.x - anchor.x).hypot(point.y - anchor.y) * zoom < SLOP
         {
             return;
         }
         self.pause = Pause::default();
-        if self.pen.len() < 8 {
+        if self.pen.len() < MIN_SAMPLES {
             return;
         }
         let start = self.pen[0];
-        if (point.x - start.x).hypot(point.y - start.y) * zoom > 48. {
+        if (point.x - start.x).hypot(point.y - start.y) * zoom > CLOSE {
             return;
         }
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(420))
+                .timer(Duration::from_millis(HOLD_MS))
                 .await;
             _ = this.update(cx, |s, cx| {
                 if s.tool != "pencil" || s.drag.is_none() {
@@ -48,9 +53,18 @@ impl Architecture {
 
 // Normalise the loop into a unit box. Each outline has a different radius
 // function; weighting errors by arc length keeps slow corners from dominating.
-fn recognize(points: &[FlowPoint], zoom: f32) -> Option<(&'static str, FlowPoint, f32, f32)> {
+pub(crate) fn recognize(
+    points: &[FlowPoint],
+    zoom: f32,
+) -> Option<(&'static str, FlowPoint, f32, f32)> {
+    if points.len() < MIN_SAMPLES {
+        return None;
+    }
     let first = *points.first()?;
     let last = *points.last()?;
+    if (first.x - last.x).hypot(first.y - last.y) * zoom > CLOSE {
+        return None;
+    }
     let (mut l, mut t, mut r, mut b) = (first.x, first.y, first.x, first.y);
     for p in points {
         l = l.min(p.x);

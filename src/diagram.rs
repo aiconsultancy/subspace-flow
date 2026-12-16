@@ -5,7 +5,7 @@ use crate::spaces::{
         brush::Appearance,
         change_shape,
         formats::{BASIC, Drawing, card, kind},
-        ink, notes, placement,
+        ink, notes, placement, recognition,
         stencils::Library,
         tools::{self, LinkDrop},
     },
@@ -94,6 +94,29 @@ pub struct Layout {
     pub pick_edge: Option<EdgePick>,
     pub probe: Option<Probe>,
     pub(crate) insert: Option<crate::spaces::architecture::insertion::Probe>,
+    pub(crate) recognize: Option<PencilProbe>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PencilProbe {
+    samples: Vec<FlowPoint>,
+    zoom: f32,
+}
+
+impl PencilProbe {
+    pub(crate) fn preview(self) -> Result<Value, String> {
+        if !self.zoom.is_finite()
+            || self.zoom <= 0.
+            || !(2..=ink::MAX_POINTS).contains(&self.samples.len())
+            || !self.samples.iter().copied().all(valid_position)
+        {
+            return Err("Invalid pencil preview".into());
+        }
+        let shape = recognition::recognize(&self.samples, self.zoom)
+            .map(|(kind, p, w, h)| json!({"kind":kind,"x":p.x,"y":p.y,"width":w,"height":h}));
+        Ok(json!({"shape":shape}))
+    }
 }
 
 #[derive(Deserialize)]
@@ -768,6 +791,35 @@ impl Diagram {
 mod tests {
     use super::*;
     use crate::spaces::architecture::formats::card;
+
+    #[test]
+    fn pencil_preview_returns_drawing_bounds_and_rejects_invalid_input() {
+        let samples = [
+            (10., 20.),
+            (60., 20.),
+            (110., 20.),
+            (110., 50.),
+            (110., 80.),
+            (60., 80.),
+            (10., 80.),
+            (10., 50.),
+            (10., 20.),
+        ]
+        .map(|(x, y)| FlowPoint::new(x, y));
+        let probe = |zoom| PencilProbe {
+            samples: samples.to_vec(),
+            zoom,
+        };
+        assert_eq!(
+            probe(2.).preview().unwrap()["shape"],
+            json!({"kind":"rectangle","x":10.,"y":20.,"width":100.,"height":60.})
+        );
+        assert!(probe(0.25).preview().unwrap()["shape"].is_null());
+        assert!(probe(0.).preview().is_err());
+        let mut invalid = probe(1.);
+        invalid.samples[1].x = f32::INFINITY;
+        assert!(invalid.preview().is_err());
+    }
 
     #[test]
     fn browser_pencil_rejects_invalid_samples_and_preserves_ink_on_resize() {

@@ -163,13 +163,18 @@ impl Server {
         }
         let insert = layout.insert.take();
         let probes = usize::from(insert.is_some())
+            + usize::from(layout.recognize.is_some())
             + usize::from(layout.probe.is_some())
             + usize::from(layout.pick_edge.is_some());
         if probes > 1
             || (save && probes != 0)
-            || (insert.is_some() && self.board != Board::Architecture)
+            || ((insert.is_some() || layout.recognize.is_some())
+                && self.board != Board::Architecture)
         {
-            return Err("Connection probes are preview-only".into());
+            return Err("Use one compatible probe per preview request".into());
+        }
+        if let Some(pencil) = layout.recognize.take() {
+            return Ok(json_reply(200, pencil.preview()?));
         }
         let probe = layout.probe.clone();
         let pick = layout.pick_edge;
