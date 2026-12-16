@@ -76,7 +76,9 @@ pub(crate) fn grow(n: &mut FlowNode) {
 }
 
 pub(crate) fn resizable(n: &FlowNode) -> bool {
-    n.resizable && editable(n) && (kind(n) == "text" || super::formats::simple(kind(n)))
+    n.resizable
+        && (super::ink::editable(n)
+            || (editable(n) && (kind(n) == "text" || super::formats::simple(kind(n)))))
 }
 
 pub(crate) fn editable(n: &FlowNode) -> bool {

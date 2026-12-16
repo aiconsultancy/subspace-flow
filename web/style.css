@@ -501,6 +501,29 @@ main.drawing .node {
   opacity: 0.72;
   outline: 1px dashed var(--accent);
 }
+#pencil-preview {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 2147483647;
+}
+.node.ink {
+  pointer-events: none;
+}
+.ink svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.ink polyline {
+  stroke: transparent;
+  stroke-width: 14;
+  vector-effect: non-scaling-stroke;
+  pointer-events: stroke;
+}
 #brush[aria-pressed="true"] {
   background: var(--accent);
   color: white;
@@ -532,7 +555,7 @@ main.painting .node {
   user-select: text;
 }
 .node.chosen,
-.node:hover,
+main:not(.drawing) .node:hover,
 .node:focus-visible,
 .node.active {
   outline: 2px solid #00877c;

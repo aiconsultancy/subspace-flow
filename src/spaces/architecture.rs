@@ -7,7 +7,7 @@ pub(crate) use direct::{CYCLE, Direction, change_shape};
 mod eraser;
 mod files;
 pub(crate) mod formats;
-mod ink;
+pub(crate) mod ink;
 pub(crate) mod insertion;
 mod inspector;
 pub(crate) mod mcp;

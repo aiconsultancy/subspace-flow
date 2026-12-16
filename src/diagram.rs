@@ -5,7 +5,7 @@ use crate::spaces::{
         brush::Appearance,
         change_shape,
         formats::{BASIC, Drawing, card, kind},
-        notes, placement,
+        ink, notes, placement,
         stencils::Library,
         tools::{self, LinkDrop},
     },
@@ -189,6 +189,7 @@ fn connection(edge: &gpui_flow::FlowEdge) -> Connection {
 struct NewNode {
     id: String,
     kind: String,
+    samples: Option<Vec<FlowPoint>>,
     appearance: Option<Appearance>,
     position: FlowPoint,
     size: [f32; 2],
@@ -199,6 +200,9 @@ struct NewNode {
 }
 
 fn browser_node(id: &str, kind: &str) -> bool {
+    if kind == "pencil" {
+        return id.starts_with("ink-");
+    }
     if kind == "text" {
         return id.starts_with("note-");
     }
@@ -546,11 +550,13 @@ impl Diagram {
             .filter(|(_, n)| removing(&n.id))
         {
             if !browser_node(&n.id, kind(n))
-                || !notes::editable(n)
+                || !(notes::editable(n) || ink::editable(n))
                 || !n.deletable
                 || n.parent_id.is_some()
             {
-                return Err("Only standalone browser shapes and notes can be removed".into());
+                return Err(
+                    "Only standalone browser shapes, notes and strokes can be removed".into(),
+                );
             }
             removed.push(index);
         }
@@ -573,6 +579,28 @@ impl Diagram {
                 return Err("Invalid or duplicate node".into());
             }
             let [w, h] = draft.size;
+            if draft.kind == "pencil" {
+                let samples = draft.samples.as_deref().unwrap_or_default();
+                if !(2..=ink::MAX_POINTS).contains(&samples.len())
+                    || !samples.iter().copied().all(valid_position)
+                    || !draft.text.is_empty()
+                    || draft.appearance.is_some()
+                    || draft.wrap
+                    || w < 8.
+                    || h < 8.
+                {
+                    return Err("Invalid pencil stroke".into());
+                }
+                let mut node = ink::stroke(&draft.id, "pencil", samples)
+                    .size(w, h)
+                    .sketch(draft.sketch);
+                node.position = draft.position;
+                additions.push(node);
+                continue;
+            }
+            if draft.samples.is_some() {
+                return Err("Only pencil strokes accept samples".into());
+            }
             let mut node = card(&draft.id, &draft.text, &draft.kind)
                 .size(w, h)
                 .sketch(draft.sketch);
@@ -740,6 +768,40 @@ impl Diagram {
 mod tests {
     use super::*;
     use crate::spaces::architecture::formats::card;
+
+    #[test]
+    fn browser_pencil_rejects_invalid_samples_and_preserves_ink_on_resize() {
+        let saved = Drawing::snapshot(&FlowState::new(vec![], vec![]), &Library::new())
+            .encode()
+            .unwrap();
+        let mut diagram = Diagram::decode(Board::Architecture, saved.as_bytes()).unwrap();
+        let batch = |samples: Value| -> Layout {
+            serde_json::from_value(json!({"revision":"test","positions":{},"add_nodes":[{
+                "kind":"pencil","id":"ink-one","text":"","sketch":true,
+                "position":{"x":20,"y":30},"size":[108,58],"samples":samples
+            }]}))
+            .unwrap()
+        };
+        for invalid in [
+            json!([]),
+            json!([{"x":1,"y":1}]),
+            json!([{"x":0,"y":0},{"x":1e8,"y":0}]),
+            json!(vec![FlowPoint::default(); ink::MAX_POINTS + 1]),
+        ] {
+            assert!(diagram.apply_layout(batch(invalid)).is_err());
+            assert!(diagram.state.nodes.is_empty());
+        }
+        let samples = [FlowPoint::new(124., 84.), FlowPoint::new(24., 34.)];
+        diagram.apply_layout(batch(json!(samples))).unwrap();
+        let expected = ink::stroke("ink-one", "pencil", &samples).sketch(true);
+        assert_eq!(diagram.state.nodes[0], expected);
+        let change=serde_json::from_value(json!({"revision":"test","positions":{"ink-one":{"x":90,"y":45}},"sizes":{"ink-one":[240,160]}})).unwrap();
+        diagram.apply_layout(change).unwrap();
+        let stroke = &diagram.state.nodes[0];
+        assert_eq!(stroke.dimensions(), (240., 160.));
+        assert_eq!(stroke.stroke_points, expected.stroke_points);
+        assert!(!stroke.connectable);
+    }
 
     #[test]
     fn browser_shapes_use_draw_handles_and_reject_invalid_batches() {
