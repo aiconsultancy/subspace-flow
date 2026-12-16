@@ -190,9 +190,11 @@ function fit() {
   const w = Math.max(...nodes.map((n) => n.x + n.width)) - x;
   const h = Math.max(...nodes.map((n) => n.y + n.height)) - y;
   const clearance = graph.shapes ? Math.min(120, canvas.clientHeight / 4) : 0;
+  const sides = graph.shapes ? Math.min(44, canvas.clientWidth / 4) : 0;
   zoom = Math.min(
     1.6,
     canvas.clientWidth / (w + 100),
+    (canvas.clientWidth - 2 * sides) / w,
     canvas.clientHeight / (h + 100),
     (canvas.clientHeight - 2 * clearance) / h,
   );
@@ -395,6 +397,7 @@ function keyboardShape() {
 function reveal(box) {
   // Leave space for the next handle and both floating toolbars.
   const margin = 44 + 4 * zoom;
+  const bottom = matchMedia("(max-width: 620px)").matches ? 96 : 60;
   const x = tx + box.x * zoom,
     y = ty + box.y * zoom;
   tx +=
@@ -405,7 +408,7 @@ function reveal(box) {
   ty +=
     Math.max(
       72 + margin,
-      Math.min(y, canvas.clientHeight - box.height * zoom - 60 - margin),
+      Math.min(y, canvas.clientHeight - box.height * zoom - bottom - margin),
     ) - y;
   view();
 }
@@ -713,6 +716,80 @@ function paint(nodes) {
   preview();
 }
 
+let channel = "fill";
+function setColour(value) {
+  const [n] = selection;
+  if (
+    selection.size !== 1 ||
+    !n?.appearance ||
+    conflict ||
+    saving ||
+    drag ||
+    brushing ||
+    editor
+  )
+    return;
+  if (n.appearance[channel] === value || n.resolved[channel] === value) return;
+  const group = snapshot([n]);
+  n.appearance = { ...n.appearance, [channel]: value };
+  const fill = n.appearance.fill ?? graph.palette.defaults[n.kind];
+  n.resolved = {
+    ...n.appearance,
+    fill,
+    stroke: n.appearance.stroke ?? graph.palette.outlines[fill],
+  };
+  record(group);
+  preview();
+}
+
+function showColours() {
+  const [n] = selection;
+  const row = $("colours");
+  row.hidden = $("format").hidden || selection.size !== 1 || brushing;
+  if (row.hidden) return;
+  for (const key of ["fill", "stroke"]) {
+    const button = $(key);
+    const hex = rgb(n.resolved[key]).toUpperCase();
+    row.style.setProperty(`--${key}`, hex);
+    button.title = `${button.textContent} · ${hex}`;
+    button.setAttribute("aria-pressed", String(channel === key));
+  }
+  const swatches = $("swatches");
+  const label = $(channel).textContent;
+  if (swatches.dataset.channel !== channel) {
+    swatches.dataset.channel = channel;
+    swatches.setAttribute("aria-label", `${label} colours`);
+    swatches.replaceChildren();
+    for (const [name, colour] of graph.palette[channel]) {
+      const button = document.createElement("button");
+      button.className = "swatch";
+      button.value = colour;
+      button.setAttribute("aria-label", `${label}: ${name}`);
+      button.title = `${label}: ${name} · ${rgb(colour).toUpperCase()}`;
+      button.style.setProperty("--colour", rgb(colour));
+      button.onclick = () => setColour(colour);
+      swatches.append(button);
+    }
+  }
+  for (const button of swatches.children) {
+    button.disabled = saving || conflict;
+    button.setAttribute(
+      "aria-pressed",
+      String(Number(button.value) === n.resolved[channel]),
+    );
+  }
+  const reset = $("reset-colour");
+  reset.title = `Reset ${channel}`;
+  reset.setAttribute("aria-label", reset.title);
+  reset.disabled = saving || conflict || n.appearance[channel] == null;
+}
+for (const key of ["fill", "stroke"])
+  $(key).onclick = () => {
+    channel = key;
+    showColours();
+  };
+$("reset-colour").onclick = () => setColour(null);
+
 function controls(message) {
   const changed = dirty(changes());
   showGrips();
@@ -721,6 +798,7 @@ function controls(message) {
     !!drag?.probe ||
     ![...selection][0]?.appearance ||
     tool !== "select";
+  showColours();
   $("copy").disabled = $("brush").disabled = saving || selection.size !== 1;
   $("paste").disabled = saving || !copied || conflict;
   $("brush").setAttribute("aria-pressed", String(brushing));

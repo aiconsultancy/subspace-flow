@@ -104,6 +104,8 @@ To add a connected step, select a top-level rectangle, diamond, ellipse or trian
 
 To connect two existing shapes, **drag a round arrow** toward the second shape. Release when the target lights up and the dashed preview becomes a solid arrow. The pointer snaps within ten screen pixels at any zoom. Dropping on empty canvas, dragging back to the source or pressing **Escape** cancels the connection. Move or resize either shape and the arrow follows.
 
+Select a basic or flowchart shape and choose **Fill** or **Stroke** in the bottom toolbar. Click a swatch to apply it, or hover to see its name and hex value. The reset arrow restores just the active colour. An automatic stroke follows the fill until you choose a stroke colour.
+
 Click a shape and choose **Brush**, or **Copy style** then Shift-click multiple targets and choose **Paste style**. The browser also accepts the desktop shortcuts (Ctrl+Alt+C/V on Windows and Linux). Editing existing connectors and managing files still require the desktop editor.
 
 | HTTP request | Result |

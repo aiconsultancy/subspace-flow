@@ -56,6 +56,16 @@
       </button>
     </div>
     <div id="format" hidden role="group" aria-label="Shape style">
+      <div id="colours" hidden>
+        <button id="fill" aria-pressed="true">Fill</button>
+        <button id="stroke" aria-pressed="false">Stroke</button>
+        <div id="swatches" role="group"></div>
+        <button id="reset-colour">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 11a8 8 0 1 1 2 7M4 4v7h7" />
+          </svg>
+        </button>
+      </div>
       <button id="copy" title="Copy style (⌥⌘C)">Copy style</button>
       <button id="paste" title="Paste style (⌥⌘V)">Paste style</button>
       <button id="brush" aria-pressed="false">Brush</button>
