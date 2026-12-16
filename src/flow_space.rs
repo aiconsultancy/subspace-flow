@@ -704,6 +704,7 @@ pub fn render_edge_toolbar(
 }
 
 pub(crate) const ELBOW: gpui_flow::EdgeType = gpui_flow::EdgeType::Step { offset: 18. };
+pub(crate) const BEND_OFFSET_PX: f32 = 24.;
 
 pub(crate) fn edge_actions(
     edge: &gpui_flow::FlowEdge,
@@ -828,7 +829,7 @@ pub(crate) fn edge_actions(
                             && let Some((x, y)) =
                                 gpui_flow::edges::compute_edge_label_position(s, e)
                         {
-                            let mid = s.viewport.screen_to_flow(x, y - 24.);
+                            let mid = s.viewport.screen_to_flow(x, y - BEND_OFFSET_PX);
                             s.add_edge_waypoint(&edge_id_wp, mid);
                         }
                         cx.notify();
