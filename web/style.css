@@ -160,6 +160,24 @@ main:focus-visible {
   border: 0;
   box-shadow: none;
 }
+#grips span {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 20px;
+  height: 20px;
+  touch-action: none;
+}
+#grips span::after {
+  content: "";
+  position: absolute;
+  inset: 5px;
+  background: white;
+  border: 2px solid var(--accent);
+  border-radius: 3px;
+}
+#grips span:hover::after {
+  background: #a5eee1;
+}
 #tools,
 #format {
   position: absolute;

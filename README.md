@@ -96,7 +96,9 @@ For keyboard placement, press the shape key and then **Enter**. Type the label a
 
 To edit a shape or note, double-click it or focus it and press **Enter**. Type to replace the selected text. Editing a C4 title preserves the technology and description. Notes grow to fit the text and attached connectors follow.
 
-Click a shape and choose **Brush**, or **Copy style** then Shift-click multiple targets and choose **Paste style**. The browser also accepts the desktop shortcuts (Ctrl+Alt+C/V on Windows and Linux). Resizing existing shapes, editing connectors and managing files still require the desktop editor.
+Select a shape or note and drag a handle to resize it. Hold **Shift** on a corner to keep the proportions. Notes wrap to the new width and grow taller as needed. Attached connectors follow. **Escape** cancels the drag.
+
+Click a shape and choose **Brush**, or **Copy style** then Shift-click multiple targets and choose **Paste style**. The browser also accepts the desktop shortcuts (Ctrl+Alt+C/V on Windows and Linux). Editing connectors and managing files still require the desktop editor.
 
 | HTTP request | Result |
 |---|---|
@@ -105,7 +107,7 @@ Click a shape and choose **Brush**, or **Copy style** then Shift-click multiple 
 | `POST /api/preview` | Return routed connections and updated SVG symbols without writing the file. |
 | `PATCH /api/diagram` | Save positions, labels and styles atomically and return the new revision, connections, updated symbols and bounds. |
 
-For Draw nodes with `editableLabel: true` in `/api/scene`, send `labels` keyed by node ID, for example `{"revision":"…","positions":{},"labels":{"api":{"text":"Checkout"}}}`. Supply the title only for shapes and the full text for notes. A note can include `size: [width, height]` to restore its previous box before fitting the text.
+For Draw nodes with `editableLabel: true` in `/api/scene`, send `labels` keyed by node ID, for example `{"revision":"…","positions":{},"labels":{"api":{"text":"Checkout"}}}`. Supply the title only for shapes and the full text for notes. For nodes with `resize` limits, send `"sizes":{"api":[180,90]}` to set width and height in drawing units. The response includes the resulting bounds after size limits and note wrapping.
 
 To create a Draw shape, include `"add_nodes":[{"id":"web-123","kind":"diamond","position":{"x":80,"y":40},"size":[160,88],"text":"Valid?","sketch":true}]`. Use a unique `web-` ID for `rectangle`, `diamond`, `ellipse` or `triangle`. For a note, use `kind: "text"` and a `note-` ID. The server fits notes and returns the resulting bounds. To undo a saved creation, send `"remove_nodes":["web-123"]`. Only editable, deletable, standalone nodes of these kinds with matching prefixes can be removed.
 
