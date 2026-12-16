@@ -108,7 +108,9 @@ Select a basic or flowchart shape and choose **Fill** or **Stroke** in the botto
 
 Choose **Style** to adjust outline width, opacity and, for rectangles, corner radius. Click a value to cycle through the desktop presets. Hover to see the next value. Choose **Colours** to return to the swatches.
 
-Click a shape and choose **Brush**, or **Copy style** then Shift-click multiple targets and choose **Paste style**. The browser also accepts the desktop shortcuts (Ctrl+Alt+C/V on Windows and Linux). Editing existing connectors and managing files still require the desktop editor.
+Click a shape and choose **Brush**, or **Copy style** then Shift-click multiple targets and choose **Paste style**. The browser also accepts the desktop shortcuts (Ctrl+Alt+C/V on Windows and Linux).
+
+Double-click a connector or its label to edit the text at the middle of the route. Press **Enter** to apply, **Escape** to cancel, or clear the text and press **Enter** to remove the label. Use the desktop editor to adjust the route or manage files.
 
 | HTTP request | Result |
 |---|---|
@@ -124,6 +126,8 @@ To create a Draw shape, include `"add_nodes":[{"id":"web-123","kind":"diamond","
 To preview a connection, include `"probe":{"source":"api","point":{"x":300,"y":120},"zoom":1.5}` in `/api/preview`. The response reports `arrow.state` as `loose`, `blocked` or `attached`. For an attached arrow, use `arrow.target` in `"add_edges":[{"id":"arrow-123","source":"api","target":"db"}]`. Choose a unique `arrow-` ID. Send `"remove_edges":["arrow-123"]` to undo a saved arrow. You can create shapes and connect them in one request.
 
 When the target is in `add_nodes`, include `"direction":"right"` on the new edge to have Draw place the target beside the source and avoid overlapping neighbours. The other directions are `left`, `up` and `down`. Read the resulting position from `bounds`.
+
+To find a connector, send `"pick_edge":{"point":{"x":300,"y":120},"zoom":1.5}` to `/api/preview`. The response contains `edge` with its `id` and label `center` in drawing coordinates, or `null` for a miss. Send `"edge_labels":{"arrow-123":"Approved"}` to label an existing connector or one in `add_edges`. An empty string clears the label.
 
 To change an existing basic shape, send `"kinds":{"web-123":"diamond"}`. The `shapeCycle` array in `/api/scene` lists the supported kinds in keyboard order.
 

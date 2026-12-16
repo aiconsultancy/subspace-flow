@@ -161,11 +161,17 @@ impl Server {
         if diagram.revision != layout.revision {
             return Ok(error(409, "This file changed. Reload before editing."));
         }
-        if save && layout.probe.is_some() {
+        if (save && (layout.probe.is_some() || layout.pick_edge.is_some()))
+            || (layout.probe.is_some() && layout.pick_edge.is_some())
+        {
             return Err("Connection probes are preview-only".into());
         }
         let probe = layout.probe.clone();
+        let pick = layout.pick_edge;
         let painted = diagram.apply_layout(layout)?;
+        if let Some(pick) = pick {
+            return Ok(json_reply(200, json!({"edge":diagram.pick_edge(pick)?})));
+        }
         let arrow = probe.map(|p| diagram.preview_arrow(p)).transpose()?;
         let revision = if save {
             diagram.save(&self.path)?
