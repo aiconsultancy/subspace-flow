@@ -8,7 +8,7 @@ mod eraser;
 mod files;
 pub(crate) mod formats;
 mod ink;
-mod insertion;
+pub(crate) mod insertion;
 mod inspector;
 pub(crate) mod mcp;
 #[cfg(test)]

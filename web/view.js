@@ -28,6 +28,7 @@ function showGrips() {
   const n = selection.size === 1 && [...selection][0];
   grips.hidden =
     !n?.resize ||
+    !!drag?.insert ||
     !!drag?.probe ||
     !!editor ||
     brushing ||
@@ -297,7 +298,8 @@ function changes() {
     edge_routes = Object.create(null);
   for (const edge of graph.edges) {
     const { id, source, target, label } = edge;
-    if (!removed.delete(edge)) add_edges.push({ id, source, target });
+    if (!removed.delete(edge))
+      add_edges.push({ id, source, target, inherit: edge.inherit });
     const before = savedEdges.get(edge);
     if (before && (before.source !== source || before.target !== target))
       endpoints[id] = { source, target };
@@ -420,12 +422,17 @@ function showGhost(e) {
     width: `${box.width}px`,
     height: `${box.height}px`,
   });
-  drag.box = box;
+  Object.assign(drag.shape, box);
+  if (graph.edges.length) {
+    drag.candidate = drag.shape;
+    drag.insert = e.altKey ? null : drag.candidate;
+    preview();
+  }
 }
 
-function createShape(box, label) {
+function shapeDraft(box) {
   const template = graph.shapes[tool];
-  const n = {
+  return {
     ...box,
     ...template,
     resize: { minWidth: 64, minHeight: 44 },
@@ -437,15 +444,69 @@ function createShape(box, label) {
     draggable: true,
     editableLabel: true,
   };
+}
+
+function createShape(n, label, split) {
   chooseTool("select");
   graph.nodes.push(n);
   mount(n);
-  undo.push({ created: n });
+  undo.push({ created: n, ...insertStep(n, split) });
   redo.length = 0;
   select(n);
   buttons.get(n.id).focus({ preventScroll: true });
   preview();
   if (label) editLabel(n);
+}
+
+function insertStep(node, split, origin) {
+  if (!split) return;
+  const incoming = graph.edges.find((e) => e.id === split.incoming);
+  const edge = {
+    ...split.outgoing,
+    id: `arrow-${crypto.randomUUID()}`,
+    inherit: incoming.id,
+  };
+  const moves = [incoming.source, incoming.target].map((id, i) => {
+    const n = graph.nodes.find((n) => n.id === id);
+    return { n, before: { x: n.x, y: n.y }, after: split.positions[i] };
+  });
+  if (origin)
+    moves.push({
+      n: node,
+      before: { x: origin.x, y: origin.y },
+      after: { x: node.x, y: node.y },
+    });
+  const entry = { incoming, edge, moves, node };
+  graph.edges.push(edge);
+  applyInsertion(entry, true);
+  return entry;
+}
+
+function applyInsertion({ incoming, edge, moves, node }, forward) {
+  incoming.target = forward ? node.id : edge.target;
+  for (const { n, before, after } of moves) {
+    Object.assign(n, forward ? after : before);
+    place(n);
+  }
+}
+
+function showInsertion(split) {
+  for (const n of drag.outlined ?? []) {
+    buttons.get(n.id).classList.remove("target");
+    place(n);
+  }
+  drag.outlined = [];
+  if (split) {
+    const link = graph.edges.find((e) => e.id === split.incoming);
+    for (const [i, id] of [link.source, link.target].entries()) {
+      drag.outlined.push(graph.nodes.find((n) => n.id === id));
+      buttons.get(id).classList.add("target");
+      place({ id, ...split.positions[i] });
+    }
+  }
+  controls(
+    split ? "Release to insert a step · Hold Option to bypass" : undefined,
+  );
 }
 
 function keyboardShape() {
@@ -472,7 +533,7 @@ function keyboardShape() {
     box.y = hit.y + hit.height + 32;
   }
   reveal(box);
-  createShape(box, true);
+  createShape(shapeDraft(box), true);
 }
 
 function reveal(box) {
@@ -1188,20 +1249,32 @@ async function preview() {
       const edits = changes();
       if (selectedEdge) edits.focus_edge = selectedEdge.link.id;
       if (drag?.probe?.point) edits.probe = drag.probe;
+      if (drag?.insert) {
+        edits.insert = { node: drag.insert.id, zoom };
+        if (drag.ghost) edits.add_nodes.push(nodeDraft(drag.insert));
+      }
       const result = dirty(edits)
         ? await request("/api/preview", "POST", edits, pending.signal)
         : graph;
-      if (!saving && (!edits.probe || version === generation)) {
+      if (
+        !saving &&
+        (!(edits.probe || edits.insert) || version === generation)
+      ) {
         if (!selectedEdge || version === generation || drag?.bend != null)
           connections(result.connections, result.highlight);
         if (result.arrow) showTarget(result.arrow);
         if (version === generation || drag?.direction)
           renderNodes(result, version === generation);
+        if (version === generation && (drag?.insert || drag?.outlined)) {
+          if (drag.released) finish(false, result.split);
+          else showInsertion(result.split);
+        }
       }
     } while (version !== generation && !saving);
   } catch (e) {
     if (e.name !== "AbortError") {
       if (drag?.probe) endArrow();
+      if (drag?.insert) finish(true);
       controls(e.message);
     }
   } finally {
@@ -1296,6 +1369,7 @@ function restore(from, to) {
     return;
   }
   clearEdge();
+  if (group.incoming) applyInsertion(group, from === redo);
   if (group.edge) {
     if (from === undo) graph.edges.splice(graph.edges.indexOf(group.edge), 1);
     else graph.edges.push(group.edge);
@@ -1522,7 +1596,12 @@ canvas.onpointerdown = (e) => {
     );
     world.append(ghost);
     canvas.setPointerCapture(e.pointerId);
-    drag = { id: e.pointerId, ghost, start: worldPoint(e) };
+    drag = {
+      id: e.pointerId,
+      ghost,
+      shape: shapeDraft(),
+      start: worldPoint(e),
+    };
     showGhost(e);
     controls();
     return;
@@ -1616,7 +1695,7 @@ function resize(e) {
   preview();
 }
 canvas.onpointermove = (e) => {
-  if (drag?.id !== e.pointerId) return;
+  if (drag?.id !== e.pointerId || drag.released) return;
   if (drag.bend != null) return moveBend(e);
   if (drag.probe) {
     if (
@@ -1631,8 +1710,18 @@ canvas.onpointermove = (e) => {
   if (drag.ghost) return showGhost(e);
   const dx = e.clientX - drag.x,
     dy = e.clientY - drag.y;
-  if (drag.group) move(drag.group, dx / zoom, dy / zoom);
-  else {
+  if (drag.group) {
+    const n = drag.group[0]?.n;
+    drag.candidate =
+      (dx || dy) &&
+      drag.group.length === 1 &&
+      graph.edges.length &&
+      graph.shapeCycle?.includes(n.kind)
+        ? n
+        : null;
+    drag.insert = e.altKey ? null : drag.candidate;
+    move(drag.group, dx / zoom, dy / zoom);
+  } else {
     if (!drag.panned && Math.hypot(dx, dy) < 4) return;
     drag.panned = true;
     tx = drag.tx + dx;
@@ -1640,7 +1729,7 @@ canvas.onpointermove = (e) => {
     view();
   }
 };
-function finish(cancel) {
+function finish(cancel, split) {
   if (drag.request) {
     drag.request.abort();
     drag = null;
@@ -1653,6 +1742,7 @@ function finish(cancel) {
     return;
   }
   const current = drag;
+  if (current.outlined) showInsertion(null);
   drag = null;
   if (current.bend != null) {
     const { link, previous, bend } = current;
@@ -1669,11 +1759,20 @@ function finish(cancel) {
   }
   if (current.ghost) {
     current.ghost.remove();
-    if (cancel) chooseTool("select");
-    else createShape(current.box, false);
+    if (cancel) {
+      chooseTool("select");
+      preview();
+    } else createShape(current.shape, false, split);
     return;
   }
   current.button?.classList.remove("active");
+  if (split) {
+    undo.push(insertStep(current.insert, split, current.group[0]));
+    redo.length = 0;
+    controls();
+    preview();
+    return;
+  }
   if (cancel && current.direction) {
     const { n, width, height, wrap } = current.group[0];
     Object.assign(n, { width, height, wrap });
@@ -1707,7 +1806,11 @@ canvas.onpointerup = (e) => {
       aim(e);
       return;
     }
-    if (drag.ghost) showGhost(e);
+    if (drag.ghost || drag.candidate) canvas.onpointermove(e);
+    if (drag.insert) {
+      drag.released = true;
+      return;
+    }
     if (drag.direction) resize(e);
     const pick =
       !drag.button &&
@@ -1740,6 +1843,13 @@ canvas.addEventListener(
   },
   { passive: false },
 );
+function bypassInsertion(e) {
+  if (e.key !== "Alt" || !drag?.candidate || drag.released || e.repeat) return;
+  drag.insert = e.altKey ? null : drag.candidate;
+  preview();
+}
+document.addEventListener("keydown", bypassInsertion);
+document.addEventListener("keyup", bypassInsertion);
 document.onkeydown = (e) => {
   if (!graph || saving) return;
   if (selectedEdge && e.key === "Enter" && !e.target.closest("button")) {
