@@ -385,6 +385,16 @@ function rememberEdges() {
 function nodeDraft(n) {
   return {
     samples: n.samples,
+    ink:
+      n.kind === "pencil" && !n.samples
+        ? {
+            points: n.stroke_points,
+            stroke: n.stroke,
+            z: n.z,
+            index: graph.nodes.indexOf(n),
+            selected: !!n.selected,
+          }
+        : undefined,
     id: n.id,
     kind: n.kind,
     appearance: n.appearance,
@@ -408,7 +418,7 @@ function chooseTool(next) {
   if (saving || drag || conflict) return;
   clearEdge();
   tool = next;
-  if (next === "pencil") select(null);
+  if (next === "pencil" || next === "eraser") select(null);
   brushing = false;
   canvas.classList.toggle("drawing", tool !== "select");
   for (const b of tools)
@@ -449,6 +459,86 @@ function sampleInk(e, final = false) {
   const point = ink.createSVGPoint();
   Object.assign(point, p);
   ink.firstChild.points.appendItem(point);
+  if (drag.eraser) {
+    drag.eraser.setAttribute("cx", p.x);
+    drag.eraser.setAttribute("cy", p.y);
+  }
+}
+
+function eraserTip(ink) {
+  const radius = graph.pencil.eraserRadius / zoom;
+  ink.firstChild.setAttribute("stroke", "#dd515d");
+  ink.firstChild.setAttribute("stroke-opacity", "0.26");
+  ink.firstChild.setAttribute("stroke-width", 2 * radius);
+  const tip = document.createElementNS(ink.namespaceURI, "circle");
+  tip.setAttribute("r", radius);
+  tip.setAttribute("stroke", "#b72740");
+  tip.setAttribute("stroke-width", 1.5 / zoom);
+  tip.setAttribute("fill", "#ffffffb0");
+  ink.append(tip);
+  return tip;
+}
+
+function replaceInk(nodes) {
+  const keep = new Set(nodes);
+  for (const n of graph.nodes) if (!keep.has(n)) unmount(n);
+  selection.clear();
+  graph.nodes = nodes;
+  let next = null;
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    const n = nodes[i];
+    if (n.hidden) continue;
+    if (!buttons.has(n.id)) {
+      n.preview = undefined;
+      mount(n);
+      world.insertBefore(buttons.get(n.id), next);
+    }
+    next = buttons.get(n.id);
+    next.classList.remove("chosen");
+  }
+  controls();
+  preview();
+}
+
+async function eraseInk(whole) {
+  const stroke = drag;
+  stroke.released = true;
+  stroke.controller = new AbortController();
+  try {
+    const { cuts } = await request(
+      "/api/preview",
+      "POST",
+      {
+        ...changes(),
+        erase: { samples: stroke.samples, zoom, whole },
+      },
+      stroke.controller.signal,
+    );
+    if (drag !== stroke) return;
+    stroke.ink.remove();
+    drag = null;
+    if (!Object.keys(cuts).length) return controls();
+    const before = graph.nodes.slice();
+    const after = before.flatMap((n) =>
+      Object.hasOwn(cuts, n.id)
+        ? cuts[n.id].map((part, i) => ({
+            ...n,
+            ...part,
+            id: i ? `ink-${crypto.randomUUID()}` : n.id,
+            samples: undefined,
+            selected: false,
+            preview: undefined,
+          }))
+        : n,
+    );
+    undo.push({ sweep: { before, after: after.slice() } });
+    redo.length = 0;
+    replaceInk(after);
+  } catch (error) {
+    if (drag !== stroke) return;
+    finish(true);
+    controls(error.message);
+  }
 }
 
 function showRecognition(raw) {
@@ -1410,25 +1500,27 @@ function controls(message) {
     message ||
       (conflict
         ? "File changed. Reload before saving."
-        : tool === "pencil"
-          ? `${changed ? "Unsaved changes · " : ""}Hold a closed loop for a shape · Esc cancels · V to select`
-          : tool !== "select"
-            ? "Click or drag to draw · Shift for equal sides · Enter to place and label · Esc to cancel"
-            : brushing
-              ? "Click shapes to paint · Esc to finish"
-              : selectedEdge && !editor
-                ? selectedEdge.link.waypoints?.length
-                  ? "Drag an end to reconnect · Orange moves the bend · Changing route clears bends"
-                  : `${changed ? "Unsaved changes · " : ""}Enter to edit label · Esc to deselect`
-                : selection.size === 1 && [...selection][0].kind === "pencil"
-                  ? `${changed ? "Unsaved changes · " : ""}Drag the stroke to move it · Drag a handle to resize`
-                  : branchSource() && !editor
-                    ? `${changed ? "Unsaved changes · " : ""}[ ] to change shape · Right-click an arrow to choose the next shape`
-                    : changed
-                      ? "Unsaved changes"
-                      : graph.board === "architecture"
-                        ? "Double-click a shape or connector to label it · Double-click blank space for a note"
-                        : "Drag a box or use the arrow keys to move it."),
+        : tool === "eraser"
+          ? `${changed ? "Unsaved changes · " : ""}Drag across ink · Shift erases whole strokes · Esc cancels`
+          : tool === "pencil"
+            ? `${changed ? "Unsaved changes · " : ""}Hold a closed loop for a shape · Esc cancels · V to select`
+            : tool !== "select"
+              ? "Click or drag to draw · Shift for equal sides · Enter to place and label · Esc to cancel"
+              : brushing
+                ? "Click shapes to paint · Esc to finish"
+                : selectedEdge && !editor
+                  ? selectedEdge.link.waypoints?.length
+                    ? "Drag an end to reconnect · Orange moves the bend · Changing route clears bends"
+                    : `${changed ? "Unsaved changes · " : ""}Enter to edit label · Esc to deselect`
+                  : selection.size === 1 && [...selection][0].kind === "pencil"
+                    ? `${changed ? "Unsaved changes · " : ""}Drag the stroke to move it · Drag a handle to resize`
+                    : branchSource() && !editor
+                      ? `${changed ? "Unsaved changes · " : ""}[ ] to change shape · Right-click an arrow to choose the next shape`
+                      : changed
+                        ? "Unsaved changes"
+                        : graph.board === "architecture"
+                          ? "Double-click a shape or connector to label it · Double-click blank space for a note"
+                          : "Drag a box or use the arrow keys to move it."),
   );
 }
 
@@ -1551,6 +1643,14 @@ function restore(from, to) {
   picking?.abort();
   picking = null;
   const group = from.pop();
+  if (group.sweep) {
+    clearEdge();
+    to.push(group);
+    replaceInk(
+      (from === undo ? group.sweep.before : group.sweep.after).slice(),
+    );
+    return;
+  }
   if (group.link) {
     const { link, previous } = group;
     to.push({
@@ -1781,13 +1881,14 @@ canvas.onpointerdown = (e) => {
     controls();
     return;
   }
-  if (tool === "pencil" && !conflict) {
+  if ((tool === "pencil" || tool === "eraser") && !conflict) {
     e.preventDefault();
     const ink = strokeLayer();
     ink.id = "pencil-preview";
     world.append(ink);
     canvas.setPointerCapture(e.pointerId);
     drag = { id: e.pointerId, ink, samples: [] };
+    if (tool === "eraser") drag.eraser = eraserTip(ink);
     sampleInk(e);
     controls();
     return;
@@ -1899,7 +2000,7 @@ canvas.onpointermove = (e) => {
   if (drag.ink) {
     for (const sample of e.getCoalescedEvents?.() ?? []) sampleInk(sample);
     sampleInk(e);
-    checkPause(e);
+    if (!drag.eraser) checkPause(e);
     return;
   }
   if (drag.bend != null) return moveBend(e);
@@ -1950,6 +2051,12 @@ function finish(cancel, split) {
   const current = drag;
   if (current.outlined) showInsertion(null);
   drag = null;
+  if (current.eraser) {
+    current.controller?.abort();
+    current.ink.remove();
+    controls();
+    return;
+  }
   if (current.ink) return finishInk(current, cancel);
   if (current.bend != null) {
     const { link, previous, bend } = current;
@@ -1996,6 +2103,7 @@ canvas.onpointerup = (e) => {
   if (drag?.id === e.pointerId) {
     if (drag.ink) {
       sampleInk(e, true);
+      if (drag.eraser) return eraseInk(e.shiftKey);
       checkPause(e, true);
       finish(false);
       return;
@@ -2058,7 +2166,7 @@ canvas.addEventListener(
 );
 function bypass(e) {
   if (e.key !== "Alt" || !drag || drag.released || e.repeat) return;
-  if (drag.ink) return showRecognition(e.altKey);
+  if (drag.ink && !drag.eraser) return showRecognition(e.altKey);
   if (!drag.candidate) return;
   drag.insert = e.altKey ? null : drag.candidate;
   preview();

@@ -92,7 +92,9 @@ In Draw, choose **Rectangle (R)**, **Diamond (D)**, **Ellipse (O)** or **Triangl
 
 Choose **Pencil (P)** and drag to draw freehand. Close a rectangle, diamond or ellipse and hold still for 420 ms. Release when the preview appears to create an editable shape. Release quickly or hold **Option/Alt** to keep the ink. Move again to continue drawing, or press **Escape** to cancel the stroke.
 
-Pencil stays active between strokes. Each stroke is one undo step. Press **V** to select, then double-click a recognised shape to label it. Click the ink itself to move or resize it. You can still select a shape inside a freehand loop. Partial erasing is available in desktop Draw.
+Pencil stays active between strokes. Each stroke is one undo step. Press **V** to select, then double-click a recognised shape to label it. Click the ink itself to move or resize it. You can still select a shape inside a freehand loop.
+
+Choose **Eraser (E)** and drag across standalone Pencil ink. Release to cut the stroke into pieces you can move and resize separately. Hold **Shift** on release to remove every touched stroke in full. **Escape** cancels the sweep. One Undo restores all the affected strokes, even after saving. In Chrome, the eraser leaves shapes and connectors alone.
 
 Click a connector with a shape tool or drag an existing basic shape until its centre meets the line. The preview outlines both neighbours and shows where they will move if space is tight. Release to insert the shape, or hold **Option/Alt** to place it without splitting the connector. The incoming segment keeps the label. One Undo restores the connector and all three positions. Connectors with manual bends or named ports are skipped.
 
@@ -140,6 +142,8 @@ To create a Draw shape, include `"add_nodes":[{"id":"web-123","kind":"diamond","
 For a Pencil stroke, use `"add_nodes":[{"id":"ink-123","kind":"pencil","position":{"x":20,"y":30},"size":[108,58],"text":"","sketch":true,"samples":[{"x":24,"y":34},{"x":124,"y":84}]}]`. Supply 2–4,096 points in drawing coordinates. Draw normalises them inside the stroke bounds with four units of padding on each side. `position` and `size` place the result, with a minimum of eight units per side. Moving or resizing ink preserves its normalised points. Use `remove_nodes` with the `ink-` ID to undo a saved stroke.
 
 To preview a closed loop, send `recognize` with `samples` and the current `zoom` alongside `revision` and empty `positions` to `POST /api/preview`. The response contains `shape` with `kind`, `x`, `y`, `width` and `height`, or `null` if the stroke should stay ink. Commit the chosen shape or stroke with `add_nodes`.
+
+To cut ink, send `"erase":{"samples":[{"x":80,"y":40},{"x":80,"y":120}],"zoom":1,"whole":false}` with the current edits to `POST /api/preview`. `cuts` maps each touched `stroke-` or `ink-` ID to its remaining pieces. An empty list means removal. Commit the sweep in one request with `remove_nodes` and `add_nodes`. Keep the original ID for the first piece. For each piece, supply `ink` instead of `samples`: `points` contains the returned normalised `stroke_points`, `stroke` the original colour, `z` the stacking level, `index` the final zero-based node position and `selected` the selection flag.
 
 To preview a connection, include `"probe":{"source":"api","point":{"x":300,"y":120},"zoom":1.5}` in `/api/preview`. The response reports `arrow.state` as `loose`, `blocked` or `attached`. For an attached arrow, use `arrow.target` in `"add_edges":[{"id":"arrow-123","source":"api","target":"db"}]`. Choose a unique `arrow-` ID. Send `"remove_edges":["arrow-123"]` to undo a saved arrow. You can create shapes and connect them in one request.
 

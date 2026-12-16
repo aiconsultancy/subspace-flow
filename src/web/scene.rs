@@ -4,6 +4,7 @@ use crate::{
         architecture::{
             CYCLE,
             brush::Appearance,
+            eraser,
             formats::{BASIC, card},
             ink, notes, paint, palette, recognition,
         },
@@ -50,7 +51,7 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
     let mut graph = diagram.describe(name);
     if diagram.board == Board::Architecture {
         graph["shapeCycle"] = json!(CYCLE);
-        graph["pencil"] = json!({"padding":ink::PADDING,"maxPoints":ink::MAX_POINTS,
+        graph["pencil"] = json!({"padding":ink::PADDING,"maxPoints":ink::MAX_POINTS,"eraserRadius":eraser::RADIUS,
             "holdMs":recognition::HOLD_MS,"slop":recognition::SLOP,
             "close":recognition::CLOSE,"minSamples":recognition::MIN_SAMPLES});
         graph["bendOffset"] = json!(crate::flow_space::BEND_OFFSET_PX);
@@ -73,6 +74,9 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
         }
         let fragment = match diagram.board {
             Board::Architecture => {
+                if ink::editable(n) {
+                    node["selected"] = json!(n.selected);
+                }
                 node["editableLabel"] = json!(notes::editable(n));
                 if notes::resizable(n) {
                     node["resize"] = json!({"minWidth":n.min_width.unwrap_or(60.),"minHeight":n.min_height.unwrap_or(32.),
@@ -104,6 +108,12 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
     }
     graph["connections"] = json!(connections(diagram));
     graph
+}
+
+pub fn ink_piece(diagram: &Diagram, n: &gpui_flow::FlowNode) -> Value {
+    let (width, height) = n.dimensions();
+    json!({"x":n.position.x,"y":n.position.y,"width":width,"height":height,
+        "stroke_points":n.stroke_points,"symbol":symbol(n,paint::fragment(n,&diagram.assets))})
 }
 
 pub fn symbols(diagram: &Diagram, indices: &[usize]) -> Value {

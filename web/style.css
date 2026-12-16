@@ -446,6 +446,11 @@ main:focus-visible {
   color: #526479;
   font-size: 10px;
 }
+@media (max-width: 360px) {
+  #tools button {
+    padding-inline: 5px;
+  }
+}
 #shape-picker {
   position: fixed;
   inset: auto;

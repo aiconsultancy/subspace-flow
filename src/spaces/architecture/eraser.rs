@@ -1,7 +1,7 @@
 use super::{FlowNode, FlowPoint, FlowState, ink, kind};
 use std::collections::HashSet;
 
-pub(super) const RADIUS: f32 = 10.;
+pub(crate) const RADIUS: f32 = 10.;
 
 fn between(a: FlowPoint, b: FlowPoint, t: f32) -> FlowPoint {
     FlowPoint::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
@@ -79,17 +79,54 @@ fn cut(n: &FlowNode, brush: &[FlowPoint], radius: f32) -> Option<Vec<Vec<FlowPoi
     hit.then_some(parts)
 }
 
-pub(super) fn erase(s: &mut FlowState, path: &[FlowPoint], whole: bool) {
-    let Some(first) = path.first() else { return };
-    let radius = RADIUS / s.viewport.zoom;
+pub(crate) fn sweep(path: &[FlowPoint], radius: f32, limit: usize) -> Option<Vec<FlowPoint>> {
+    let first = path.first()?;
     let mut brush = vec![*first];
     for pair in path.windows(2) {
         let (a, b) = (pair[0], pair[1]);
         let steps = ((b.x - a.x).hypot(b.y - a.y) / (radius * 0.5)).ceil() as usize;
+        if steps > limit - brush.len() {
+            return None;
+        }
         for i in 1..=steps {
             brush.push(between(a, b, i as f32 / steps as f32));
         }
     }
+    Some(brush)
+}
+
+pub(crate) fn pieces(
+    s: &FlowState,
+    n: &FlowNode,
+    brush: &[FlowPoint],
+    radius: f32,
+    whole: bool,
+) -> Option<Vec<FlowNode>> {
+    let parts = cut(n, brush, radius)?;
+    let mut pieces = vec![];
+    if !whole && kind(n) == "pencil" {
+        for points in parts {
+            let id = if pieces.is_empty() {
+                n.id.clone()
+            } else {
+                s.unique_id("stroke")
+            };
+            let mut piece = ink::stroke(&id, "pencil", &points);
+            piece.stroke_color = n.stroke_color;
+            piece.sketch = n.sketch;
+            piece.parent_id = n.parent_id.clone();
+            piece.z_index = n.z_index;
+            pieces.push(piece);
+        }
+    }
+    Some(pieces)
+}
+
+pub(super) fn erase(s: &mut FlowState, path: &[FlowPoint], whole: bool) {
+    let radius = RADIUS / s.viewport.zoom;
+    let Some(brush) = sweep(path, radius, usize::MAX) else {
+        return;
+    };
     let mut links = HashSet::new();
     if !s.edges.is_empty() {
         for &p in &brush {
@@ -106,26 +143,9 @@ pub(super) fn erase(s: &mut FlowState, path: &[FlowPoint], whole: bool) {
         if n.hidden || !n.deletable || n.stroke_points.is_empty() {
             continue;
         }
-        let Some(parts) = cut(n, &brush, radius) else {
-            continue;
-        };
-        let mut pieces = vec![];
-        if !whole && kind(n) == "pencil" {
-            for points in parts {
-                let id = if pieces.is_empty() {
-                    n.id.clone()
-                } else {
-                    s.unique_id("stroke")
-                };
-                let mut piece = ink::stroke(&id, "pencil", &points);
-                piece.stroke_color = n.stroke_color;
-                piece.sketch = n.sketch;
-                piece.parent_id = n.parent_id.clone();
-                piece.z_index = n.z_index;
-                pieces.push(piece);
-            }
+        if let Some(parts) = pieces(s, n, &brush, radius, whole) {
+            changes.push((index, parts));
         }
-        changes.push((index, pieces));
     }
     if changes.is_empty() && links.is_empty() {
         return;
