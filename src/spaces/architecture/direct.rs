@@ -2,8 +2,9 @@ use super::*;
 use gpui_flow::{EdgeType, FlowEdge, MarkerType};
 use subspace_framework::dashboard::action::{self, Intent};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Direction {
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Direction {
     Left,
     Right,
     Up,

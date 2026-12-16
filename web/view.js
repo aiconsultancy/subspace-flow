@@ -21,7 +21,6 @@ for (const [side, arrow] of Object.entries({
 })) {
   const handle = document.createElement("span");
   handle.dataset.connect = side;
-  handle.title = "Drag to connect";
   handle.textContent = arrow;
   grips.append(handle);
 }
@@ -40,6 +39,10 @@ function showGrips() {
     h = n.height * zoom;
   for (const g of grips.children) {
     const dir = g.dataset.direction ?? g.dataset.connect;
+    if (g.dataset.connect)
+      g.title = branchSource()
+        ? "Click to add a step · Drag to connect"
+        : "Drag to connect";
     g.hidden = g.dataset.connect
       ? n.connectable === false
       : (dir.length === 1 && (dir === "w" || dir === "e" ? h : w) < 46) ||
@@ -186,10 +189,12 @@ function fit() {
     y = Math.min(...nodes.map((n) => n.y));
   const w = Math.max(...nodes.map((n) => n.x + n.width)) - x;
   const h = Math.max(...nodes.map((n) => n.y + n.height)) - y;
+  const clearance = graph.shapes ? Math.min(120, canvas.clientHeight / 4) : 0;
   zoom = Math.min(
     1.6,
     canvas.clientWidth / (w + 100),
     canvas.clientHeight / (h + 100),
+    (canvas.clientHeight - 2 * clearance) / h,
   );
   tx = canvas.clientWidth / 2 - (x + w / 2) * zoom;
   ty = canvas.clientHeight / 2 - (y + h / 2) * zoom;
@@ -246,16 +251,7 @@ function changes() {
     )
       styles[n.id] = n.appearance;
   }
-  const add_nodes = Array.from(added, (n) => ({
-    id: n.id,
-    kind: n.kind,
-    appearance: n.appearance,
-    position: { x: n.x, y: n.y },
-    size: [n.width, n.height],
-    text: n.label,
-    sketch: n.sketch,
-    wrap: n.wrap,
-  }));
+  const add_nodes = Array.from(added, nodeDraft);
   const removed = new Set(savedEdges);
   const add_edges = graph.edges.filter((edge) => !removed.delete(edge));
   const remove_edges = Array.from(removed, (e) => e.id);
@@ -268,6 +264,19 @@ function changes() {
     remove_nodes,
     add_edges,
     remove_edges,
+  };
+}
+
+function nodeDraft(n) {
+  return {
+    id: n.id,
+    kind: n.kind,
+    appearance: n.appearance,
+    position: { x: n.x, y: n.y },
+    size: [n.width, n.height],
+    text: n.label,
+    sketch: n.sketch,
+    wrap: n.wrap,
   };
 }
 
@@ -375,15 +384,95 @@ function keyboardShape() {
     if (!hit) break;
     box.y = hit.y + hit.height + 32;
   }
-  // Keep the new label in reach, clear of the tool strip and style controls.
+  reveal(box);
+  createShape(box, true);
+}
+
+function reveal(box) {
+  // Leave space for the next handle and both floating toolbars.
+  const margin = 44 + 4 * zoom;
   const x = tx + box.x * zoom,
     y = ty + box.y * zoom;
   tx +=
-    Math.max(16, Math.min(x, canvas.clientWidth - box.width * zoom - 16)) - x;
+    Math.max(
+      margin,
+      Math.min(x, canvas.clientWidth - box.width * zoom - margin),
+    ) - x;
   ty +=
-    Math.max(84, Math.min(y, canvas.clientHeight - box.height * zoom - 72)) - y;
+    Math.max(
+      72 + margin,
+      Math.min(y, canvas.clientHeight - box.height * zoom - 60 - margin),
+    ) - y;
   view();
-  createShape(box, true);
+}
+
+function branchSource() {
+  const n = selection.size === 1 && [...selection][0];
+  return n?.appearance &&
+    !n.parent &&
+    n.connectable !== false &&
+    Object.hasOwn(graph.shapes, n.kind)
+    ? n
+    : null;
+}
+
+async function branch(direction) {
+  const source = branchSource();
+  if (
+    !source ||
+    conflict ||
+    saving ||
+    drag ||
+    editor ||
+    brushing ||
+    tool !== "select"
+  )
+    return;
+  const n = {
+    ...source,
+    id: `web-${crypto.randomUUID()}`,
+    label: "",
+    preview: undefined,
+  };
+  const edge = {
+    id: `arrow-${crypto.randomUUID()}`,
+    source: source.id,
+    target: n.id,
+  };
+  const edits = changes();
+  edits.add_nodes.push(nodeDraft(n));
+  edits.add_edges.push({ ...edge, direction });
+  const controller = new AbortController();
+  pending?.abort();
+  drag = { branch: controller };
+  controls("Adding step…");
+  try {
+    const result = await request(
+      "/api/preview",
+      "POST",
+      edits,
+      controller.signal,
+    );
+    if (drag?.branch !== controller) return;
+    drag = null;
+    Object.assign(n, result.bounds[n.id]);
+    n.symbol = result.symbols[n.id];
+    graph.nodes.push(n);
+    graph.edges.push(edge);
+    mount(n);
+    connections(result.connections);
+    renderNodes(result);
+    undo.push({ created: n, edge });
+    redo.length = 0;
+    reveal(n);
+    select(n);
+    editLabel(n, false, true);
+  } catch (e) {
+    if (drag?.branch === controller) {
+      drag = null;
+      controls(e.message);
+    }
+  }
 }
 
 function newNote(e) {
@@ -413,7 +502,7 @@ function unmount(n) {
   buttons.delete(n.id);
 }
 
-function editLabel(n, draft = false) {
+function editLabel(n, draft = false, initialStep = false) {
   if (!n?.editableLabel || editor || saving || drag || brushing || conflict)
     return;
   const button = buttons.get(n.id);
@@ -421,6 +510,7 @@ function editLabel(n, draft = false) {
   const field = document.createElement(note ? "textarea" : "input");
   field.id = "label-editor";
   if (draft) field.placeholder = "Type a note";
+  if (initialStep) field.placeholder = "Name this step";
   field.setAttribute("aria-label", note ? "Note text" : "Shape label");
   field.value = editableText(n);
   const box = button.getBoundingClientRect();
@@ -460,7 +550,8 @@ function editLabel(n, draft = false) {
         undo.push({ created: n });
         redo.length = 0;
         controls();
-      } else record(group);
+      } else if (!initialStep) record(group);
+      else controls();
       preview();
     } else controls();
   }
@@ -669,9 +760,8 @@ function restore(from, to) {
   if (group.edge) {
     if (from === undo) graph.edges.splice(graph.edges.indexOf(group.edge), 1);
     else graph.edges.push(group.edge);
-    to.push(group);
-    preview();
-  } else if (group.created) {
+  }
+  if (group.created) {
     const n = group.created;
     if (from === undo) {
       selection.delete(n);
@@ -682,6 +772,8 @@ function restore(from, to) {
       mount(n);
       n.preview = undefined;
     }
+  }
+  if (group.created || group.edge) {
     to.push(group);
     preview();
   } else {
@@ -801,11 +893,16 @@ canvas.onpointerdown = (e) => {
     drag = {
       id: e.pointerId,
       line,
+      side,
       start,
       anchor,
       probe: { source: source.id, zoom },
     };
-    controls("Drag to another shape · Esc to cancel");
+    controls(
+      branchSource()
+        ? "Click to add a step · Drag to connect"
+        : "Drag to another shape · Esc to cancel",
+    );
     return;
   }
   if (e.target.dataset.direction) {
@@ -928,7 +1025,12 @@ function resize(e) {
 canvas.onpointermove = (e) => {
   if (drag?.id !== e.pointerId) return;
   if (drag.probe) {
-    if (!drag.released) aim(e);
+    if (
+      !drag.released &&
+      (drag.probe.point ||
+        Math.hypot(e.clientX - drag.start.x, e.clientY - drag.start.y) >= 4)
+    )
+      aim(e);
     return;
   }
   if (drag.direction) return resize(e);
@@ -943,6 +1045,12 @@ canvas.onpointermove = (e) => {
   }
 };
 function finish(cancel) {
+  if (drag.branch) {
+    drag.branch.abort();
+    drag = null;
+    controls();
+    return;
+  }
   if (drag.probe) {
     endArrow();
     preview();
@@ -972,8 +1080,17 @@ function finish(cancel) {
 canvas.onpointerup = (e) => {
   if (drag?.id === e.pointerId) {
     if (drag.probe) {
-      if (Math.hypot(e.clientX - drag.start.x, e.clientY - drag.start.y) < 4)
-        return finish(true);
+      if (
+        !drag.probe.point &&
+        Math.hypot(e.clientX - drag.start.x, e.clientY - drag.start.y) < 4
+      ) {
+        const direction = { n: "up", s: "down", e: "right", w: "left" }[
+          drag.side
+        ];
+        endArrow();
+        branch(direction);
+        return;
+      }
       drag.released = true;
       aim(e);
       return;
@@ -1014,6 +1131,18 @@ document.onkeydown = (e) => {
     return;
   }
   if (e.metaKey || e.ctrlKey) {
+    if (
+      !e.shiftKey &&
+      !e.altKey &&
+      /^Arrow(Up|Down|Right|Left)$/.test(e.key) &&
+      branchSource() &&
+      tool === "select" &&
+      !brushing
+    ) {
+      e.preventDefault();
+      if (!e.repeat) branch(e.key.slice(5).toLowerCase());
+      return;
+    }
     if (
       e.altKey &&
       ["KeyC", "KeyV"].includes(e.code) &&
