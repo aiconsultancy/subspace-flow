@@ -168,9 +168,14 @@ impl Server {
         }
         let probe = layout.probe.clone();
         let pick = layout.pick_edge;
+        let focus = layout.focus_edge.clone();
         let painted = diagram.apply_layout(layout)?;
         if let Some(pick) = pick {
-            return Ok(json_reply(200, json!({"edge":diagram.pick_edge(pick)?})));
+            let hit = diagram.pick_edge(pick)?;
+            let edge = hit["id"]
+                .as_str()
+                .and_then(|id| scene::highlight(&mut diagram, id));
+            return Ok(json_reply(200, json!({"edge":edge})));
         }
         let arrow = probe.map(|p| diagram.preview_arrow(p)).transpose()?;
         let revision = if save {
@@ -187,9 +192,13 @@ impl Server {
                 json!({"x":n.position.x,"y":n.position.y,"width":width,"height":height}),
             );
         }
+        let connections = scene::connections(&diagram);
+        let highlight = focus
+            .as_deref()
+            .and_then(|id| scene::highlight(&mut diagram, id));
         Ok(json_reply(
             200,
-            json!({"revision":revision,"arrow":arrow,"connections":scene::connections(&diagram),"symbols":scene::symbols(&diagram,&painted),"bounds":bounds}),
+            json!({"revision":revision,"arrow":arrow,"connections":connections,"highlight":highlight,"symbols":scene::symbols(&diagram,&painted),"bounds":bounds}),
         ))
     }
 }

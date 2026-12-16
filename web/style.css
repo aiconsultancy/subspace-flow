@@ -218,6 +218,7 @@ main:focus-visible {
   background: #a5eee1;
 }
 #tools,
+#route,
 #format {
   position: absolute;
   left: 50%;
@@ -232,9 +233,35 @@ main:focus-visible {
 #tools {
   top: 12px;
 }
+#route,
 #format {
   bottom: 12px;
   max-width: calc(100% - 16px);
+}
+#route:not([hidden]),
+#route button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+#route svg {
+  width: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+#route [aria-pressed="true"] {
+  background: #d7f4ed;
+  color: var(--accent);
+}
+@media (max-width: 440px) {
+  #route button {
+    padding-inline: 6px;
+  }
+  #route svg {
+    display: none;
+  }
 }
 #format:not([hidden]),
 #presets:not([hidden]),

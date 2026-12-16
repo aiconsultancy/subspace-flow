@@ -18,11 +18,30 @@ pub fn connections(diagram: &Diagram) -> String {
         .export_svg_with_nodes(false, |_| Some(String::new()))
 }
 
+pub fn highlight(diagram: &mut Diagram, id: &str) -> Option<Value> {
+    let state = &mut diagram.state;
+    let index = state
+        .edges
+        .iter()
+        .position(|e| e.id.as_ref() == id && e.selectable && !e.hidden && !e.temporary)?;
+    let (x, y) = gpui_flow::edges::compute_edge_label_position(state, &state.edges[index])?;
+    let center = state.viewport.screen_to_flow(x, y);
+    let edge = &mut state.edges[index];
+    let original = (edge.color, edge.stroke_width);
+    edge.color = Some(0x00877c);
+    edge.stroke_width = Some(edge.stroke_width.unwrap_or(2.) + 1.);
+    let svg = connections(diagram);
+    let edge = &mut diagram.state.edges[index];
+    (edge.color, edge.stroke_width) = original;
+    Some(json!({"id":id,"center":center,"svg":svg}))
+}
+
 pub fn describe(diagram: &Diagram, name: &str) -> Value {
     let state = &diagram.state;
     let mut graph = diagram.describe(name);
     if diagram.board == Board::Architecture {
         graph["shapeCycle"] = json!(CYCLE);
+        graph["routes"] = json!({"Straight":gpui_flow::EdgeType::Straight,"Elbow":crate::flow_space::ELBOW,"Curve":gpui_flow::EdgeType::SimpleBezier});
         graph["palette"] = palette::browser_palette(state);
         let sketch = state.nodes.is_empty() || crate::sketch::active(state);
         for &(kind, _) in BASIC {

@@ -703,6 +703,8 @@ pub fn render_edge_toolbar(
     edge_actions(edge, state, None, cx)
 }
 
+pub(crate) const ELBOW: gpui_flow::EdgeType = gpui_flow::EdgeType::Step { offset: 18. };
+
 pub(crate) fn edge_actions(
     edge: &gpui_flow::FlowEdge,
     state: &Entity<FlowState>,
@@ -768,7 +770,7 @@ pub(crate) fn edge_actions(
                     EdgeType::Step { .. } | EdgeType::SmoothStep { .. }
                 ),
             |e| {
-                e.edge_type = EdgeType::Step { offset: 18. };
+                e.edge_type = ELBOW;
                 e.waypoints.clear();
             },
         ))

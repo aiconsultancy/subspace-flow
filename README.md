@@ -110,7 +110,9 @@ Choose **Style** to adjust outline width, opacity and, for rectangles, corner ra
 
 Click a shape and choose **Brush**, or **Copy style** then Shift-click multiple targets and choose **Paste style**. The browser also accepts the desktop shortcuts (Ctrl+Alt+C/V on Windows and Linux).
 
-Double-click a connector or its label to edit the text at the middle of the route. Press **Enter** to apply, **Escape** to cancel, or clear the text and press **Enter** to remove the label. Use the desktop editor to adjust the route or manage files.
+Click a connector or its label to select it. Choose **Straight**, **Elbow** or **Curve** in the bottom toolbar. Choosing a route replaces manual bends, just as in desktop Draw. Undo restores them, even after saving in the same session. Press **Escape** to deselect. Drag the background to pan.
+
+Press **Enter** on a selected connector, choose **Label** or double-click the connector to edit its text. Press **Enter** to apply, **Escape** to cancel, or clear the text and press **Enter** to remove the label.
 
 | HTTP request | Result |
 |---|---|
@@ -128,6 +130,8 @@ To preview a connection, include `"probe":{"source":"api","point":{"x":300,"y":1
 When the target is in `add_nodes`, include `"direction":"right"` on the new edge to have Draw place the target beside the source and avoid overlapping neighbours. The other directions are `left`, `up` and `down`. Read the resulting position from `bounds`.
 
 To find a connector, send `"pick_edge":{"point":{"x":300,"y":120},"zoom":1.5}` to `/api/preview`. The response contains `edge` with its `id` and label `center` in drawing coordinates, or `null` for a miss. Send `"edge_labels":{"arrow-123":"Approved"}` to label an existing connector or one in `add_edges`. An empty string clears the label.
+
+To reroute a connector, send `"edge_routes":{"arrow-123":{"edge_type":"SimpleBezier","waypoints":[]}}`. The scene's `routes` map lists the desktop presets. Keep the prior `edge_type` and `waypoints` together for undo. Include `focus_edge` with a connector ID to request a highlighted SVG and its label centre. Selection does not change the saved stroke.
 
 To change an existing basic shape, send `"kinds":{"web-123":"diamond"}`. The `shapeCycle` array in `/api/scene` lists the supported kinds in keyboard order.
 
