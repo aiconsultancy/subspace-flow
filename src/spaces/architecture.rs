@@ -17,7 +17,7 @@ pub(crate) mod notes;
 pub(crate) mod paint;
 pub(crate) mod palette;
 mod recent;
-mod recognition;
+pub(crate) mod recognition;
 mod recovery;
 pub(crate) mod stencils;
 #[cfg(test)]

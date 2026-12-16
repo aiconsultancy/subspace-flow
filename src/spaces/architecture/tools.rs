@@ -692,7 +692,8 @@ impl Architecture {
                         && !e.modifiers.alt
                         && let Some(shape) = pause.shape
                         && s.pen.last().is_some_and(|p| {
-                            (p.x - b.x).hypot(p.y - b.y) * s.core.state.read(cx).viewport.zoom < 4.
+                            (p.x - b.x).hypot(p.y - b.y) * s.core.state.read(cx).viewport.zoom
+                                < recognition::SLOP
                         })
                     {
                         s.edit(cx, |st| place(st, shape));

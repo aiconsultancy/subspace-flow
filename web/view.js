@@ -26,6 +26,18 @@ for (const [side, arrow] of Object.entries({
 }
 function showGrips() {
   const n = selection.size === 1 && [...selection][0];
+  const bar = $("format");
+  if (!bar.hidden) {
+    // Keep the lower connection handle reachable on shapes near the footer.
+    const top = $("tools").offsetTop + $("tools").offsetHeight + 8;
+    const clearance = bar.offsetHeight + 4 * zoom + 40;
+    const above =
+      n &&
+      ty + (n.y + n.height) * zoom > canvas.clientHeight - clearance - 12 &&
+      ty + n.y * zoom > top + clearance;
+    bar.style.top = above ? `${top}px` : "";
+    bar.style.bottom = above ? "auto" : "";
+  }
   grips.hidden =
     !n?.resize ||
     !!drag?.insert ||
@@ -439,7 +451,74 @@ function sampleInk(e, final = false) {
   ink.firstChild.points.appendItem(point);
 }
 
-function finishInk({ ink, samples }, cancel) {
+function showRecognition(raw) {
+  drag.raw = raw;
+  const ghost = drag.pause?.ghost;
+  if (!ghost) return;
+  ghost.hidden = raw;
+  drag.ink.style.visibility = raw ? "" : "hidden";
+  controls(
+    raw
+      ? "Release to keep ink"
+      : `Release for ${drag.pause.shape.kind} · Hold Option/Alt for ink`,
+  );
+}
+
+function clearPause(stroke) {
+  const pause = stroke.pause;
+  if (!pause) return;
+  clearTimeout(pause.timer);
+  pause.controller.abort();
+  pause.ghost?.remove();
+  stroke.ink.style.visibility = "";
+  stroke.pause = null;
+}
+
+function checkPause(e, final = false) {
+  const { samples, pause } = drag;
+  const { minSamples, close, slop, holdMs } = graph.pencil;
+  const p = worldPoint(e);
+  const distance = (a) => Math.hypot(a.x - p.x, a.y - p.y) * zoom;
+  if (pause && distance(pause.anchor) < slop) {
+    if (drag.raw !== e.altKey) showRecognition(e.altKey);
+    return;
+  }
+  clearPause(drag);
+  if (pause?.ghost) controls();
+  if (
+    final ||
+    samples.length < minSamples ||
+    distance(samples[0]) > close ||
+    distance(samples.at(-1)) >= slop
+  )
+    return;
+  drag.raw = e.altKey;
+  const pending = (drag.pause = {
+    anchor: p,
+    controller: new AbortController(),
+  });
+  pending.timer = setTimeout(async () => {
+    try {
+      const { shape } = await request(
+        "/api/preview",
+        "POST",
+        { positions: {}, recognize: { samples, zoom } },
+        pending.controller.signal,
+      );
+      if (!shape || drag?.pause !== pending) return;
+      pending.shape = shapeDraft(shape, shape.kind);
+      pending.ghost = shapeGhost(shape.kind);
+      positionGhost(pending.ghost, shape);
+      showRecognition(drag.raw);
+    } catch (error) {
+      if (drag?.pause === pending) controls(error.message);
+    }
+  }, holdMs);
+}
+
+function finishInk(stroke, cancel) {
+  const { ink, samples, pause, raw } = stroke;
+  clearPause(stroke);
   const box = ink.firstChild.getBBox();
   ink.remove();
   if (
@@ -448,6 +527,10 @@ function finishInk({ ink, samples }, cancel) {
     (samples.length === 2 && Math.hypot(box.width, box.height) < 2)
   ) {
     controls();
+    return;
+  }
+  if (pause?.shape && !raw) {
+    commitStroke(pause.shape);
     return;
   }
   const pad = graph.pencil.padding,
@@ -477,6 +560,10 @@ function finishInk({ ink, samples }, cancel) {
     sketch: graph.shapes.rectangle.appearance.sketch,
     symbol: new XMLSerializer().serializeToString(ink),
   };
+  commitStroke(n);
+}
+
+function commitStroke(n) {
   graph.nodes.push(n);
   mount(n);
   undo.push({ created: n });
@@ -502,14 +589,31 @@ function shapeBox(a, b, square) {
   };
 }
 
-function showGhost(e) {
-  const box = shapeBox(drag.start, worldPoint(e), e.shiftKey);
-  Object.assign(drag.ghost.style, {
+function shapeGhost(kind) {
+  const ghost = new Image();
+  ghost.id = "ghost";
+  ghost.src = image(
+    graph.shapes[kind].symbol.replace(
+      "<svg ",
+      '<svg preserveAspectRatio="none" ',
+    ),
+  );
+  world.append(ghost);
+  return ghost;
+}
+
+function positionGhost(ghost, box) {
+  Object.assign(ghost.style, {
     left: `${box.x}px`,
     top: `${box.y}px`,
     width: `${box.width}px`,
     height: `${box.height}px`,
   });
+}
+
+function showGhost(e) {
+  const box = shapeBox(drag.start, worldPoint(e), e.shiftKey);
+  positionGhost(drag.ghost, box);
   Object.assign(drag.shape, box);
   if (graph.edges.length) {
     drag.candidate = drag.shape;
@@ -518,13 +622,13 @@ function showGhost(e) {
   }
 }
 
-function shapeDraft(box) {
-  const template = graph.shapes[tool];
+function shapeDraft(box, kind = tool) {
+  const template = graph.shapes[kind];
   return {
     ...box,
     ...template,
     resize: { minWidth: 64, minHeight: 44 },
-    kind: tool,
+    kind,
     id: `web-${crypto.randomUUID()}`,
     label: "",
     z: 0,
@@ -1287,13 +1391,13 @@ $("reset-colour").onclick = () => setColour(null);
 function controls(message) {
   const changed = dirty(changes());
   showRoute();
-  showGrips();
   $("format").hidden =
     !!editor ||
     !!drag?.probe ||
     ![...selection][0]?.appearance ||
     tool !== "select";
   showStyle();
+  showGrips();
   $("copy").disabled = $("brush").disabled = saving || selection.size !== 1;
   $("paste").disabled = saving || !copied || conflict;
   $("brush").setAttribute("aria-pressed", String(brushing));
@@ -1307,7 +1411,7 @@ function controls(message) {
       (conflict
         ? "File changed. Reload before saving."
         : tool === "pencil"
-          ? `${changed ? "Unsaved changes · " : ""}Drag to draw · Esc cancels a stroke · V to select`
+          ? `${changed ? "Unsaved changes · " : ""}Hold a closed loop for a shape · Esc cancels · V to select`
           : tool !== "select"
             ? "Click or drag to draw · Shift for equal sides · Enter to place and label · Esc to cancel"
             : brushing
@@ -1689,15 +1793,7 @@ canvas.onpointerdown = (e) => {
     return;
   }
   if (tool !== "select" && !conflict) {
-    const ghost = new Image();
-    ghost.id = "ghost";
-    ghost.src = image(
-      graph.shapes[tool].symbol.replace(
-        "<svg ",
-        '<svg preserveAspectRatio="none" ',
-      ),
-    );
-    world.append(ghost);
+    const ghost = shapeGhost(tool);
     canvas.setPointerCapture(e.pointerId);
     drag = {
       id: e.pointerId,
@@ -1803,6 +1899,7 @@ canvas.onpointermove = (e) => {
   if (drag.ink) {
     for (const sample of e.getCoalescedEvents?.() ?? []) sampleInk(sample);
     sampleInk(e);
+    checkPause(e);
     return;
   }
   if (drag.bend != null) return moveBend(e);
@@ -1899,6 +1996,7 @@ canvas.onpointerup = (e) => {
   if (drag?.id === e.pointerId) {
     if (drag.ink) {
       sampleInk(e, true);
+      checkPause(e, true);
       finish(false);
       return;
     }
@@ -1958,13 +2056,15 @@ canvas.addEventListener(
   },
   { passive: false },
 );
-function bypassInsertion(e) {
-  if (e.key !== "Alt" || !drag?.candidate || drag.released || e.repeat) return;
+function bypass(e) {
+  if (e.key !== "Alt" || !drag || drag.released || e.repeat) return;
+  if (drag.ink) return showRecognition(e.altKey);
+  if (!drag.candidate) return;
   drag.insert = e.altKey ? null : drag.candidate;
   preview();
 }
-document.addEventListener("keydown", bypassInsertion);
-document.addEventListener("keyup", bypassInsertion);
+document.addEventListener("keydown", bypass);
+document.addEventListener("keyup", bypass);
 document.onkeydown = (e) => {
   if (!graph || saving) return;
   if (selectedEdge && e.key === "Enter" && !e.target.closest("button")) {
