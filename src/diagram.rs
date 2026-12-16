@@ -1,8 +1,9 @@
 //! Saved graph operations shared by transports. Coordinates are in world units.
 use crate::spaces::{
     architecture::{
-        Direction,
+        CYCLE, Direction,
         brush::Appearance,
+        change_shape,
         formats::{BASIC, Drawing, card, kind},
         notes, placement,
         stencils::Library,
@@ -71,6 +72,8 @@ pub struct Layout {
     labels: HashMap<String, LabelEdit>,
     #[serde(default)]
     sizes: HashMap<String, [f32; 2]>,
+    #[serde(default)]
+    kinds: HashMap<String, String>,
     #[serde(default)]
     add_nodes: Vec<NewNode>,
     #[serde(default)]
@@ -363,6 +366,7 @@ impl Diagram {
         // Validate property edits against the original graph before installing the new nodes.
         if remove.iter().any(|id| {
             layout.positions.contains_key(id)
+                || layout.kinds.contains_key(id)
                 || layout.sizes.contains_key(id)
                 || layout.styles.contains_key(id)
                 || layout.labels.contains_key(id)
@@ -371,6 +375,7 @@ impl Diagram {
         }
         let remove = std::mem::take(&mut layout.remove_nodes);
         let mut changed = if layout.positions.is_empty()
+            && layout.kinds.is_empty()
             && layout.sizes.is_empty()
             && layout.styles.is_empty()
             && layout.labels.is_empty()
@@ -393,6 +398,7 @@ impl Diagram {
     }
 
     fn apply_properties(&mut self, layout: Layout) -> Result<Vec<usize>, String> {
+        let mut kinds = layout.kinds;
         let mut styles = layout.styles;
         let mut labels = layout.labels;
         let mut sizes = layout.sizes;
@@ -401,6 +407,15 @@ impl Diagram {
         let mut updates = Vec::with_capacity(positions.len());
         for (index, node) in self.state.nodes.iter().enumerate() {
             let style = styles.remove(node.id.as_ref());
+            let next = kinds.remove(node.id.as_ref());
+            if let Some(next) = &next
+                && (self.board != Board::Architecture
+                    || Appearance::read(node).is_none()
+                    || !CYCLE.contains(&kind(node))
+                    || !CYCLE.contains(&next.as_str()))
+            {
+                return Err(format!("Invalid shape for {}", node.id));
+            }
             let label = labels.remove(node.id.as_ref());
             let size = if let Some([w, h]) = sizes.remove(node.id.as_ref()) {
                 if self.board != Board::Architecture
@@ -434,8 +449,8 @@ impl Diagram {
                     return Err(format!("Invalid label for {}", node.id));
                 }
             }
-            if style.is_some() || label.is_some() || size.is_some() {
-                changed.push((index, style, label, size));
+            if style.is_some() || label.is_some() || size.is_some() || next.is_some() {
+                changed.push((index, style, label, size, next));
             }
             let Some(point) = positions.remove(node.id.as_ref()) else {
                 continue;
@@ -446,6 +461,7 @@ impl Diagram {
             updates.push((index, point));
         }
         if !positions.is_empty()
+            || !kinds.is_empty()
             || !sizes.is_empty()
             || !styles.is_empty()
             || !labels.is_empty()
@@ -458,8 +474,11 @@ impl Diagram {
         }
         Ok(changed
             .into_iter()
-            .map(|(index, style, label, size)| {
+            .map(|(index, style, label, size, next)| {
                 let node = &mut self.state.nodes[index];
+                if let Some(next) = next {
+                    change_shape(node, &next);
+                }
                 if let Some(style) = style {
                     style.apply(node);
                 }
@@ -588,6 +607,42 @@ mod tests {
                 .is_err()
         );
         assert_eq!(diagram.state.nodes.len(), 2);
+    }
+
+    #[test]
+    fn changing_shape_keeps_default_fill_and_rejects_ineligible_batches() {
+        let mut box_node = card("box", "Review", "rectangle").size(210., 90.);
+        box_node.shape_style.stroke_width = Some(4);
+        let state = FlowState::new(
+            vec![box_node, card("note", "Note", "text")],
+            vec![gpui_flow::FlowEdge::new("link", "box", "note")],
+        );
+        let saved = Drawing::snapshot(&state, &Library::new()).encode().unwrap();
+        let mut diagram = Diagram::decode(Board::Architecture, saved.as_bytes()).unwrap();
+        let layout = |kinds: Value| {
+            serde_json::from_value(json!({"revision":"test","positions":{},"kinds":kinds})).unwrap()
+        };
+        let before = diagram.state.nodes.clone();
+        let edges = diagram.state.edges.clone();
+        for bad in [
+            json!({"box":"diamond","note":"rectangle"}),
+            json!({"box":"text"}),
+            json!({"missing":"ellipse"}),
+        ] {
+            assert!(diagram.apply_layout(layout(bad)).is_err());
+            assert_eq!(diagram.state.nodes, before);
+        }
+        assert_eq!(
+            diagram
+                .apply_layout(layout(json!({"box":"diamond"})))
+                .unwrap(),
+            [0]
+        );
+        let mut expected = before;
+        expected[0].node_type = Some("diamond".into());
+        expected[0].fill_color = Some(crate::spaces::architecture::paint::color("rectangle"));
+        assert_eq!(diagram.state.nodes, expected);
+        assert_eq!(diagram.state.edges, edges);
     }
 
     #[test]

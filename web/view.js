@@ -41,7 +41,7 @@ function showGrips() {
     const dir = g.dataset.direction ?? g.dataset.connect;
     if (g.dataset.connect)
       g.title = branchSource()
-        ? "Click to add a step · Drag to connect"
+        ? "Click to add a step · Right-click to choose shape · Drag to connect"
         : "Drag to connect";
     g.hidden = g.dataset.connect
       ? n.connectable === false
@@ -216,6 +216,7 @@ function scale(
 function snapshot(nodes) {
   return nodes.map((n) => ({
     n,
+    kind: n.kind,
     x: n.x,
     y: n.y,
     width: n.width,
@@ -231,15 +232,17 @@ function changes() {
   const added = new Set(graph.nodes);
   const remove_nodes = [];
   const positions = Object.create(null),
+    kinds = Object.create(null),
     sizes = Object.create(null),
     labels = Object.create(null),
     styles = Object.create(null);
-  for (const { n, x, y, width, height, label, appearance } of original) {
+  for (const { n, kind, x, y, width, height, label, appearance } of original) {
     if (!added.delete(n)) {
       remove_nodes.push(n.id);
       continue;
     }
     if (n.x !== x || n.y !== y) positions[n.id] = { x: n.x, y: n.y };
+    if (n.kind !== kind) kinds[n.id] = n.kind;
     if (n.resize && (n.width !== width || n.height !== height))
       sizes[n.id] = [n.width, n.height];
     if (n.label !== label) {
@@ -257,6 +260,7 @@ function changes() {
   const remove_edges = Array.from(removed, (e) => e.id);
   return {
     positions,
+    kinds,
     sizes,
     styles,
     labels,
@@ -416,7 +420,84 @@ function branchSource() {
     : null;
 }
 
-async function branch(direction) {
+const directions = { n: "up", s: "down", e: "right", w: "left" };
+const picker = document.createElement("div");
+picker.id = "shape-picker";
+picker.popover = "auto";
+picker.setAttribute("role", "menu");
+picker.setAttribute("aria-label", "Next shape");
+document.body.append(picker);
+
+canvas.oncontextmenu = (e) => {
+  const side = e.target.dataset.connect;
+  const source = branchSource();
+  if (!side || !source || drag || saving || conflict || editor) return;
+  e.preventDefault();
+  picker.replaceChildren();
+  const heading = document.createElement("strong");
+  heading.textContent = {
+    n: "Add above",
+    s: "Add below",
+    w: "Add to the left",
+    e: "Add to the right",
+  }[side];
+  picker.append(heading);
+  for (const kind of graph.shapeCycle) {
+    const toolButton = tools.find((b) => b.dataset.tool === kind);
+    const item = document.createElement("button");
+    item.setAttribute("role", "menuitem");
+    item.append(
+      toolButton.querySelector("svg").cloneNode(true),
+      toolButton.getAttribute("aria-label"),
+    );
+    item.onclick = () => {
+      picker.hidePopover();
+      branch(directions[side], kind);
+    };
+    picker.append(item);
+  }
+  picker.showPopover();
+  picker.style.left = `${Math.max(8, Math.min(e.clientX + 8, innerWidth - picker.offsetWidth - 8))}px`;
+  picker.style.top = `${Math.max(8, Math.min(e.clientY - 26, innerHeight - picker.offsetHeight - 8))}px`;
+  picker.querySelector("button").focus({ preventScroll: true });
+};
+picker.onkeydown = (e) => {
+  e.stopPropagation();
+  const items = [...picker.querySelectorAll("button")];
+  if (e.key === "Escape" || e.key === "Tab") {
+    picker.hidePopover();
+    buttons.get(branchSource()?.id)?.focus({ preventScroll: true });
+  } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    const step = e.key === "ArrowDown" ? 1 : -1;
+    items[
+      (items.indexOf(e.target) + step + items.length) % items.length
+    ].focus();
+  } else return;
+  e.preventDefault();
+};
+
+function cycleShape(backwards) {
+  if (
+    selection.size !== 1 ||
+    tool !== "select" ||
+    brushing ||
+    conflict ||
+    editor
+  )
+    return;
+  const [n] = selection;
+  const cycle = graph.shapeCycle;
+  const i = cycle?.indexOf(n.kind) ?? -1;
+  if (i < 0 || !n.appearance) return;
+  const group = snapshot([n]);
+  n.kind = cycle[(i + (backwards ? -1 : 1) + cycle.length) % cycle.length];
+  if (n.appearance.fill == null)
+    n.appearance = { ...n.appearance, fill: n.resolved.fill };
+  record(group);
+  preview();
+}
+
+async function branch(direction, kind) {
   const source = branchSource();
   if (
     !source ||
@@ -430,10 +511,19 @@ async function branch(direction) {
     return;
   const n = {
     ...source,
+    kind: kind ?? source.kind,
     id: `web-${crypto.randomUUID()}`,
     label: "",
     preview: undefined,
   };
+  if (kind && source.appearance.fill == null) {
+    const defaults = graph.shapes[kind].resolved;
+    n.resolved = {
+      ...source.resolved,
+      fill: defaults.fill,
+      stroke: source.appearance.stroke ?? defaults.stroke,
+    };
+  }
   const edge = {
     id: `arrow-${crypto.randomUUID()}`,
     source: source.id,
@@ -647,11 +737,13 @@ function controls(message) {
           ? "Click or drag to draw · Shift for equal sides · Enter to place and label · Esc to cancel"
           : brushing
             ? "Click shapes to paint · Esc to finish"
-            : changed
-              ? "Unsaved changes"
-              : graph.board === "architecture"
-                ? "Double-click blank space to add a note · Double-click a label to edit"
-                : "Drag a box or use the arrow keys to move it."),
+            : branchSource() && !editor
+              ? `${changed ? "Unsaved changes · " : ""}[ ] to change shape · Right-click an arrow to choose the next shape`
+              : changed
+                ? "Unsaved changes"
+                : graph.board === "architecture"
+                  ? "Double-click blank space to add a note · Double-click a label to edit"
+                  : "Drag a box or use the arrow keys to move it."),
   );
 }
 
@@ -739,7 +831,8 @@ function groupFor(id) {
 function record(group) {
   if (
     group.some(
-      ({ n, x, y, width, height, appearance, label }) =>
+      ({ n, kind, x, y, width, height, appearance, label }) =>
+        n.kind !== kind ||
         n.width !== width ||
         n.height !== height ||
         n.x !== x ||
@@ -778,8 +871,25 @@ function restore(from, to) {
     preview();
   } else {
     to.push(snapshot(group.map((item) => item.n)));
-    for (const { n, appearance, resolved, label, width, height, wrap } of group)
-      Object.assign(n, { appearance, resolved, label, width, height, wrap });
+    for (const {
+      n,
+      kind,
+      appearance,
+      resolved,
+      label,
+      width,
+      height,
+      wrap,
+    } of group)
+      Object.assign(n, {
+        kind,
+        appearance,
+        resolved,
+        label,
+        width,
+        height,
+        wrap,
+      });
     move(group, 0, 0);
   }
   controls();
@@ -1084,9 +1194,7 @@ canvas.onpointerup = (e) => {
         !drag.probe.point &&
         Math.hypot(e.clientX - drag.start.x, e.clientY - drag.start.y) < 4
       ) {
-        const direction = { n: "up", s: "down", e: "right", w: "left" }[
-          drag.side
-        ];
+        const direction = directions[drag.side];
         endArrow();
         branch(direction);
         return;
@@ -1164,6 +1272,11 @@ document.onkeydown = (e) => {
     return;
   }
   if (graph.shapes && !e.altKey && !e.shiftKey && !conflict) {
+    if (e.key === "[" || e.key === "]") {
+      e.preventDefault();
+      if (!e.repeat) cycleShape(e.key === "[");
+      return;
+    }
     const b = tools.find((b) => b.textContent.trim() === e.key.toUpperCase());
     if (b || (tool !== "select" && e.key === "Enter")) {
       e.preventDefault();

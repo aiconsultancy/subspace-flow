@@ -2,6 +2,7 @@ use crate::{
     diagram::{Board, Diagram},
     spaces::{
         architecture::{
+            CYCLE,
             brush::Appearance,
             formats::{BASIC, card},
             notes, paint,
@@ -21,6 +22,7 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
     let state = &diagram.state;
     let mut graph = diagram.describe(name);
     if diagram.board == Board::Architecture {
+        graph["shapeCycle"] = json!(CYCLE);
         let sketch = state.nodes.is_empty() || crate::sketch::active(state);
         for &(kind, _) in BASIC {
             let n = card(kind, "", kind).size(160., 88.).sketch(sketch);
