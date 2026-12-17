@@ -2372,4 +2372,57 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn batch_layout_add_and_undo_remove_edges_with_nodes_atomically() {
+        let mut diagram = diagram_with(vec![], vec![]);
+        let batch = json!({
+            "revision": "test",
+            "positions": {},
+            "add_nodes": [
+                {"id":"web-check","kind":"diamond","position":{"x":-210,"y":-44},"size":[160,88],"text":"Check?","sketch":false},
+                {"id":"web-yes","kind":"rectangle","position":{"x":50,"y":-116},"size":[160,88],"text":"Continue","sketch":false},
+                {"id":"web-no","kind":"rectangle","position":{"x":50,"y":28},"size":[160,88],"text":"Fallback","sketch":false}
+            ],
+            "add_edges": [
+                {"id":"arrow-yes","source":"web-check","target":"web-yes"},
+                {"id":"arrow-no","source":"web-check","target":"web-no"}
+            ],
+            "edge_labels": {"arrow-yes":"Yes","arrow-no":"No"}
+        });
+        let changed = diagram
+            .apply_layout(serde_json::from_value::<Layout>(batch).unwrap())
+            .unwrap();
+        assert_eq!(changed.len(), 3);
+        assert_eq!(diagram.state.nodes.len(), 3);
+        assert_eq!(diagram.state.edges.len(), 2);
+        let labels: Vec<_> = diagram
+            .state
+            .edges
+            .iter()
+            .map(|edge| edge.label.as_deref())
+            .collect();
+        assert_eq!(labels, [Some("Yes"), Some("No")]);
+        assert!(
+            diagram
+                .state
+                .edges
+                .iter()
+                .all(|edge| edge.source == "web-check")
+        );
+        let scene = scene::describe(&diagram, "slash-layout");
+        assert_eq!(scene["slash"]["shapes"].as_array().unwrap().len(), 5);
+        assert_eq!(scene["slash"]["layouts"].as_array().unwrap().len(), 4);
+        let undo = json!({
+            "revision": "test",
+            "positions": {},
+            "remove_edges": ["arrow-yes", "arrow-no"],
+            "remove_nodes": ["web-check", "web-yes", "web-no"]
+        });
+        diagram
+            .apply_layout(serde_json::from_value::<Layout>(undo).unwrap())
+            .unwrap();
+        assert!(diagram.state.nodes.is_empty());
+        assert!(diagram.state.edges.is_empty());
+    }
 }

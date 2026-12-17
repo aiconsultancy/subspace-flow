@@ -378,6 +378,7 @@ impl Architecture {
         self.clear_recovery(cx);
         self.request += 1;
         self.tool = "select";
+        self.slash = None;
         self.drag = None;
         self.editing = None;
         self.draft_text = None;

@@ -59,6 +59,7 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
         graph["markers"] = json!(crate::flow_space::MARKER_CYCLE);
         graph["routes"] = json!({"Straight":gpui_flow::EdgeType::Straight,"Elbow":crate::flow_space::ELBOW,"Curve":gpui_flow::EdgeType::SimpleBezier});
         graph["palette"] = palette::browser_palette(state);
+        graph["slash"] = crate::spaces::architecture::slash::browser_catalog();
         graph["gridBase"] = json!(gpui_flow::GRID_BASE_WORLD);
         let (canvas_bg, canvas_grid) = (0xf8fafc, 0xcbd5e1);
         let mut tones = serde_json::Map::new();

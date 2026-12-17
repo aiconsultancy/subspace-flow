@@ -81,7 +81,10 @@ function syncFocusChrome() {
 }
 function setFocus(on) {
   if (!graph || focus.on === on) return;
-  if (on) setPaperMenu(false);
+  if (on) {
+    setPaperMenu(false);
+    closeSlash(false);
+  }
   const topBefore = canvas.getBoundingClientRect().top;
   focus.on = on;
   focus.revealed = false;
@@ -106,6 +109,59 @@ let tool = "select";
 const tools = Array.from($("tools").querySelectorAll("button"));
 const paperMenu = $("paper-menu");
 const paperButtons = Array.from(paperMenu.querySelectorAll("button"));
+const slashPalette = $("slash-palette"),
+  slashInput = $("slash-input"),
+  slashList = $("slash-list"),
+  slashAnchor = $("slash-anchor");
+let slashState = null;
+let lastPointer = null;
+const defaultSlashShapes = [
+  {
+    id: "rectangle",
+    title: "Rectangle",
+    subtitle: "Process or step box",
+    kind: "rectangle",
+    keywords: "box process step square",
+    width: 160,
+    height: 88,
+  },
+  {
+    id: "diamond",
+    title: "Diamond",
+    subtitle: "Decision or condition",
+    kind: "diamond",
+    keywords: "decision condition branch if",
+    width: 160,
+    height: 88,
+  },
+  {
+    id: "ellipse",
+    title: "Ellipse",
+    subtitle: "Start, end or terminator",
+    kind: "ellipse",
+    keywords: "circle round oval start end",
+    width: 160,
+    height: 88,
+  },
+  {
+    id: "triangle",
+    title: "Triangle",
+    subtitle: "Warning or emphasis",
+    kind: "triangle",
+    keywords: "alert warning",
+    width: 160,
+    height: 88,
+  },
+  {
+    id: "note",
+    title: "Note",
+    subtitle: "Text note at pointer",
+    kind: "text",
+    keywords: "text annotation comment label",
+    width: 160,
+    height: 44,
+  },
+];
 const undo = [],
   redo = [];
 let savedPaper = { pattern: "dots", tone: "theme" };
@@ -646,6 +702,253 @@ function chooseTool(next) {
   controls();
 }
 for (const b of tools) b.onclick = () => chooseTool(b.dataset.tool);
+
+function slashCatalog() {
+  const shapes = graph?.slash?.shapes ?? defaultSlashShapes;
+  const layouts = graph?.slash?.layouts ?? [];
+  return [
+    ...shapes.map((entry) => ({ category: "Shape", ...entry })),
+    ...layouts.map((entry) => ({ category: "Layout", ...entry })),
+  ];
+}
+
+function filterSlash(query) {
+  const raw = query.trim().toLowerCase();
+  const tokens = raw.split(/\s+/).filter(Boolean);
+  const ranked = [];
+  for (const [index, entry] of slashCatalog().entries()) {
+    const title = (entry.title ?? entry.id ?? "").toLowerCase();
+    const haystack = [
+      title,
+      (entry.subtitle ?? "").toLowerCase(),
+      (entry.category ?? "").toLowerCase(),
+      (entry.keywords ?? "").toLowerCase(),
+    ].join(" ");
+    if (!tokens.every((token) => haystack.includes(token))) continue;
+    let rank = 0;
+    if (raw) {
+      const words = title.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+      rank = Math.min(
+        ...[raw, ...tokens].map((part) =>
+          title.startsWith(part)
+            ? 0
+            : words.some((word) => word.startsWith(part))
+              ? 1
+              : title.includes(part)
+                ? 2
+                : 3,
+        ),
+      );
+    }
+    ranked.push({ entry, rank, index });
+  }
+  ranked.sort((a, b) => a.rank - b.rank || a.index - b.index);
+  return ranked.slice(0, 12).map(({ entry }) => entry);
+}
+
+function updateSlashHighlight(scroll = false) {
+  const options = slashList.querySelectorAll(".slash-item");
+  options.forEach((el, index) => {
+    const active = index === slashState?.active;
+    el.setAttribute("aria-selected", String(active));
+    if (active && scroll) el.scrollIntoView({ block: "nearest" });
+  });
+}
+
+function renderSlash() {
+  slashList.replaceChildren();
+  slashList.scrollTop = 0;
+  if (!slashState?.items.length) {
+    const empty = document.createElement("div");
+    empty.className = "slash-empty";
+    empty.textContent = "No matching shapes or layouts";
+    slashList.append(empty);
+    return;
+  }
+  slashState.items.forEach((item, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "slash-item";
+    button.setAttribute("role", "option");
+    button.setAttribute("aria-selected", String(index === slashState.active));
+    button.tabIndex = -1;
+    const text = document.createElement("span");
+    text.className = "slash-item-text";
+    const title = document.createElement("span");
+    title.className = "slash-item-title";
+    title.textContent = item.title ?? item.id;
+    const sub = document.createElement("span");
+    sub.className = "slash-item-sub";
+    sub.textContent = item.subtitle ?? "";
+    text.append(title, sub);
+    const cat = document.createElement("span");
+    cat.className = "slash-cat";
+    cat.textContent = item.category;
+    button.append(text, cat);
+    button.onmouseenter = () => {
+      if (!slashState || slashState.active === index) return;
+      slashState.active = index;
+      updateSlashHighlight();
+    };
+    button.onclick = () => applySlash(item);
+    slashList.append(button);
+  });
+}
+
+function openSlash() {
+  if (!graph?.shapes || saving || conflict || drag || editor || brushing)
+    return;
+  setPaperMenu(false);
+  if (tool !== "select") chooseTool("select");
+  clearEdge();
+  controls();
+  const box = canvas.getBoundingClientRect();
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  let sx = width / 2;
+  let sy = height / 2;
+  if (lastPointer) {
+    sx = Math.max(0, Math.min(width, lastPointer.clientX - box.left));
+    sy = Math.max(0, Math.min(height, lastPointer.clientY - box.top));
+  }
+  const anchor = { x: (sx - tx) / zoom, y: (sy - ty) / zoom };
+  slashAnchor.style.left = `${sx}px`;
+  slashAnchor.style.top = `${sy}px`;
+  slashAnchor.hidden = false;
+  slashInput.value = "";
+  slashState = { anchor, items: filterSlash(""), active: 0 };
+  renderSlash();
+  slashPalette.hidden = false;
+  const pad = 8;
+  const gap = 12;
+  const toolsBar = $("tools");
+  const topMin = toolsBar.hidden
+    ? pad
+    : Math.max(pad, toolsBar.offsetTop + toolsBar.offsetHeight + pad);
+  const paletteWidth = slashPalette.offsetWidth;
+  const paletteHeight = slashPalette.offsetHeight;
+  let left = sx + gap;
+  let top = sy + gap;
+  if (left + paletteWidth > width - pad) left = sx - gap - paletteWidth;
+  if (top + paletteHeight > height - pad) top = sy - gap - paletteHeight;
+  left = Math.max(pad, Math.min(width - paletteWidth - pad, left));
+  top = Math.max(topMin, Math.min(height - paletteHeight - pad, top));
+  slashPalette.style.left = `${left}px`;
+  slashPalette.style.top = `${top}px`;
+  slashInput.focus({ preventScroll: true });
+}
+
+function closeSlash(refocus = true) {
+  const wasOpen = Boolean(slashState) || !slashPalette.hidden;
+  slashState = null;
+  slashPalette.hidden = true;
+  slashAnchor.hidden = true;
+  if (refocus && wasOpen) canvas.focus({ preventScroll: true });
+}
+
+function moveSlashActive(delta) {
+  if (!slashState?.items.length) return;
+  const count = slashState.items.length;
+  slashState.active = (slashState.active + delta + count) % count;
+  updateSlashHighlight(true);
+}
+
+function applySlash(item) {
+  if (!slashState) return;
+  const anchor = slashState.anchor;
+  closeSlash(false);
+  if (item.category === "Shape") {
+    if (item.kind === "text") newNote(anchor);
+    else {
+      const n = shapeDraft(
+        {
+          x: anchor.x - item.width / 2,
+          y: anchor.y - item.height / 2,
+          width: item.width,
+          height: item.height,
+        },
+        item.kind,
+      );
+      createShape(n, false);
+      editLabel(n, false, true);
+    }
+  } else if (item.category === "Layout") {
+    createLayout(item, anchor);
+  }
+}
+
+function createLayout(layout, anchor) {
+  const byKey = new Map();
+  const nodes = [];
+  const edges = [];
+  for (const spec of layout.nodes ?? []) {
+    const n = shapeDraft(
+      {
+        x: anchor.x + spec.dx,
+        y: anchor.y + spec.dy,
+        width: spec.width,
+        height: spec.height,
+      },
+      spec.kind,
+    );
+    n.label = spec.label ?? "";
+    nodes.push(n);
+    graph.nodes.push(n);
+    mount(n);
+    byKey.set(spec.key, n.id);
+  }
+  for (const spec of layout.edges ?? []) {
+    const edge = {
+      id: `arrow-${crypto.randomUUID()}`,
+      source: byKey.get(spec.from),
+      target: byKey.get(spec.to),
+      ...(spec.label ? { label: spec.label } : {}),
+    };
+    edges.push(edge);
+    graph.edges.push(edge);
+  }
+  selection.clear();
+  for (const n of nodes) selection.add(n);
+  for (const n of graph.nodes)
+    buttons.get(n.id)?.classList.toggle("chosen", selection.has(n));
+  if (nodes.length) buttons.get(nodes[0].id)?.focus({ preventScroll: true });
+  undo.push({ batch: { nodes, edges } });
+  redo.length = 0;
+  preview();
+  controls();
+}
+
+slashInput.oninput = () => {
+  if (!slashState) return;
+  slashState.items = filterSlash(slashInput.value);
+  slashState.active = 0;
+  renderSlash();
+};
+
+slashInput.onkeydown = (e) => {
+  e.stopPropagation();
+  if (!slashState) return;
+  if (e.key === "Escape") {
+    e.preventDefault();
+    closeSlash(true);
+    return;
+  }
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    moveSlashActive(1);
+    return;
+  }
+  if (e.key === "ArrowUp") {
+    e.preventDefault();
+    moveSlashActive(-1);
+    return;
+  }
+  if (e.key === "Enter") {
+    e.preventDefault();
+    if (slashState.items.length)
+      applySlash(slashState.items[slashState.active]);
+  }
+};
 
 function worldPoint(e) {
   const box = canvas.getBoundingClientRect();
@@ -1787,6 +2090,7 @@ for (const key of ["fill", "stroke"])
 $("reset-colour").onclick = () => setColour(null);
 
 function controls(message) {
+  if ((saving || conflict) && slashState) closeSlash(false);
   const changed = dirty(changes());
   showRoute();
   $("format").hidden =
@@ -1962,6 +2266,7 @@ function record(group) {
 
 function restore(from, to) {
   if (saving || drag || !from.length) return;
+  closeSlash(false);
   picking?.abort();
   picking = null;
   const group = from.pop();
@@ -1988,6 +2293,33 @@ function restore(from, to) {
       ),
     });
     Object.assign(link, previous);
+    preview();
+    controls();
+    return;
+  }
+  if (group.batch) {
+    clearEdge();
+    const { nodes, edges } = group.batch;
+    if (from === undo) {
+      for (const edge of edges) {
+        const i = graph.edges.indexOf(edge);
+        if (i >= 0) graph.edges.splice(i, 1);
+      }
+      for (const n of nodes) {
+        selection.delete(n);
+        const i = graph.nodes.indexOf(n);
+        if (i >= 0) graph.nodes.splice(i, 1);
+        unmount(n);
+      }
+    } else {
+      for (const n of nodes) {
+        graph.nodes.push(n);
+        mount(n);
+        n.preview = undefined;
+      }
+      for (const edge of edges) graph.edges.push(edge);
+    }
+    to.push(group);
     preview();
     controls();
     return;
@@ -2235,7 +2567,8 @@ canvas.onpointerdown = (e) => {
   if (!graph || saving || drag || e.button !== 0) return;
   if (e.target === editor) return;
   editor?.blur();
-  if (e.target.closest("#format,#tools,#route,#exit-focus")) return;
+  if (e.target.closest("#format,#tools,#route,#exit-focus,#slash-palette"))
+    return;
   if (e.target.dataset.bend != null && selectedEdge && !conflict) {
     const { link } = selectedEdge;
     drag = {
@@ -2672,7 +3005,20 @@ canvas.addEventListener("pointermove", (e) => {
 canvas.addEventListener("pointerleave", () => {
   if (focus.revealed && !drag) setRevealed(false);
 });
+canvas.addEventListener("pointermove", (e) => {
+  lastPointer = { clientX: e.clientX, clientY: e.clientY };
+});
+canvas.addEventListener("pointerleave", () => {
+  lastPointer = null;
+});
 document.onkeydown = (e) => {
+  if (slashState) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeSlash(true);
+    }
+    return;
+  }
   if (!graph || saving) return;
   if (selectedEdge && e.key === "Enter" && !e.target.closest("button")) {
     e.preventDefault();
@@ -2751,6 +3097,24 @@ document.onkeydown = (e) => {
     !e.metaKey &&
     !e.ctrlKey &&
     !e.altKey &&
+    !e.shiftKey &&
+    e.key === "/" &&
+    !e.repeat &&
+    graph.shapes &&
+    !conflict &&
+    !drag &&
+    !editor &&
+    !brushing &&
+    !e.target.closest?.("input, textarea, [contenteditable]")
+  ) {
+    e.preventDefault();
+    openSlash();
+    return;
+  }
+  if (
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
     (e.key === "f" || e.key === "F") &&
     !e.repeat
   ) {
@@ -2822,6 +3186,7 @@ for (const b of paperMenu.querySelectorAll("[data-paper-tone]"))
   b.onclick = () => setPaper({ tone: b.dataset.paperTone });
 document.addEventListener("pointerdown", (e) => {
   if (paperOpen && !e.target.closest?.("#paper-wrap")) setPaperMenu(false);
+  if (slashState && !e.target.closest?.("#slash-palette")) closeSlash(false);
 });
 $("focus").onclick = () => setFocus(!focus.on);
 $("exit-focus").onclick = () => setFocus(false);

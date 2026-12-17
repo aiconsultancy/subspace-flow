@@ -19,6 +19,7 @@ pub(crate) mod palette;
 mod recent;
 pub(crate) mod recognition;
 mod recovery;
+pub(crate) mod slash;
 pub(crate) mod stencils;
 #[cfg(test)]
 mod tests;
@@ -84,6 +85,9 @@ pub struct Architecture {
     library: Rc<RefCell<Library>>,
     pane: Pane,
     label: Entity<TextareaState>,
+    pointer: Option<Point<Pixels>>,
+    slash: Option<slash::SlashState>,
+    slash_input: Entity<InputState>,
     target: Option<(bool, SharedString, SharedString)>,
     search: Entity<InputState>,
     source: Entity<TextareaState>,
@@ -296,6 +300,7 @@ impl Architecture {
             self.toast = "Unlock the drawing to make changes.".into();
             return;
         }
+        self.slash = None;
         self.library.borrow_mut().extend(assets);
         self.filter(cx);
         let focus = self.focus;
@@ -707,6 +712,330 @@ impl Architecture {
         .detach();
     }
 }
+impl Architecture {
+    fn open_slash(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let (ox, oy) = self.core.flow.read(cx).canvas_origin();
+        let (anchor, screen) = {
+            let state = self.core.state.read(cx);
+            if !state.interactive
+                || self.editing.is_some()
+                || self.branch.is_some()
+                || self.drag.is_some()
+            {
+                return;
+            }
+            let canvas = state.canvas_size().unwrap_or((920., 600.));
+            let screen = match self.pointer {
+                Some(pos) => {
+                    let (x, y) = (pos.x.as_f32() - ox, pos.y.as_f32() - oy);
+                    if (0.0..canvas.0).contains(&x) && (0.0..canvas.1).contains(&y) {
+                        (x, y)
+                    } else {
+                        (canvas.0 * 0.5, canvas.1 * 0.5)
+                    }
+                }
+                None => (canvas.0 * 0.5, canvas.1 * 0.5),
+            };
+            (state.viewport.screen_to_flow(screen.0, screen.1), screen)
+        };
+        self.slash_input.update(cx, |input, cx| {
+            input.set_value("", w, cx);
+        });
+        w.focus(&self.slash_input.focus_handle(cx), cx);
+        self.slash = Some(slash::SlashState {
+            anchor,
+            screen,
+            selected: 0,
+        });
+        cx.notify();
+    }
+
+    fn close_slash(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.slash = None;
+        w.focus(&self.core.flow.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn move_slash(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let query = self.slash_input.read(cx).value().to_string();
+        let len = {
+            let library = self.library.borrow();
+            slash::search(&query, &library).len()
+        };
+        let Some(state) = self.slash.as_mut() else {
+            return;
+        };
+        if len > 0 {
+            state.selected = (state.selected as isize + delta).rem_euclid(len as isize) as usize;
+        } else {
+            state.selected = 0;
+        }
+        cx.notify();
+    }
+
+    fn commit_slash(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.slash.as_ref() else {
+            return;
+        };
+        let anchor = state.anchor;
+        let selected = state.selected;
+        let query = self.slash_input.read(cx).value().to_string();
+        let hits = {
+            let library = self.library.borrow();
+            slash::search(&query, &library)
+        };
+        let Some(hit) = hits.get(selected.min(hits.len().saturating_sub(1))) else {
+            return;
+        };
+        let action = hit.action.clone();
+        self.apply_slash(action, anchor, w, cx);
+    }
+
+    fn apply_slash(
+        &mut self,
+        action: slash::PaletteAction,
+        anchor: FlowPoint,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.slash = None;
+        match action {
+            slash::PaletteAction::Shape(entry) => {
+                if entry.kind == "text" {
+                    self.start_text(anchor, anchor, w, cx);
+                } else {
+                    let id = self.core.state.read(cx).unique_id("shape");
+                    let mut node = card(&id, "", entry.kind)
+                        .size(entry.width, entry.height)
+                        .sketch(self.sketch_on(cx));
+                    node.position =
+                        FlowPoint::new(anchor.x - entry.width * 0.5, anchor.y - entry.height * 0.5);
+                    self.edit(cx, |s| place(s, node));
+                    self.begin_label(id, w, cx);
+                }
+            }
+            slash::PaletteAction::Stencil {
+                key,
+                label,
+                boundary,
+            } => {
+                let id =
+                    self.core
+                        .state
+                        .read(cx)
+                        .unique_id(if boundary { "group" } else { "shape" });
+                let mut node = card(&id, &label, &key).sketch(self.sketch_on(cx));
+                if boundary {
+                    node = node.size(320., 220.);
+                }
+                let (nw, nh) = node.dimensions();
+                node.position = FlowPoint::new(anchor.x - nw * 0.5, anchor.y - nh * 0.5);
+                self.edit(cx, |s| place(s, node));
+                w.focus(&self.core.flow.focus_handle(cx), cx);
+            }
+            slash::PaletteAction::Layout(entry) => {
+                let empty_sketch = self.empty_sketch;
+                self.edit(cx, |s| {
+                    slash::place_layout(s, entry, anchor, empty_sketch);
+                });
+                w.focus(&self.core.flow.focus_handle(cx), cx);
+            }
+        }
+    }
+
+    fn slash_palette(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let state = self.slash.as_ref()?;
+        let t = flow_tokens(cx);
+        let ink = tools::active_ink(&t);
+        let anchor = state.anchor;
+        let (sx, sy) = state.screen;
+        let (cw, ch) = self
+            .core
+            .state
+            .read(cx)
+            .canvas_size()
+            .unwrap_or((920., 600.));
+        let mut left = sx + 12.;
+        if left + 284. > cw - 8. {
+            left = sx - 12. - 284.;
+        }
+        let left = left.clamp(8., (cw - 292.).max(8.));
+        let mut top = sy + 12.;
+        if top + 332. > ch - 8. {
+            top = sy - 12. - 332.;
+        }
+        let top = top.clamp(68., (ch - 340.).max(68.));
+        let query = self.slash_input.read(cx).value().to_string();
+        let hits = {
+            let library = self.library.borrow();
+            slash::search(&query, &library)
+        };
+        let selected = state.selected.min(hits.len().saturating_sub(1));
+        let rows = if hits.is_empty() {
+            vec![
+                div()
+                    .px_2()
+                    .py_3()
+                    .text_xs()
+                    .text_color(t.muted)
+                    .child("No matching shapes or layouts")
+                    .into_any_element(),
+            ]
+        } else {
+            hits.iter()
+                .enumerate()
+                .map(|(index, hit)| {
+                    let active = index == selected;
+                    let action = hit.action.clone();
+                    let title = hit.title.clone();
+                    let subtitle = hit.subtitle.clone();
+                    let category = hit.category;
+                    h_flex()
+                        .id(("slash-hit", index))
+                        .role(Role::Button)
+                        .aria_label(title.clone())
+                        .cursor_pointer()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(if active {
+                            t.button_on
+                        } else {
+                            transparent_black()
+                        })
+                        .hover(move |el| {
+                            if active {
+                                el.bg(t.button_on)
+                            } else {
+                                el.bg(t.button_hover)
+                            }
+                        })
+                        .child(
+                            v_flex()
+                                .min_w_0()
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(if active { ink } else { t.fg_strong })
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(t.muted)
+                                        .child(subtitle),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .rounded_md()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .text_size(px(10.))
+                                .bg(if active { t.surface } else { t.pane })
+                                .text_color(if active { ink } else { t.muted })
+                                .child(category),
+                        )
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.apply_slash(action.clone(), anchor, w, cx);
+                        }))
+                        .into_any_element()
+                })
+                .collect()
+        };
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(sx - 7.))
+                        .top(px(sy - 7.))
+                        .size(px(14.))
+                        .rounded_full()
+                        .bg(t.accent.opacity(0.18))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(div().size(px(6.)).rounded_full().bg(t.accent)),
+                )
+                .child(
+                    v_flex()
+                        .id("slash-palette")
+                        .absolute()
+                        .left(px(left))
+                        .top(px(top))
+                        .w(px(284.))
+                        .occlude()
+                        .gap_1()
+                        .p_2()
+                        .rounded_xl()
+                        .border_1()
+                        .border_color(t.line)
+                        .bg(t.surface)
+                        .shadow_lg()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .size(px(22.))
+                                        .rounded_md()
+                                        .bg(t.button_on)
+                                        .text_xs()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(ink)
+                                        .child("/"),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(Input::new(&self.slash_input).small()),
+                                )
+                                .child(
+                                    div()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(t.line)
+                                        .px(px(5.))
+                                        .py(px(1.))
+                                        .text_size(px(10.))
+                                        .text_color(t.muted)
+                                        .child("Esc"),
+                                ),
+                        )
+                        .child(
+                            v_flex()
+                                .id("slash-results")
+                                .gap(px(2.))
+                                .max_h(px(268.))
+                                .overflow_y_scroll()
+                                .children(rows),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
 impl EventEmitter<DashboardEvent> for Architecture {}
 impl Focusable for Architecture {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -792,6 +1121,11 @@ impl Render for Architecture {
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                s.pointer = Some(e.position);
+                if s.slash.is_some() {
+                    s.slash = None;
+                    cx.notify();
+                }
                 // Only a press on empty graph space starts a marquee.
                 if e.click_count == 2
                     && e.modifiers == Modifiers::default()
@@ -812,6 +1146,7 @@ impl Render for Architecture {
             }),
         )
         .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
+            s.pointer = Some(e.position);
             if s.focus && s.drag.is_none() {
                 let y = e.position.y.as_f32() - s.core.flow.read(cx).canvas_origin().1;
                 let revealed = reveal_dock(s.dock_revealed, y);
@@ -904,6 +1239,28 @@ impl Render for Architecture {
                 }
                 return;
             }
+            if this.slash.is_some() {
+                match key.key.as_str() {
+                    "escape" => {
+                        this.close_slash(w, cx);
+                        cx.stop_propagation();
+                    }
+                    "up" => {
+                        this.move_slash(-1, cx);
+                        cx.stop_propagation();
+                    }
+                    "down" => {
+                        this.move_slash(1, cx);
+                        cx.stop_propagation();
+                    }
+                    "enter" => {
+                        this.commit_slash(w, cx);
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+                return;
+            }
             if key.modifiers.platform
                 && !key.modifiers.alt
                 && !key.modifiers.control
@@ -970,6 +1327,16 @@ impl Render for Architecture {
                 || key.modifiers.alt
                 || key.modifiers.shift
             {
+                return;
+            }
+            if key.key == "/"
+                && !event.is_held
+                && this.drag.is_none()
+                && !this.space_pan
+                && this.file_input.is_none()
+            {
+                this.open_slash(w, cx);
+                cx.stop_propagation();
                 return;
             }
             if matches!(key.key.as_str(), "[" | "]")
@@ -1067,6 +1434,7 @@ impl Render for Architecture {
             }
         }))
         .when_some(self.inline_editor(cx), |el, editor| el.child(editor))
+        .when_some(self.slash_palette(cx), |el, palette| el.child(palette))
         .when(
             self.editing.is_none() && !self.space_pan && self.tool == "select",
             |el| {
@@ -1288,6 +1656,17 @@ impl Dashboard for Architecture {
             }
         })
         .detach();
+        let slash_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Insert shape, stencil or layout…"));
+        cx.subscribe_in(&slash_input, window, |s, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                if let Some(state) = s.slash.as_mut() {
+                    state.selected = 0;
+                }
+                cx.notify();
+            }
+        })
+        .detach();
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search AWS, Azure, SQL…"));
         cx.subscribe(&search, |s, _, event: &InputEvent, cx| {
@@ -1327,6 +1706,9 @@ impl Dashboard for Architecture {
             core,
             library,
             pane: Pane::C4,
+            pointer: None,
+            slash: None,
+            slash_input,
             search,
             page: 0,
             label: cx.new(|cx| TextareaState::new(window, cx).rows(3)),
@@ -1475,6 +1857,7 @@ impl Dashboard for Architecture {
                 KeyHelp::new("Enter / F2", "Edit selected label on canvas"),
                 KeyHelp::new("Shape key, Enter", "Place a shape and type its label"),
                 KeyHelp::new("⌘S / ⇧⌘S", "Save drawing / Save As"),
+                KeyHelp::new("/", "Open slash palette at pointer"),
                 KeyHelp::new("F / ⌘\\", "Toggle focus mode"),
                 KeyHelp::new("[ / ]", "Cycle the selected basic shape backward / forward"),
                 KeyHelp::new(

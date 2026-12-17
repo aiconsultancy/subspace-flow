@@ -393,6 +393,7 @@ impl Architecture {
         cx: &mut Context<Self>,
     ) {
         self.tool = tool;
+        self.slash = None;
         self.pause = Default::default();
         self.branch = None;
         self.pen.clear();

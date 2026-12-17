@@ -186,6 +186,32 @@
       <span id="exit-focus-label">Exit focus</span>
       <kbd>Esc</kbd>
     </button>
+    <div id="slash-anchor" hidden aria-hidden="true"></div>
+    <div
+      id="slash-palette"
+      hidden
+      role="dialog"
+      aria-label="Insert shape or layout"
+    >
+      <div class="slash-search">
+        <span class="slash-badge" aria-hidden="true">/</span>
+        <input
+          id="slash-input"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Insert shape or layout…"
+          aria-label="Filter shapes and layouts"
+          aria-controls="slash-list"
+        />
+        <kbd>Esc</kbd>
+      </div>
+      <div
+        id="slash-list"
+        role="listbox"
+        aria-label="Slash palette results"
+      ></div>
+    </div>
     <div id="bends"></div>
     <div id="endpoints" hidden>
       <span data-endpoint="source" title="Drag to change the source"></span>

@@ -44,6 +44,8 @@ In Mind Map, right-click a topic to edit its branches. **Tidy** lays out the tre
 
 Use the **Paper** grid menu beside Sketch to choose **Dots**, **Lines** or **Plain** and switch between **Theme paper**, **Warm paper** and **Cool paper**. The grid adapts as you zoom so major intervals stay readable with subtle half-step subdivisions. Paper changes undo with **⌘Z** and save with the drawing JSON and SVG export.
 
+Press **`/`** on the canvas to open the spatial slash palette at the pointer. Filter basic shapes, notes, starter layouts (**3-step flow**, **Decision branch**, **Hub and spoke**, **2×2 grid**), C4/flow shapes and installed library stencils, then use **↑**/**↓** and **Enter** (or click) to insert them at the anchor dot. Single shapes open inline labelling immediately; layouts insert all connected steps in one **⌘Z** undo step. **Escape** or clicking outside cancels.
+
 In Draw, **⌘S** saves the current JSON drawing. Choose a location the first time. **⇧⌘S** or **File → Save As** saves a separate copy and makes it the current drawing. The toolbar shows the filename and whether you have unsaved changes. Hover over the name for the full path.
 
 If the file changes on disk, Draw stops the save so you can keep your edits with **Save As**. Opening an SVG, D2 or C4 file creates an untitled drawing. Use **File → Export** to write those formats.
@@ -93,6 +95,8 @@ Drag a box, drag a boundary header to move its contents, or focus a box and pres
 Press **F** (or **⌘\** / **Ctrl+\**, or click **Focus**) for focus mode. The header, footer and floating tool dock hide while keeping the drawing in place. Move the pointer to the top edge to reveal the tool dock, use **⌘S** / **⌘Z** as usual, and click **Exit focus** (or press **F**, **⌘\**, or **Escape** when idle) to restore the chrome.
 
 Click **Paper** in Draw to pick **Dots**, **Lines** or **Plain** and switch between **Theme**, **Warm** and **Cool** paper. The grid uses the same zoom-adaptive spacing as desktop Draw, keeps connector labels crisp over the paper, participates in Undo/Redo and saves with the file.
+
+Press **`/`** on the Draw canvas to open the slash palette at the pointer. Filter basic shapes, notes and starter layouts (**3-step flow**, **Decision branch**, **Hub and spoke**, **2×2 grid**) from the shared server catalog (`slash` in `/api/scene`), then press **Enter** or click to insert them at the anchor dot. One Undo removes an entire inserted layout and its connectors, even across saves. **Escape** cancels.
 
 In Draw, choose **Rectangle (R)**, **Diamond (D)**, **Ellipse (O)** or **Triangle (Y)**. Click to place a shape or drag to size it. Hold **Shift** for equal sides. The tool returns to Select after placement. Press **V** to switch back or **Escape** to cancel a drag.
 
