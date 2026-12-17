@@ -78,6 +78,7 @@ function syncFocusChrome() {
   const hasTools = Boolean(graph?.shapes);
   $("tools").hidden = !hasTools || (focus.on && !focus.revealed);
   $("edge-cue").hidden = !(focus.on && !focus.revealed && hasTools);
+  renderMinimap();
 }
 function setFocus(on) {
   if (!graph || focus.on === on) return;
@@ -178,6 +179,18 @@ let viewsOpen = false;
 let renamingBookmarkId = null;
 let cameraAnim = null;
 let reducedMotionOverride = null;
+const MINIMAP_W = 224,
+  MINIMAP_H = 154,
+  MINIMAP_PAD = 10;
+const minimapWrap = $("minimap-wrap"),
+  minimapEl = $("minimap"),
+  minimapSvg = $("minimap-svg"),
+  minimapOverlays = $("minimap-overlays"),
+  minimapToggle = $("minimap-toggle"),
+  minimapClose = $("minimap-close"),
+  minimapBadge = $("minimap-badge");
+let minimapExpanded = null;
+let minimapDrag = null;
 let graph,
   original,
   savedEdges,
@@ -353,6 +366,7 @@ function setViewsMenu(open) {
 }
 function renderViews() {
   viewsWrap.hidden = !graph?.shapes;
+  renderMinimap();
   if (!graph?.shapes) {
     if (viewsOpen) setViewsMenu(false);
     else viewsMenu.hidden = true;
@@ -529,6 +543,606 @@ function jumpToBookmark(index) {
   return true;
 }
 
+function hexColor(value) {
+  if (value == null) return null;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return null;
+    const n = Math.round(value);
+    return n >= 0 && n <= 0xffffff
+      ? "#" + n.toString(16).padStart(6, "0")
+      : null;
+  }
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (/^#[0-9a-f]{6}$/i.test(text)) return text.toLowerCase();
+  if (/^#[0-9a-f]{3}$/i.test(text))
+    return (
+      "#" +
+      text
+        .slice(1)
+        .split("")
+        .map((c) => c + c)
+        .join("")
+        .toLowerCase()
+    );
+  if (/^0x[0-9a-f]{6}$/i.test(text)) return "#" + text.slice(2).toLowerCase();
+  return null;
+}
+function contrastText(rgb) {
+  const hex = hexColor(rgb);
+  if (!hex) return "#ffffff";
+  const r = parseInt(hex.slice(1, 3), 16),
+    g = parseInt(hex.slice(3, 5), 16),
+    b = parseInt(hex.slice(5, 7), 16);
+  return r * 0.299 + g * 0.587 + b * 0.114 > 150 ? "#111827" : "#ffffff";
+}
+function collaboratorInitials(name) {
+  const words = String(name ?? "")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const letters = words
+    .slice(0, 2)
+    .map((word) => Array.from(word)[0].toUpperCase())
+    .join("");
+  return letters || "?";
+}
+function isRegionNode(node) {
+  return Boolean(
+    node &&
+      !node.hidden &&
+      (node.kind === "Boundary" ||
+        graph.nodes.some((child) => !child.hidden && child.parent === node.id)),
+  );
+}
+function regionLabel(node) {
+  for (const line of String(node?.label ?? "").split(/\r?\n/)) {
+    const text = line.trim();
+    if (text) return text;
+  }
+  return "";
+}
+function bookmarkWorldCenter(vp) {
+  const z = Number(vp?.zoom),
+    x = Number(vp?.x),
+    y = Number(vp?.y);
+  if (
+    !Number.isFinite(z) ||
+    z <= 0 ||
+    !Number.isFinite(x) ||
+    !Number.isFinite(y)
+  )
+    return null;
+  return {
+    x: (-x + canvas.clientWidth * 0.5) / z,
+    y: (-y + canvas.clientHeight * 0.5) / z,
+  };
+}
+function viewportMatchesBookmark(bm) {
+  const vp = bm?.viewport;
+  if (!vp) return false;
+  const bz = Number(vp.zoom),
+    bx = Number(vp.x),
+    by = Number(vp.y);
+  if (!Number.isFinite(bz) || !Number.isFinite(bx) || !Number.isFinite(by))
+    return false;
+  return (
+    Math.abs(zoom - bz) / Math.max(bz, 0.01) < 0.06 &&
+    Math.abs(tx - bx) < 12 &&
+    Math.abs(ty - by) < 12
+  );
+}
+function graphFitsView() {
+  const nodes = graph?.nodes?.filter((n) => !n.hidden) ?? [];
+  if (!nodes.length) return true;
+  const width = canvas.clientWidth,
+    height = canvas.clientHeight;
+  for (const node of nodes) {
+    const left = tx + node.x * zoom,
+      top = ty + node.y * zoom,
+      right = tx + (node.x + node.width) * zoom,
+      bottom = ty + (node.y + node.height) * zoom;
+    if (left < 8 || top < 8 || right > width - 8 || bottom > height - 8)
+      return false;
+  }
+  return true;
+}
+function computeMinimapBounds() {
+  let minX = Infinity,
+    minY = Infinity,
+    maxX = -Infinity,
+    maxY = -Infinity,
+    hasContent = false;
+  const include = (x, y) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x);
+    maxY = Math.max(maxY, y);
+    hasContent = true;
+  };
+  for (const node of graph?.nodes ?? []) {
+    if (node.hidden) continue;
+    const x = Number(node.x),
+      y = Number(node.y),
+      w = Number(node.width),
+      h = Number(node.height);
+    if (![x, y, w, h].every(Number.isFinite)) continue;
+    include(x, y);
+    include(x + w, y + h);
+  }
+  for (const bm of graph?.bookmarks ?? []) {
+    const center = bookmarkWorldCenter(bm?.viewport);
+    if (center) include(center.x, center.y);
+  }
+  for (const collab of graph?.collaborators ?? []) {
+    const cursor = collab?.cursor;
+    if (!cursor) continue;
+    const x = Number(cursor.x),
+      y = Number(cursor.y);
+    if (Number.isFinite(x) && Number.isFinite(y)) include(x, y);
+  }
+  if (!hasContent) return null;
+  let x = minX - 50,
+    y = minY - 50;
+  let w = maxX - minX + 100,
+    h = maxY - minY + 100;
+  if (w < 100) {
+    x -= (100 - w) / 2;
+    w = 100;
+  }
+  if (h < 100) {
+    y -= (100 - h) / 2;
+    h = 100;
+  }
+  return { x, y, w, h };
+}
+function minimapTransform(bounds) {
+  const innerW = MINIMAP_W - MINIMAP_PAD * 2,
+    innerH = MINIMAP_H - MINIMAP_PAD * 2;
+  const scale = Math.min(innerW / bounds.w, innerH / bounds.h);
+  const offsetX = (innerW - bounds.w * scale) / 2 + MINIMAP_PAD;
+  const offsetY = (innerH - bounds.h * scale) / 2 + MINIMAP_PAD;
+  return { scale, offsetX, offsetY };
+}
+function focusRegion(nodeId) {
+  const node = graph?.nodes?.find((n) => n.id === nodeId && !n.hidden);
+  if (!node) return;
+  const width = canvas.clientWidth,
+    height = canvas.clientHeight,
+    padding = 44;
+  const fitZoom = Math.min(
+    (width - padding * 2) / Math.max(1, node.width),
+    (height - padding * 2) / Math.max(1, node.height),
+  );
+  const targetZoom = Math.max(0.25, Math.min(1.5, fitZoom));
+  const cx = node.x + node.width / 2,
+    cy = node.y + node.height / 2;
+  animateViewportTo({
+    x: width / 2 - cx * targetZoom,
+    y: height / 2 - cy * targetZoom,
+    zoom: targetZoom,
+  });
+  status("Focused " + (regionLabel(node) || "region"));
+}
+function focusCollaborator(collab) {
+  const cursor = collab?.cursor;
+  if (!cursor || !Number.isFinite(cursor.x) || !Number.isFinite(cursor.y))
+    return;
+  const width = canvas.clientWidth,
+    height = canvas.clientHeight;
+  animateViewportTo({
+    x: width / 2 - cursor.x * zoom,
+    y: height / 2 - cursor.y * zoom,
+    zoom,
+  });
+  status("Following " + (collab.name ?? "collaborator"));
+}
+function panToMinimapClient(clientX, clientY) {
+  const rect = $("minimap").getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const bounds = computeMinimapBounds();
+  if (!bounds) return;
+  const { scale, offsetX, offsetY } = minimapTransform(bounds);
+  const mx = (clientX - rect.left) * (MINIMAP_W / rect.width);
+  const my = (clientY - rect.top) * (MINIMAP_H / rect.height);
+  const flowX = bounds.x + (mx - offsetX) / scale;
+  const flowY = bounds.y + (my - offsetY) / scale;
+  cancelCamera();
+  tx = canvas.clientWidth * 0.5 - flowX * zoom;
+  ty = canvas.clientHeight * 0.5 - flowY * zoom;
+  view();
+}
+function toggleMinimap() {
+  const effectiveExpanded =
+    minimapExpanded !== null
+      ? minimapExpanded
+      : !graphFitsView() && canvas.clientWidth > 640;
+  minimapExpanded = !effectiveExpanded;
+  renderMinimap();
+}
+function nodeFillColor(node) {
+  return hexColor(node?.fill ?? node?.resolved?.fill ?? node?.appearance?.fill);
+}
+function nodeStrokeColor(node) {
+  return hexColor(
+    node?.stroke ?? node?.resolved?.stroke ?? node?.appearance?.stroke,
+  );
+}
+function collaboratorSelectionIds(collab) {
+  const ids = new Set();
+  for (const entry of Array.isArray(collab?.selection)
+    ? collab.selection
+    : []) {
+    const id =
+      typeof entry === "string"
+        ? entry
+        : (entry?.id ?? entry?.nodeId ?? entry?.node);
+    if (typeof id === "string") ids.add(id);
+  }
+  return ids;
+}
+function svgEl(tag, attrs) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attrs))
+    if (value != null) el.setAttribute(key, String(value));
+  return el;
+}
+function renderMinimap() {
+  if (!graph) {
+    minimapWrap.hidden = true;
+    return;
+  }
+  const bounds = computeMinimapBounds();
+  if (!bounds || focus.on) {
+    minimapWrap.hidden = true;
+    return;
+  }
+  minimapWrap.hidden = false;
+  const effectiveExpanded =
+    minimapExpanded !== null
+      ? minimapExpanded
+      : !graphFitsView() && canvas.clientWidth > 640;
+  minimapToggle.hidden = effectiveExpanded;
+  minimapEl.hidden = !effectiveExpanded;
+  const badgeCount =
+    (graph.bookmarks?.length || 0) + (graph.collaborators?.length || 0);
+  minimapBadge.hidden = badgeCount === 0;
+  minimapBadge.textContent = badgeCount > 0 ? String(badgeCount) : "";
+  const reserve = effectiveExpanded
+    ? canvas.clientWidth <= 480
+      ? 188
+      : 240
+    : 92;
+  const canvasRight = canvas.getBoundingClientRect().right;
+  let overlaps = false;
+  for (const id of ["route", "format"]) {
+    const el = $(id);
+    if (
+      !el.hidden &&
+      el.getBoundingClientRect().right + 12 > canvasRight - reserve
+    ) {
+      overlaps = true;
+      break;
+    }
+  }
+  minimapWrap.classList.toggle("lifted", overlaps);
+  if (!effectiveExpanded) return;
+
+  minimapSvg.replaceChildren();
+  minimapOverlays.replaceChildren();
+  const { scale, offsetX, offsetY } = minimapTransform(bounds);
+  const project = (x, y) => ({
+    x: offsetX + (x - bounds.x) * scale,
+    y: offsetY + (y - bounds.y) * scale,
+  });
+  const nodes = (graph.nodes ?? []).filter(
+    (n) => !n.hidden && [n.x, n.y, n.width, n.height].every(Number.isFinite),
+  );
+  const visibleById = new Map(nodes.map((node) => [node.id, node]));
+  const regions = nodes
+    .filter(isRegionNode)
+    .sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
+  const regionSet = new Set(regions);
+  const blocks = nodes
+    .filter((node) => !regionSet.has(node))
+    .sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
+
+  // 1. Named regions
+  const regionLayouts = [];
+  for (const node of regions) {
+    const p = project(node.x, node.y);
+    const width = Math.max(1, node.width * scale),
+      height = Math.max(1, node.height * scale);
+    regionLayouts.push({
+      node,
+      x: p.x,
+      y: p.y,
+      w: node.width * scale,
+      h: node.height * scale,
+    });
+    const strokeHex = nodeStrokeColor(node);
+    const tintHex = nodeFillColor(node) ?? strokeHex;
+    const outlineHex = strokeHex ?? tintHex;
+    const attrs = {
+      x: p.x,
+      y: p.y,
+      width,
+      height,
+      rx: 3,
+      "stroke-width": 1,
+      "stroke-dasharray": "3 2",
+    };
+    if (tintHex) {
+      attrs.fill = tintHex;
+      attrs["fill-opacity"] = 0.12;
+    } else attrs.fill = "rgba(100,116,139,0.10)";
+    if (selection.has(node)) attrs.stroke = "#2563eb";
+    else if (outlineHex) {
+      attrs.stroke = outlineHex;
+      attrs["stroke-opacity"] = 0.65;
+    } else attrs.stroke = "rgba(100,116,139,0.45)";
+    minimapSvg.append(svgEl("rect", attrs));
+  }
+
+  // 2. Edges
+  for (const edge of graph.edges ?? []) {
+    if (edge.hidden || edge.temporary) continue;
+    const source = visibleById.get(edge.source),
+      target = visibleById.get(edge.target);
+    if (!source || !target) continue;
+    const a = project(
+      source.x + source.width / 2,
+      source.y + source.height / 2,
+    );
+    const b = project(
+      target.x + target.width / 2,
+      target.y + target.height / 2,
+    );
+    const active = selection.has(source) || selection.has(target);
+    minimapSvg.append(
+      svgEl("line", {
+        x1: a.x,
+        y1: a.y,
+        x2: b.x,
+        y2: b.y,
+        stroke: active ? "rgba(37,99,235,0.55)" : "rgba(100,116,139,0.28)",
+        "stroke-width": 1,
+        "stroke-linecap": "round",
+      }),
+    );
+  }
+
+  // 3. Non-region nodes
+  for (const node of blocks) {
+    const p = project(node.x, node.y);
+    const width = Math.max(3, node.width * scale),
+      height = Math.max(2.5, node.height * scale);
+    const selected = selection.has(node);
+    const attrs = { x: p.x, y: p.y, width, height, rx: 2 };
+    if (selected) {
+      Object.assign(attrs, {
+        fill: "#2563eb",
+        stroke: "#93c5fd",
+        "stroke-width": 1.5,
+      });
+    } else {
+      attrs.fill = nodeFillColor(node) ?? "#94a3b8";
+      attrs.opacity = 0.72;
+    }
+    minimapSvg.append(svgEl("rect", attrs));
+  }
+
+  // 4. Collaborator selections and viewports
+  for (const collab of graph.collaborators ?? []) {
+    const color = hexColor(collab?.color) || "#f59e0b";
+    for (const id of collaboratorSelectionIds(collab)) {
+      const node = visibleById.get(id);
+      if (!node) continue;
+      const p = project(node.x, node.y);
+      minimapSvg.append(
+        svgEl("rect", {
+          x: p.x - 1,
+          y: p.y - 1,
+          width: Math.max(3, node.width * scale) + 2,
+          height: Math.max(2.5, node.height * scale) + 2,
+          rx: 3,
+          fill: "none",
+          stroke: color,
+          "stroke-width": 1.5,
+        }),
+      );
+    }
+    const vp = collab?.viewport;
+    const vx = Number(vp?.x),
+      vy = Number(vp?.y),
+      vz = Number(vp?.zoom);
+    if (
+      Number.isFinite(vx) &&
+      Number.isFinite(vy) &&
+      Number.isFinite(vz) &&
+      vz > 0
+    ) {
+      const q = project(-vx / vz, -vy / vz);
+      minimapSvg.append(
+        svgEl("rect", {
+          x: q.x,
+          y: q.y,
+          width: (canvas.clientWidth / vz) * scale,
+          height: (canvas.clientHeight / vz) * scale,
+          rx: 2,
+          fill: color,
+          "fill-opacity": 0.08,
+          stroke: color,
+          "stroke-opacity": 0.4,
+          "stroke-width": 1,
+        }),
+      );
+    }
+  }
+
+  // 5. Current viewport
+  if (zoom > 0) {
+    const vp = project(-tx / zoom, -ty / zoom);
+    minimapSvg.append(
+      svgEl("rect", {
+        x: vp.x,
+        y: vp.y,
+        width: (canvas.clientWidth / zoom) * scale,
+        height: (canvas.clientHeight / zoom) * scale,
+        rx: 2,
+        fill: "rgba(37, 99, 235, 0.11)",
+        stroke: "#2563eb",
+        "stroke-width": 1.5,
+      }),
+    );
+  }
+
+  // Named region chips
+  const placedChips = [];
+  const closeBox = { x: MINIMAP_W - 26, y: 0, w: 26, h: 24 };
+  const hits = (a, b, gap) =>
+    a.x < b.x + b.w + gap &&
+    a.x + a.w + gap > b.x &&
+    a.y < b.y + b.h + gap &&
+    a.y + a.h + gap > b.y;
+  for (const [index, { node, x, y, w, h }] of regionLayouts.entries()) {
+    if (placedChips.length >= 6) break;
+    const label = regionLabel(node);
+    if (!label || w < 34 || h < 16) continue;
+    const chipW = Math.min(88, Math.max(18, label.length * 5.2 + 10));
+    const above = { x: x + 2, y: y - 15, w: chipW, h: 13 };
+    const clearAbove =
+      y >= 17 &&
+      !hits(above, closeBox, 0) &&
+      regionLayouts.every((other, otherIndex) =>
+        otherIndex === index ? true : !hits(above, other, 0),
+      );
+    const chip = clearAbove ? above : { x: x + 2, y: y + 2, w: chipW, h: 13 };
+    if (
+      chip.x < 0 ||
+      chip.y < 0 ||
+      chip.x + chip.w > MINIMAP_W ||
+      chip.y + chip.h > MINIMAP_H
+    )
+      continue;
+    if (hits(chip, closeBox, 0)) continue;
+    if (placedChips.some((placed) => hits(chip, placed, 2))) continue;
+    placedChips.push(chip);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "minimap-region";
+    button.textContent = label;
+    button.title = `Focus ${label}`;
+    button.setAttribute("aria-label", `Focus region: ${label}`);
+    button.style.left = `${(chip.x / MINIMAP_W) * 100}%`;
+    button.style.top = `${(chip.y / MINIMAP_H) * 100}%`;
+    button.onclick = (e) => {
+      e.stopPropagation();
+      focusRegion(node.id);
+    };
+    minimapOverlays.append(button);
+  }
+
+  // Bookmark pins
+  const placedPins = [];
+  for (const [index, bm] of (graph.bookmarks ?? []).entries()) {
+    const center = bookmarkWorldCenter(bm?.viewport);
+    if (!center) continue;
+    const p = project(center.x, center.y);
+    let x = Math.max(12, Math.min(MINIMAP_W - 12, p.x));
+    let y = Math.max(12, Math.min(MINIMAP_H - 12, p.y));
+    if (placedPins.some((pin) => Math.hypot(pin.x - x, pin.y - y) < 14)) {
+      search: for (let ring = 1; ring <= 3; ring++) {
+        for (let step = 0; step < 8; step++) {
+          const angle = (step * Math.PI) / 4 + (ring % 2 ? 0 : Math.PI / 4);
+          const nx = Math.max(
+            12,
+            Math.min(MINIMAP_W - 12, p.x + Math.cos(angle) * 14 * ring),
+          );
+          const ny = Math.max(
+            12,
+            Math.min(MINIMAP_H - 12, p.y + Math.sin(angle) * 14 * ring),
+          );
+          if (
+            !placedPins.some((pin) => Math.hypot(pin.x - nx, pin.y - ny) < 14)
+          ) {
+            x = nx;
+            y = ny;
+            break search;
+          }
+        }
+      }
+    }
+    placedPins.push({ x, y });
+    const name = bm.name ?? "";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "minimap-bookmark";
+    button.classList.toggle("active", viewportMatchesBookmark(bm));
+    button.textContent = index < 9 ? String(index + 1) : "•";
+    button.title = `${index + 1} · ${name} · Click to jump`;
+    button.setAttribute("aria-label", `Jump to view ${index + 1}: ${name}`);
+    button.style.left = `${(x / MINIMAP_W) * 100}%`;
+    button.style.top = `${(y / MINIMAP_H) * 100}%`;
+    button.onclick = (e) => {
+      e.stopPropagation();
+      jumpToBookmark(index);
+    };
+    minimapOverlays.append(button);
+  }
+
+  // Collaborator cursor badges
+  for (const collab of graph.collaborators ?? []) {
+    const cursor = collab?.cursor;
+    if (!cursor || !Number.isFinite(cursor.x) || !Number.isFinite(cursor.y))
+      continue;
+    const p = project(cursor.x, cursor.y);
+    let x = Math.max(12, Math.min(MINIMAP_W - 12, p.x));
+    let y = Math.max(12, Math.min(MINIMAP_H - 12, p.y));
+    if (placedPins.some((pin) => Math.hypot(pin.x - x, pin.y - y) < 16)) {
+      search: for (let ring = 1; ring <= 3; ring++) {
+        for (let step = 0; step < 8; step++) {
+          const angle = (step * Math.PI) / 4 + (ring % 2 ? 0 : Math.PI / 4);
+          const nx = Math.max(
+            12,
+            Math.min(MINIMAP_W - 12, p.x + Math.cos(angle) * 16 * ring),
+          );
+          const ny = Math.max(
+            12,
+            Math.min(MINIMAP_H - 12, p.y + Math.sin(angle) * 16 * ring),
+          );
+          if (
+            !placedPins.some((pin) => Math.hypot(pin.x - nx, pin.y - ny) < 16)
+          ) {
+            x = nx;
+            y = ny;
+            break search;
+          }
+        }
+      }
+    }
+    placedPins.push({ x, y });
+    const color = hexColor(collab.color) || "#f59e0b";
+    const name = collab.name ?? "Collaborator";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "minimap-collab";
+    button.textContent = collaboratorInitials(collab.name);
+    button.style.left = `${(x / MINIMAP_W) * 100}%`;
+    button.style.top = `${(y / MINIMAP_H) * 100}%`;
+    button.style.background = color;
+    button.style.color = contrastText(color);
+    button.title = `Follow ${name}`;
+    button.setAttribute("aria-label", `Follow ${name}`);
+    button.onclick = (e) => {
+      e.stopPropagation();
+      focusCollaborator(collab);
+    };
+    minimapOverlays.append(button);
+  }
+}
+
 async function request(path, method = "GET", edits, signal) {
   const options = { method, signal };
   if (edits) {
@@ -667,6 +1281,7 @@ function view() {
   showBends();
   world.style.transform = `translate(${tx}px,${ty}px) scale(${zoom})`;
   $("scale").textContent = `${Math.round(zoom * 100)}%`;
+  renderMinimap();
 }
 
 function prefersReducedMotion() {
@@ -2219,6 +2834,7 @@ function select(node, toggle = false) {
   for (const n of graph.nodes)
     buttons.get(n.id)?.classList.toggle("chosen", selection.has(n));
   controls();
+  renderMinimap();
 }
 
 function copyStyle(sticky) {
@@ -2372,6 +2988,7 @@ function controls(message) {
   showGrips();
   syncPaperControls();
   renderViews();
+  renderMinimap();
   $("copy").disabled = $("brush").disabled = saving || selection.size !== 1;
   $("paste").disabled = saving || !copied || conflict;
   $("brush").setAttribute("aria-pressed", String(brushing));
@@ -2492,6 +3109,7 @@ function renderNodes(result, applyBounds = true) {
     if (saving) n.symbol = svg;
   }
   showGrips();
+  renderMinimap();
 }
 
 function move(group, dx, dy) {
@@ -2849,7 +3467,11 @@ canvas.onpointerdown = (e) => {
   if (!graph || saving || drag || e.button !== 0) return;
   if (e.target === editor) return;
   editor?.blur();
-  if (e.target.closest("#format,#tools,#route,#exit-focus,#slash-palette"))
+  if (
+    e.target.closest(
+      "#format,#tools,#route,#exit-focus,#slash-palette,#minimap-wrap",
+    )
+  )
     return;
   if (e.target.dataset.bend != null && selectedEdge && !conflict) {
     const { link } = selectedEdge;
@@ -3378,6 +4000,22 @@ document.onkeydown = (e) => {
     !editor &&
     !drag &&
     !typing &&
+    !focus.on &&
+    e.key.toLowerCase() === "m"
+  ) {
+    e.preventDefault();
+    toggleMinimap();
+    return;
+  }
+  if (
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    !e.shiftKey &&
+    !e.repeat &&
+    !editor &&
+    !drag &&
+    !typing &&
     graph.shapes
   ) {
     if ((e.key === "b" || e.key === "B") && !focus.on) {
@@ -3543,6 +4181,43 @@ document.addEventListener("pointerdown", (e) => {
 });
 $("focus").onclick = () => setFocus(!focus.on);
 $("exit-focus").onclick = () => setFocus(false);
+minimapToggle.onclick = () => {
+  minimapExpanded = true;
+  renderMinimap();
+};
+minimapClose.onclick = () => {
+  minimapExpanded = false;
+  renderMinimap();
+};
+minimapEl.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || e.target.closest?.("button")) return;
+  e.stopPropagation();
+  e.preventDefault();
+  minimapDrag = e.pointerId;
+  minimapEl.setPointerCapture?.(e.pointerId);
+  panToMinimapClient(e.clientX, e.clientY);
+});
+minimapEl.addEventListener("pointermove", (e) => {
+  if (minimapDrag !== e.pointerId) return;
+  panToMinimapClient(e.clientX, e.clientY);
+});
+const endMinimapDrag = (e) => {
+  if (minimapDrag !== e.pointerId) return;
+  minimapDrag = null;
+  if (minimapEl.hasPointerCapture?.(e.pointerId))
+    minimapEl.releasePointerCapture(e.pointerId);
+};
+minimapEl.addEventListener("pointerup", endMinimapDrag);
+minimapEl.addEventListener("pointercancel", endMinimapDrag);
+minimapEl.addEventListener(
+  "wheel",
+  (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    scale(Math.exp(-e.deltaY * 0.002));
+  },
+  { passive: false },
+);
 $("fit").onclick = fit;
 $("minus").onclick = () => scale(0.8);
 $("plus").onclick = () => scale(1.25);
@@ -3561,6 +4236,9 @@ try {
   };
   savedPaper = { ...graph.paper };
   graph.bookmarks = cloneBookmarks(graph.bookmarks ?? []);
+  graph.collaborators = Array.isArray(graph.collaborators)
+    ? graph.collaborators
+    : [];
   savedBookmarks = cloneBookmarks(graph.bookmarks);
   savedEdges = rememberEdges();
   syncFocusChrome();

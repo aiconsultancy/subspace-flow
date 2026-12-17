@@ -1385,6 +1385,11 @@ impl Render for Architecture {
                 cx.stop_propagation();
                 return;
             }
+            if key.key == "m" && !this.focus {
+                this.core.minimap.update(cx, |m, cx| m.toggle_expanded(cx));
+                cx.stop_propagation();
+                return;
+            }
             if key.key.len() == 1
                 && matches!(key.key.as_bytes()[0], b'1'..=b'9')
                 && !event.is_held
@@ -1924,6 +1929,7 @@ impl Dashboard for Architecture {
                 KeyHelp::new("⌘S / ⇧⌘S", "Save drawing / Save As"),
                 KeyHelp::new("/", "Open slash palette at pointer"),
                 KeyHelp::new("B / 1–9", "Saved views / jump to bookmark 1–9"),
+                KeyHelp::new("M", "Toggle minimap"),
                 KeyHelp::new("F / ⌘\\", "Toggle focus mode"),
                 KeyHelp::new("[ / ]", "Cycle the selected basic shape backward / forward"),
                 KeyHelp::new(
