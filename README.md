@@ -88,6 +88,8 @@ Open the printed URL (default `http://127.0.0.1:7332/`). The server exposes one 
 
 Drag a box, drag a boundary header to move its contents, or focus a box and press the arrow keys (Shift moves ten units). Drag the background to pan and use the wheel to zoom. **Save** writes positions, labels and style edits back to the same file. Reopen it in the desktop editor to see the changes. Pan and zoom are local to the browser.
 
+Press **F** (or **⌘\** / **Ctrl+\**, or click **Focus**) for focus mode. The header, footer and floating tool dock hide while keeping the drawing in place. Move the pointer to the top edge to reveal the tool dock, use **⌘S** / **⌘Z** as usual, and click **Exit focus** (or press **F**, **⌘\**, or **Escape** when idle) to restore the chrome.
+
 In Draw, choose **Rectangle (R)**, **Diamond (D)**, **Ellipse (O)** or **Triangle (Y)**. Click to place a shape or drag to size it. Hold **Shift** for equal sides. The tool returns to Select after placement. Press **V** to switch back or **Escape** to cancel a drag.
 
 Choose **Pencil (P)** and drag to draw freehand. Close a rectangle, diamond or ellipse and hold still for 420 ms. Release when the preview appears to create an editable shape. Release quickly or hold **Option/Alt** to keep the ink. Move again to continue drawing, or press **Escape** to cancel the stroke.

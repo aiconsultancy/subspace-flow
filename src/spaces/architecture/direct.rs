@@ -691,4 +691,69 @@ impl Architecture {
                 .into_any_element(),
         )
     }
+    pub(super) fn focus_reveal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.focus || self.dock_revealed {
+            return None;
+        }
+        let t = flow_tokens(cx);
+        Some(
+            h_flex()
+                .absolute()
+                .top(px(6.))
+                .left_0()
+                .w_full()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(36.))
+                        .h(px(3.))
+                        .rounded_full()
+                        .bg(t.muted.opacity(0.45)),
+                )
+                .into_any_element(),
+        )
+    }
+    pub(super) fn focus_exit(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.focus {
+            return None;
+        }
+        let t = flow_tokens(cx);
+        let ink = active_ink(&t);
+        Some(
+            h_flex()
+                .id("exit-focus")
+                .absolute()
+                .top(px(16.))
+                .right(px(16.))
+                .occlude()
+                .role(Role::Button)
+                .aria_label("Exit focus mode · F or Esc")
+                .focusable()
+                .tab_stop(true)
+                .cursor_pointer()
+                .items_center()
+                .gap(px(6.))
+                .h(px(32.))
+                .px(px(10.))
+                .rounded_full()
+                .bg(t.surface)
+                .border_1()
+                .border_color(t.accent.opacity(0.65))
+                .shadow_md()
+                .hover(move |el| el.bg(t.button_hover))
+                .focus_visible(move |el| el.border_color(t.fg_strong))
+                .tooltip(move |w, cx| Tooltip::new("Exit focus mode · F or Esc").build(w, cx))
+                .child(Icon::new(IconName::Minimize2).size(px(13.)).text_color(ink))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.fg_strong)
+                        .child("Exit focus"),
+                )
+                .child(div().text_size(px(10.)).text_color(t.muted).child("Esc"))
+                .on_click(cx.listener(|s, _, w, cx| s.set_focus(false, Some(w), cx)))
+                .into_any_element(),
+        )
+    }
 }
