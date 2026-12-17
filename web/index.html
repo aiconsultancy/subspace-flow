@@ -384,6 +384,83 @@
         hidden
       ></div>
     </div>
+    <div id="layers-panel" hidden role="region" aria-label="Layers">
+      <div class="layers-head">
+        <h2>Layers</h2>
+        <span id="layers-total"></span>
+        <button
+          id="layers-close"
+          type="button"
+          title="Close layers (Esc)"
+          aria-label="Close layers"
+        >
+          ×
+        </button>
+      </div>
+      <div id="layers-isolated" hidden>
+        <span id="layers-isolated-name"></span>
+        <button id="layers-isolated-clear" type="button">Show all</button>
+      </div>
+      <div class="layers-search">
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <circle cx="11" cy="11" r="7" />
+          <path d="m20 20-4.2-4.2" />
+        </svg>
+        <input
+          id="layers-filter"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Filter layers (name, role, locked, hidden)…"
+          aria-label="Filter layers"
+        />
+      </div>
+      <div id="layers-list" role="tree" aria-label="Diagram layers"></div>
+      <div id="layers-actions" hidden>
+        <div id="layers-selected-name"></div>
+        <div class="layers-action-row">
+          <span class="layers-action-label">Order</span>
+          <div class="layers-order-btns">
+            <button
+              id="layer-back"
+              type="button"
+              class="layer-order-btn"
+              title="Send to back"
+            >
+              Back
+            </button>
+            <button
+              id="layer-down"
+              type="button"
+              class="layer-order-btn"
+              title="Move one step backward"
+            >
+              Down
+            </button>
+            <button
+              id="layer-up"
+              type="button"
+              class="layer-order-btn"
+              title="Move one step forward"
+            >
+              Up
+            </button>
+            <button
+              id="layer-front"
+              type="button"
+              class="layer-order-btn"
+              title="Bring to front"
+            >
+              Front
+            </button>
+          </div>
+        </div>
+        <div class="layers-action-row">
+          <label for="layers-parent">Parent</label>
+          <select id="layers-parent" aria-label="Parent boundary"></select>
+        </div>
+      </div>
+    </div>
   </main>
   <footer>
     <div role="group" aria-label="Zoom">
@@ -437,6 +514,22 @@
         <div class="views-hint">1–9 jump · ⇧M reduced motion</div>
       </div>
     </div>
+    <button
+      id="layers-btn"
+      type="button"
+      aria-expanded="false"
+      aria-controls="layers-panel"
+      title="Layers (⇧L)"
+      aria-label="Toggle layers panel"
+    >
+      <svg aria-hidden="true" viewBox="0 0 24 24">
+        <path d="M12 3 3 8l9 5 9-5-9-5Z" />
+        <path d="m3 12 9 5 9-5" />
+        <path d="m3 16 9 5 9-5" />
+      </svg>
+      <span>Layers</span>
+      <span id="layers-count"></span>
+    </button>
     <span id="status" role="status">Loading diagram…</span>
     <a href="/api/diagram" target="_blank" rel="noopener">View JSON</a>
   </footer>

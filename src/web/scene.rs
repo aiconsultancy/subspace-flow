@@ -98,8 +98,12 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
     }
     for (i, n) in state.nodes.iter().enumerate() {
         let node = &mut graph["nodes"][i];
-        if (n.hidden && !state.has_collapsed_boundary_ancestor(n.id.as_str()))
-            || node.get("asset").is_some()
+        node["userHidden"] = json!(n.user_hidden);
+        node["locked"] = json!(n.locked);
+        if node.get("asset").is_some()
+            || (diagram.board != Board::Architecture
+                && n.hidden
+                && !state.has_collapsed_boundary_ancestor(n.id.as_str()))
         {
             continue;
         }
@@ -176,7 +180,14 @@ pub fn visibility(diagram: &Diagram) -> Value {
     let state = &diagram.state;
     let mut nodes = serde_json::Map::new();
     for n in &state.nodes {
-        let mut info = json!({"hidden": n.hidden, "collapsed": n.collapsed});
+        let mut info = json!({
+            "hidden": n.hidden,
+            "userHidden": n.user_hidden,
+            "locked": n.locked,
+            "collapsed": n.collapsed,
+            "z": n.z_index,
+            "parent": n.parent_id,
+        });
         if kind(n) == "Boundary" {
             info["childCount"] = json!(state.boundary_descendant_count(n.id.as_str()));
             info["proxyCount"] = json!(state.boundary_proxy_edge_count(n.id.as_str()));

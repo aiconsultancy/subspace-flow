@@ -46,6 +46,7 @@ function showGrips() {
   }
   grips.hidden =
     !n?.resize ||
+    Boolean(n?.locked) ||
     !!drag?.insert ||
     !!drag?.probe ||
     !!editor ||
@@ -87,6 +88,7 @@ function setFocus(on) {
     setPaperMenu(false);
     setViewsMenu(false);
     closeSlash(false);
+    setLayersPanel(false);
   }
   const topBefore = canvas.getBoundingClientRect().top;
   focus.on = on;
@@ -122,6 +124,23 @@ const slashPalette = $("slash-palette"),
   slashInput = $("slash-input"),
   slashList = $("slash-list"),
   slashAnchor = $("slash-anchor");
+const layersBtn = $("layers-btn"),
+  layersPanel = $("layers-panel"),
+  layersList = $("layers-list"),
+  layersFilter = $("layers-filter"),
+  layersTotal = $("layers-total"),
+  layersCount = $("layers-count"),
+  layersIsolated = $("layers-isolated"),
+  layersIsolatedName = $("layers-isolated-name"),
+  layersActions = $("layers-actions"),
+  layersSelectedName = $("layers-selected-name"),
+  layersParent = $("layers-parent");
+const layerOrderButtons = {
+  back: $("layer-back"),
+  down: $("layer-down"),
+  up: $("layer-up"),
+  front: $("layer-front"),
+};
 let slashState = null;
 let lastPointer = null;
 const defaultSlashShapes = [
@@ -177,6 +196,12 @@ let savedPaper = { pattern: "dots", tone: "theme" };
 let paperOpen = false;
 let savedBookmarks = [];
 let viewsOpen = false;
+const layersState = {
+  open: false,
+  query: "",
+  selectedId: null,
+  isolatedId: null,
+};
 let renamingBookmarkId = null;
 let cameraAnim = null;
 let reducedMotionOverride = null;
@@ -608,6 +633,753 @@ function collaboratorInitials(name) {
     .join("");
   return letters || "?";
 }
+function normalizeNode(n) {
+  n.userHidden = Boolean(n.userHidden ?? n.user_hidden);
+  n.locked = Boolean(n.locked);
+  n.z = Number.isFinite(Number(n.z)) ? Number(n.z) : 0;
+  n.parent = n.parent ?? null;
+  return n;
+}
+
+const SIMPLE_LAYER_KINDS = new Set([
+  "rectangle",
+  "diamond",
+  "ellipse",
+  "oval",
+  "triangle",
+  "cylinder",
+  "parallelogram",
+  "document",
+  "cloud",
+  "hexagon",
+]);
+
+function ensureUnlockedMetadata(node) {
+  if (!node || !node._wasLockedLoad || node.locked || node.hidden || node.asset)
+    return;
+  const stroke = Boolean(node.stroke_points?.length);
+  const icon = String(node.kind ?? "").startsWith("icon:");
+  if (!stroke && !icon && node.draggable !== false && !node.editableLabel)
+    node.editableLabel = true;
+  if (
+    !stroke &&
+    node.draggable !== false &&
+    SIMPLE_LAYER_KINDS.has(node.kind) &&
+    node.kind !== "text"
+  ) {
+    if (!node.appearance) {
+      node.appearance = {
+        fill: node.fill ?? null,
+        stroke: node.stroke ?? null,
+        style: { ...(node.shape_style ?? {}) },
+        sketch: Boolean(node.sketch),
+      };
+    }
+    if (!node.resolved) {
+      const fill =
+        node.appearance.fill ??
+        graph?.palette?.defaults?.[node.kind] ??
+        0xffffff;
+      node.resolved = {
+        ...node.appearance,
+        fill,
+        stroke:
+          node.appearance.stroke ??
+          graph?.palette?.outlines?.[fill] ??
+          0x334155,
+      };
+    }
+  }
+  if (
+    !node.resize &&
+    node.draggable !== false &&
+    (node.kind === "text" || SIMPLE_LAYER_KINDS.has(node.kind))
+  ) {
+    node.resize = {
+      minWidth: 64,
+      minHeight: 44,
+      maxWidth: undefined,
+      maxHeight: undefined,
+      ratio: undefined,
+    };
+  }
+  node._wasLockedLoad = false;
+}
+
+function layersSupported() {
+  return Boolean(
+    graph && (graph.board === "architecture" || graph.shapes || graph.search),
+  );
+}
+
+function isLayerDescendant(node, ancestorId, byId) {
+  const seen = new Set();
+  let cursor = node?.parent ?? null;
+  while (cursor && !seen.has(cursor)) {
+    if (cursor === ancestorId) return true;
+    seen.add(cursor);
+    cursor = byId.get(cursor)?.parent ?? null;
+  }
+  return false;
+}
+
+function activeIsolation() {
+  const id = layersState.isolatedId;
+  if (!graph || !id) return null;
+  const root = graph.nodes.find((n) => n.id === id);
+  if (!root || root.hidden) return null;
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const ids = new Set([id]);
+  for (const node of graph.nodes) {
+    if (ids.has(node.id)) continue;
+    if (isLayerDescendant(node, id, byId)) ids.add(node.id);
+  }
+  return { id, root, ids };
+}
+
+function syncLayerIsolationUI(isolation = activeIsolation()) {
+  if (!layersBtn) return;
+  layersBtn.classList.toggle("isolated", Boolean(isolation));
+  layersIsolated.hidden = !isolation;
+  if (isolation) {
+    const title = nodeTitle(isolation.root) || isolation.root.id;
+    layersIsolatedName.textContent = `Isolated: ${title}`;
+    layersBtn.title = `Layers (⇧L) · Isolating ${title}`;
+  } else {
+    layersIsolatedName.textContent = "";
+    layersBtn.title = "Layers (⇧L)";
+  }
+}
+
+function snapshotLayers() {
+  return new Map(
+    (graph?.nodes ?? []).map((n) => [
+      n.id,
+      {
+        userHidden: Boolean(n.userHidden),
+        locked: Boolean(n.locked),
+        z: Number(n.z ?? 0),
+        parent: n.parent ?? null,
+        ...(n.kind === "Boundary"
+          ? { x: n.x, y: n.y, width: n.width, height: n.height }
+          : {}),
+      },
+    ]),
+  );
+}
+
+function layersChanged(before) {
+  for (const n of graph?.nodes ?? []) {
+    const prev = before.get(n.id);
+    if (!prev) continue;
+    if (
+      Boolean(n.userHidden) !== prev.userHidden ||
+      Boolean(n.locked) !== prev.locked ||
+      Number(n.z ?? 0) !== prev.z ||
+      (n.parent ?? null) !== prev.parent
+    )
+      return true;
+  }
+  return false;
+}
+
+function syncLayerNodeDom(n) {
+  const button = buttons.get(n.id);
+  if (!button) return;
+  button.style.zIndex = String(Number(n.z ?? 0));
+  button.classList.toggle("locked", Boolean(n.locked));
+  if (n.kind === "Boundary") syncFrameToggle(n, button);
+}
+
+function applyLayerMutation(statusMessage, mutateFn) {
+  if (!graph || saving || conflict || drag) return false;
+  const before = snapshotLayers();
+  mutateFn();
+  if (!layersChanged(before)) {
+    renderLayers();
+    return false;
+  }
+  undo.push({ layers: before });
+  redo.length = 0;
+  for (const n of graph.nodes) syncLayerNodeDom(n);
+  renderLayers();
+  syncLayerIsolationUI();
+  controls();
+  if (statusMessage) {
+    collapseStatus = statusMessage;
+    status(statusMessage);
+    preview().then(() => {
+      if (collapseStatus === statusMessage) collapseStatus = null;
+    });
+  } else preview();
+  syncSearchAfterChange();
+  return true;
+}
+
+function toggleLayerHidden(id) {
+  const node = graph?.nodes?.find((n) => n.id === id);
+  if (!node) return;
+  const next = !node.userHidden;
+  const title = nodeTitle(node) || node.id;
+  applyLayerMutation(
+    next ? `Hid ${title} — toggle the eye to show it` : `Showed ${title}`,
+    () => {
+      node.userHidden = next;
+    },
+  );
+}
+
+function toggleLayerLocked(id) {
+  const node = graph?.nodes?.find((n) => n.id === id);
+  if (!node) return;
+  const next = !node.locked;
+  const title = nodeTitle(node) || node.id;
+  applyLayerMutation(next ? `Locked ${title}` : `Unlocked ${title}`, () => {
+    node.locked = next;
+  });
+}
+
+const layerOrderLabels = {
+  back: "to back",
+  backward: "backward",
+  forward: "forward",
+  front: "to front",
+};
+
+function reorderLayer(id, dir) {
+  const node = graph?.nodes?.find((n) => n.id === id);
+  if (!node) return;
+  if (node.locked) {
+    status("Layer is locked — unlock in Layers to edit");
+    return;
+  }
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const isBg = (n) => n.kind === "Boundary" || Number(n.z ?? 0) < 0;
+  const orderIndex = new Map(graph.nodes.map((n, i) => [n.id, i]));
+  const compare = (a, b) =>
+    Number(a.z ?? 0) - Number(b.z ?? 0) ||
+    orderIndex.get(a.id) - orderIndex.get(b.id);
+  const bg = graph.nodes.filter(isBg).sort(compare);
+  const fg = graph.nodes.filter((n) => !isBg(n)).sort(compare);
+  const moveIn = (list, isBackground) => {
+    const from = list.findIndex((n) => n.id === id);
+    if (from < 0) return false;
+    let target =
+      dir === "front"
+        ? list.length - 1
+        : dir === "back"
+          ? 0
+          : dir === "forward"
+            ? from + 1
+            : from - 1;
+    if (isBackground && node.kind === "Boundary") {
+      let minTarget = 0;
+      let maxTarget = list.length - 1;
+      for (let i = 0; i < list.length; i++) {
+        const other = list[i];
+        if (other.id === id) continue;
+        if (isLayerDescendant(other, id, byId))
+          maxTarget = Math.min(maxTarget, i - 1);
+        if (isLayerDescendant(node, other.id, byId))
+          minTarget = Math.max(minTarget, i + 1);
+      }
+      target = Math.max(minTarget, Math.min(maxTarget, target));
+    }
+    target = Math.max(0, Math.min(list.length - 1, target));
+    if (target === from) return false;
+    const [moved] = list.splice(from, 1);
+    list.splice(target, 0, moved);
+    return true;
+  };
+  const background = isBg(node);
+  const moved = background ? moveIn(bg, true) : moveIn(fg, false);
+  if (!moved) {
+    renderLayers();
+    return;
+  }
+  const message = `Moved ${nodeTitle(node) || node.id} ${layerOrderLabels[dir] ?? dir}`;
+  applyLayerMutation(message, () => {
+    if (background) {
+      bg.forEach((n, i) => {
+        n.z = i - bg.length;
+      });
+    } else {
+      fg.forEach((n, i) => {
+        n.z = i;
+      });
+    }
+  });
+}
+
+function reparentLayer(id, nextParent) {
+  const node = graph?.nodes?.find((n) => n.id === id);
+  if (!node) return;
+  if (node.locked) {
+    status("Layer is locked — unlock in Layers to edit");
+    renderLayers();
+    return;
+  }
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+  const parentId = nextParent || null;
+  if (parentId === id) {
+    status("A boundary can't contain itself");
+    renderLayers();
+    return;
+  }
+  if (parentId === (node.parent ?? null)) {
+    renderLayers();
+    return;
+  }
+  if (parentId) {
+    const target = byId.get(parentId);
+    if (!target || target.kind !== "Boundary") {
+      status("Parent must be a boundary");
+      renderLayers();
+      return;
+    }
+    if (isLayerDescendant(target, id, byId)) {
+      status("Can't move a boundary inside its own descendant");
+      renderLayers();
+      return;
+    }
+  }
+  const title = nodeTitle(node) || node.id;
+  const message = parentId
+    ? `Moved ${title} into ${nodeTitle(byId.get(parentId)) || parentId}`
+    : `Moved ${title} to top level`;
+  applyLayerMutation(message, () => {
+    node.parent = parentId;
+  });
+}
+
+function toggleLayerIsolation(id) {
+  if (!graph) return;
+  const node = graph.nodes.find((n) => n.id === id);
+  if (!node) return;
+  if (layersState.isolatedId === id) {
+    clearLayerIsolation();
+    return;
+  }
+  if (node.hidden) {
+    status("Show this layer before isolating it");
+    return;
+  }
+  layersState.isolatedId = id;
+  syncLayerIsolationUI();
+  applySearchHighlight();
+  renderLayers();
+  status(`Isolated ${nodeTitle(node) || node.id} · Esc to clear`);
+}
+
+function clearLayerIsolation() {
+  if (!layersState.isolatedId) return;
+  layersState.isolatedId = null;
+  syncLayerIsolationUI();
+  applySearchHighlight();
+  renderLayers();
+  status("Isolation cleared");
+}
+
+function setLayersPanel(open, refocus = false) {
+  const next = Boolean(open) && Boolean(graph);
+  if (next) {
+    setPaperMenu(false);
+    setViewsMenu(false);
+    if (slashState) closeSlash(false);
+  }
+  layersState.open = next;
+  layersPanel.hidden = !next;
+  layersBtn.setAttribute("aria-expanded", String(next));
+  if (next) {
+    renderLayers();
+    layersFilter.value = layersState.query;
+    layersFilter.focus({ preventScroll: true });
+  } else {
+    if (document.activeElement === layersFilter) layersFilter.blur();
+    renderLayers();
+    if (refocus && graph) canvas.focus({ preventScroll: true });
+  }
+}
+
+function closeLayersPanel(refocus = false) {
+  setLayersPanel(false, refocus);
+}
+
+function toggleLayers() {
+  if (!layersSupported()) return;
+  setLayersPanel(!layersState.open, true);
+}
+
+function escapeLayers() {
+  if (layersState.isolatedId) {
+    clearLayerIsolation();
+    return true;
+  }
+  if (layersState.open) {
+    closeLayersPanel(true);
+    return true;
+  }
+  return false;
+}
+
+function centerOnLayer(node) {
+  if (!graph || !node || node.hidden) return;
+  const width = canvas.clientWidth || window.innerWidth || 1024;
+  const height = canvas.clientHeight || window.innerHeight || 768;
+  let z = zoom;
+  if (node.width > 260 || node.height > 180) {
+    z = Math.min(
+      (width - 80) / Math.max(node.width, 1),
+      (height - 80) / Math.max(node.height, 1),
+    );
+    z = Math.max(0.25, Math.min(1.25, z));
+  } else if (zoom < 0.6 || zoom > 1.6) {
+    z = 1;
+  }
+  animateViewportTo({
+    x: width / 2 - (node.x + node.width / 2) * z,
+    y: height / 2 - (node.y + node.height / 2) * z,
+    zoom: z,
+  });
+}
+
+function selectLayer(id) {
+  const node = graph?.nodes?.find((n) => n.id === id);
+  if (!node) return;
+  layersState.selectedId = id;
+  if (node.hidden) {
+    renderLayers();
+    status(
+      `${nodeTitle(node) || "Layer"} is hidden — show it to select on canvas`,
+    );
+    return;
+  }
+  select(node);
+  renderLayers();
+  centerOnLayer(node);
+  status(`Selected ${nodeTitle(node) || node.id}`);
+}
+
+const LAYER_EYE_ON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>`;
+const LAYER_EYE_OFF = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.8-7 10-7c2 0 3.8.6 5.3 1.5M22 12s-3.8 7-10 7c-2 0-3.8-.6-5.3-1.5"/><path d="m3 3 18 18"/></svg>`;
+const LAYER_LOCK = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>`;
+const LAYER_ISOLATE = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/></svg>`;
+
+function layerBadgeLetter(badge) {
+  const text = String(badge || "?").trim();
+  return text ? text[0].toUpperCase() : "?";
+}
+
+function layerStateMatch(token, node, isolation) {
+  switch (token) {
+    case "hidden":
+      return Boolean(node.hidden || node.userHidden);
+    case "visible":
+      return !node.hidden;
+    case "locked":
+      return Boolean(node.locked);
+    case "unlocked":
+      return !node.locked;
+    case "isolated":
+      return Boolean(isolation?.ids.has(node.id));
+    case "collapsed":
+      return node.kind === "Boundary" && Boolean(node.collapsed);
+    case "expanded":
+      return node.kind === "Boundary" && !node.collapsed;
+    case "boundary":
+      return node.kind === "Boundary";
+    case "userhidden":
+      return Boolean(node.userHidden);
+    default:
+      return null;
+  }
+}
+
+function layerFilterText(node, isolation) {
+  const lines = String(node.label ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const info = searchKindInfo(node.kind || "System");
+  const badge = info.badge || node.kind || "Node";
+  const title = lines[0] || badge;
+  return [
+    title,
+    lines[1] || "",
+    lines.slice(2).join(" "),
+    node.kind || "",
+    badge,
+    ...(info.terms || []),
+    node.hidden ? "hidden" : "visible",
+    node.userHidden ? "userhidden user-hidden" : "",
+    node.locked ? "locked" : "unlocked",
+    node.kind === "Boundary" ? "boundary" : "",
+    node.kind === "Boundary" ? (node.collapsed ? "collapsed" : "expanded") : "",
+    isolation?.ids.has(node.id) ? "isolated" : "",
+    String(node.id ?? ""),
+  ]
+    .join(" ")
+    .toLowerCase();
+}
+
+function renderLayers() {
+  if (!layersBtn) return;
+  const supported = layersSupported();
+  layersBtn.hidden = !supported;
+  if (!supported) {
+    layersPanel.hidden = true;
+    layersState.open = false;
+    layersBtn.setAttribute("aria-expanded", "false");
+    if (layersList) layersList.replaceChildren();
+    if (layersActions) layersActions.hidden = true;
+    return;
+  }
+  const nodes = graph?.nodes ?? [];
+  const isolation = activeIsolation();
+  syncLayerIsolationUI(isolation);
+  layersCount.textContent = nodes.length ? String(nodes.length) : "";
+  if (!layersState.open) {
+    layersList.replaceChildren();
+    layersActions.hidden = true;
+    return;
+  }
+  const tokens = String(layersState.query ?? "")
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const matched = new Map();
+  if (tokens.length) {
+    for (const n of nodes) {
+      const text = layerFilterText(n, isolation);
+      matched.set(
+        n.id,
+        tokens.every((token) => {
+          const state = layerStateMatch(token, n, isolation);
+          return state !== null ? state : text.includes(token);
+        }),
+      );
+    }
+  }
+  const childrenOf = new Map();
+  const roots = [];
+  for (const n of nodes) {
+    const parentId =
+      n.parent && n.parent !== n.id && byId.has(n.parent) ? n.parent : null;
+    if (parentId) {
+      if (!childrenOf.has(parentId)) childrenOf.set(parentId, []);
+      childrenOf.get(parentId).push(n);
+    } else roots.push(n);
+  }
+  const compare = (a, b) =>
+    Number(b.z ?? 0) - Number(a.z ?? 0) ||
+    String(nodeTitle(a)).localeCompare(String(nodeTitle(b))) ||
+    String(a.id).localeCompare(String(b.id));
+  const visited = new Set();
+  const ordered = [];
+  const walk = (node, depth) => {
+    if (visited.has(node.id)) return;
+    visited.add(node.id);
+    if (!tokens.length || matched.get(node.id)) ordered.push({ node, depth });
+    const kids = (childrenOf.get(node.id) ?? []).slice().sort(compare);
+    for (const kid of kids) walk(kid, depth + 1);
+  };
+  for (const root of roots.slice().sort(compare)) walk(root, 0);
+  for (const node of nodes) if (!visited.has(node.id)) walk(node, 0);
+  const matchedCount = tokens.length
+    ? nodes.filter((n) => matched.get(n.id)).length
+    : nodes.length;
+  layersTotal.textContent = tokens.length
+    ? `${matchedCount} / ${nodes.length} ${nodes.length === 1 ? "layer" : "layers"}`
+    : `${nodes.length} ${nodes.length === 1 ? "layer" : "layers"}`;
+  const busy = saving || conflict || Boolean(drag);
+  const focusRow = (() => {
+    const active = document.activeElement;
+    if (!active || !layersList.contains(active)) return null;
+    const row = active.closest(".layer-row");
+    if (!row) return null;
+    const action = active.classList.contains("layer-ctl")
+      ? active.dataset.action
+      : "pick";
+    return { id: row.dataset.id, action };
+  })();
+  const fragment = document.createDocumentFragment();
+  const rowById = new Map();
+  for (const { node, depth } of ordered) {
+    const row = document.createElement("div");
+    row.className = "layer-row";
+    row.dataset.id = node.id;
+    row.dataset.kind = node.kind || "";
+    row.setAttribute("role", "treeitem");
+    row.setAttribute("aria-level", String(depth + 1));
+    row.setAttribute(
+      "aria-selected",
+      String(layersState.selectedId === node.id),
+    );
+    row.style.setProperty("--depth", String(depth));
+    const hidden = Boolean(node.hidden) || Boolean(node.userHidden);
+    const selected = layersState.selectedId === node.id;
+    const isolated = Boolean(isolation?.ids.has(node.id));
+    row.classList.toggle("selected", selected);
+    row.classList.toggle("is-hidden", hidden);
+    row.classList.toggle("is-isolated", isolated);
+    const info = searchKindInfo(node.kind || "System");
+    const badge = info.badge || node.kind || "Node";
+    const title = nodeTitle(node) || node.id;
+    const pick = document.createElement("button");
+    pick.type = "button";
+    pick.className = "layer-pick";
+    pick.title = node.label ? String(node.label) : title;
+    pick.setAttribute(
+      "aria-label",
+      `Select layer ${title}${node.locked ? " (locked)" : ""}`,
+    );
+    const kind = document.createElement("span");
+    kind.className = "layer-kind";
+    kind.setAttribute("aria-hidden", "true");
+    kind.textContent = layerBadgeLetter(badge);
+    kind.title = badge;
+    const label = document.createElement("span");
+    label.className = "layer-title";
+    label.textContent = title;
+    pick.append(kind, label);
+    const tags = [];
+    if (hidden) tags.push(["hidden-tag", "Hidden", "Layer is hidden"]);
+    if (node.locked) tags.push(["locked-tag", "Locked", "Layer is locked"]);
+    if (node.kind === "Boundary" && node.collapsed)
+      tags.push(["collapsed-tag", "Collapsed", "Boundary is collapsed"]);
+    if (tags.length) {
+      const meta = document.createElement("span");
+      meta.className = "layer-meta";
+      for (const [cls, text, tip] of tags) {
+        const tag = document.createElement("span");
+        tag.className = `layer-tag ${cls}`;
+        tag.textContent = text;
+        tag.title = tip;
+        meta.append(tag);
+      }
+      pick.append(meta);
+    }
+    const vis = document.createElement("button");
+    vis.type = "button";
+    vis.className = `layer-ctl vis ${node.userHidden ? "off" : "on"}`;
+    vis.dataset.action = "vis";
+    vis.disabled = busy;
+    vis.setAttribute("aria-pressed", String(!node.userHidden));
+    vis.title = node.userHidden ? "Show layer" : "Hide layer";
+    vis.setAttribute(
+      "aria-label",
+      `${node.userHidden ? "Show" : "Hide"} layer ${title}`,
+    );
+    vis.innerHTML = node.userHidden ? LAYER_EYE_OFF : LAYER_EYE_ON;
+    vis.onclick = (e) => {
+      e.stopPropagation();
+      toggleLayerHidden(node.id);
+    };
+    const lock = document.createElement("button");
+    lock.type = "button";
+    lock.className = `layer-ctl lock ${node.locked ? "on" : "off"}`;
+    lock.dataset.action = "lock";
+    lock.disabled = busy;
+    lock.setAttribute("aria-pressed", String(Boolean(node.locked)));
+    lock.title = node.locked ? "Unlock layer" : "Lock layer";
+    lock.setAttribute(
+      "aria-label",
+      `${node.locked ? "Unlock" : "Lock"} layer ${title}`,
+    );
+    lock.innerHTML = LAYER_LOCK;
+    lock.onclick = (e) => {
+      e.stopPropagation();
+      toggleLayerLocked(node.id);
+    };
+    const iso = document.createElement("button");
+    iso.type = "button";
+    iso.className = `layer-ctl iso ${layersState.isolatedId === node.id ? "on" : "off"}`;
+    iso.dataset.action = "iso";
+    iso.disabled = Boolean(drag) || Boolean(node.hidden);
+    iso.setAttribute(
+      "aria-pressed",
+      String(layersState.isolatedId === node.id),
+    );
+    iso.title =
+      layersState.isolatedId === node.id
+        ? "Clear isolation"
+        : node.hidden
+          ? "Show layer to isolate"
+          : "Isolate layer";
+    iso.setAttribute(
+      "aria-label",
+      `${layersState.isolatedId === node.id ? "Clear isolation for" : "Isolate"} ${title}`,
+    );
+    iso.innerHTML = LAYER_ISOLATE;
+    iso.onclick = (e) => {
+      e.stopPropagation();
+      toggleLayerIsolation(node.id);
+    };
+    row.onclick = () => selectLayer(node.id);
+    row.append(pick, vis, lock, iso);
+    rowById.set(node.id, row);
+    fragment.append(row);
+  }
+  if (!ordered.length) {
+    const empty = document.createElement("div");
+    empty.className = "layers-empty";
+    empty.textContent = tokens.length
+      ? `No layers match “${String(layersState.query).trim()}”`
+      : "No layers yet.";
+    fragment.append(empty);
+  }
+  layersList.replaceChildren(fragment);
+  if (focusRow) {
+    const row = rowById.get(focusRow.id);
+    const el =
+      focusRow.action === "pick"
+        ? row?.querySelector(".layer-pick")
+        : row?.querySelector(`.layer-ctl[data-action="${focusRow.action}"]`);
+    if (el && !el.disabled) el.focus({ preventScroll: true });
+  }
+  const selected = layersState.selectedId
+    ? nodes.find((n) => n.id === layersState.selectedId)
+    : null;
+  if (!selected) layersState.selectedId = null;
+  layersActions.hidden = !selected;
+  if (selected) {
+    layersSelectedName.textContent = nodeTitle(selected) || selected.id;
+    const lockedOut = Boolean(selected.locked) || saving || conflict;
+    layerOrderButtons.back.disabled = lockedOut;
+    layerOrderButtons.down.disabled = lockedOut;
+    layerOrderButtons.up.disabled = lockedOut;
+    layerOrderButtons.front.disabled = lockedOut;
+    layersParent.replaceChildren();
+    const top = document.createElement("option");
+    top.value = "";
+    top.textContent = "Top level";
+    layersParent.append(top);
+    const boundaries = nodes
+      .filter(
+        (n) =>
+          n.kind === "Boundary" &&
+          n.id !== selected.id &&
+          !isLayerDescendant(n, selected.id, byId),
+      )
+      .sort(
+        (a, b) =>
+          String(nodeTitle(a)).localeCompare(String(nodeTitle(b))) ||
+          String(a.id).localeCompare(String(b.id)),
+      );
+    for (const boundary of boundaries) {
+      const option = document.createElement("option");
+      option.value = boundary.id;
+      option.textContent = `${nodeTitle(boundary) || boundary.id}${boundary.hidden ? " (hidden)" : ""}`;
+      layersParent.append(option);
+    }
+    layersParent.value = selected.parent ?? "";
+    if (layersParent.selectedIndex < 0) layersParent.value = "";
+    layersParent.disabled = lockedOut;
+  }
+}
+
 function isRegionNode(node) {
   return Boolean(
     node &&
@@ -887,6 +1659,7 @@ function renderMinimap() {
     .filter((node) => !regionSet.has(node))
     .sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
   const searching = Boolean(searchHighlight?.active);
+  const isolated = searching ? null : activeIsolation();
 
   // 1. Named regions
   const regionLayouts = [];
@@ -942,6 +1715,7 @@ function renderMinimap() {
       attrs.stroke = outlineHex;
       attrs["stroke-opacity"] = 0.65;
     } else attrs.stroke = "rgba(100,116,139,0.45)";
+    if (isolated && !isolated.ids.has(node.id)) attrs.opacity = 0.22;
     minimapSvg.append(svgEl("rect", attrs));
   }
 
@@ -984,6 +1758,11 @@ function renderMinimap() {
       } else {
         edgeAttrs.opacity = 0.22;
       }
+    } else if (isolated) {
+      const sourceIn = isolated.ids.has(srcId);
+      const targetIn = isolated.ids.has(tgtId);
+      if (!sourceIn && !targetIn) edgeAttrs.opacity = 0.22;
+      else if (sourceIn !== targetIn) edgeAttrs.opacity = 0.55;
     }
     minimapSvg.append(svgEl("line", edgeAttrs));
   }
@@ -1024,6 +1803,7 @@ function renderMinimap() {
       attrs.fill = nodeFillColor(node) ?? "#94a3b8";
       attrs.opacity = 0.72;
     }
+    if (isolated && !isolated.ids.has(node.id)) attrs.opacity = 0.22;
     minimapSvg.append(svgEl("rect", attrs));
   }
 
@@ -1136,7 +1916,8 @@ function renderMinimap() {
         button.style.borderColor = active ? "#2563eb" : "#f59e0b";
         button.style.color = active ? "#1d4ed8" : "#92400e";
       } else button.style.opacity = "0.35";
-    }
+    } else if (isolated && !isolated.ids.has(node.id))
+      button.style.opacity = "0.35";
     button.style.left = `${(chip.x / MINIMAP_W) * 100}%`;
     button.style.top = `${(chip.y / MINIMAP_H) * 100}%`;
     button.onclick = (e) => {
@@ -1517,7 +2298,11 @@ function syncFrameToggle(node, button) {
     "aria-label",
     `${collapsed ? "Expand" : "Collapse"} ${label}`,
   );
-  toggle.title = `${collapsed ? "Expand" : "Collapse"} boundary · C`;
+  toggle.classList.toggle("locked", Boolean(node.locked));
+  toggle.setAttribute("aria-disabled", String(Boolean(node.locked)));
+  toggle.title = node.locked
+    ? "Layer is locked — unlock in Layers to edit"
+    : `${collapsed ? "Expand" : "Collapse"} boundary · C`;
 }
 
 function mount(node) {
@@ -1532,10 +2317,11 @@ function mount(node) {
   button.disabled = !node.draggable;
   button.classList.toggle("frame", node.kind === "Boundary");
   button.classList.toggle("note", node.kind === "text");
+  button.classList.toggle("locked", Boolean(node.locked));
   Object.assign(button.style, {
     width: `${node.width}px`,
     height: `${node.height}px`,
-    zIndex: node.z,
+    zIndex: Number(node.z ?? 0),
   });
   if (node.kind === "text" && node.editableLabel && !node.symbol) {
     button.textContent = node.label;
@@ -1618,17 +2404,38 @@ function applyVisibility(result) {
     if (!node) continue;
     node.hidden = Boolean(info.hidden);
     node.collapsed = Boolean(info.collapsed);
+    if (Object.hasOwn(info, "userHidden"))
+      node.userHidden = Boolean(info.userHidden);
+    else if (Object.hasOwn(info, "user_hidden"))
+      node.userHidden = Boolean(info.user_hidden);
+    if (Object.hasOwn(info, "locked")) node.locked = Boolean(info.locked);
+    if (Object.hasOwn(info, "z") && Number.isFinite(Number(info.z)))
+      node.z = Number(info.z);
+    if (Object.hasOwn(info, "parent")) node.parent = info.parent ?? null;
+    if (Object.hasOwn(info, "editableLabel"))
+      node.editableLabel = Boolean(info.editableLabel);
+    if (Object.hasOwn(info, "resize")) node.resize = info.resize ?? node.resize;
+    if (Object.hasOwn(info, "appearance"))
+      node.appearance = info.appearance ?? node.appearance;
     if (typeof info.childCount === "number") node.childCount = info.childCount;
     if (typeof info.proxyCount === "number") node.proxyCount = info.proxyCount;
+    normalizeNode(node);
+    ensureUnlockedMetadata(node);
     if (node.hidden) {
       selection.delete(node);
+      if (layersState.isolatedId === id) layersState.isolatedId = null;
       if (buttons.has(id)) unmount(node);
     } else if (!buttons.has(id)) {
       mount(node);
-    } else if (node.kind === "Boundary") {
-      syncFrameToggle(node, buttons.get(id));
+    } else {
+      const button = buttons.get(id);
+      button.style.zIndex = String(Number(node.z ?? 0));
+      button.classList.toggle("locked", Boolean(node.locked));
+      if (node.kind === "Boundary") syncFrameToggle(node, button);
     }
   }
+  renderLayers();
+  applySearchHighlight();
   syncSearchAfterChange();
   return true;
 }
@@ -1644,6 +2451,10 @@ function toggleBoundaryCollapse(node) {
     node.hidden
   )
     return;
+  if (node.locked) {
+    status("Layer is locked — unlock in Layers to edit");
+    return;
+  }
   const before = Boolean(node.collapsed);
   const after = !before;
   undo.push({ collapse: { id: node.id, before, after } });
@@ -1789,6 +2600,11 @@ function snapshot(nodes) {
     resolved: n.resolved,
     collapsed: Boolean(n.collapsed),
     hidden: Boolean(n.hidden),
+    userHidden: Boolean(n.userHidden),
+    locked: Boolean(n.locked),
+    z: Number(n.z ?? 0),
+    parent: n.parent ?? null,
+    symbol: n.symbol,
     childCount: n.childCount,
     proxyCount: n.proxyCount,
   }));
@@ -1797,12 +2613,20 @@ function snapshot(nodes) {
 function baselinePreview() {
   const visibility = {};
   const bounds = {};
+  const symbols = {};
   let hasVisibility = false;
+  let hasSymbols = false;
   for (const item of original) {
     const { n } = item;
+    const layerChanged =
+      Boolean(n.userHidden) !== Boolean(item.userHidden) ||
+      Boolean(n.locked) !== Boolean(item.locked) ||
+      Number(n.z ?? 0) !== Number(item.z ?? 0) ||
+      (n.parent ?? null) !== (item.parent ?? null);
     if (
       Boolean(n.hidden) !== Boolean(item.hidden) ||
       Boolean(n.collapsed) !== Boolean(item.collapsed) ||
+      layerChanged ||
       n.width !== item.width ||
       n.height !== item.height
     ) {
@@ -1810,7 +2634,11 @@ function baselinePreview() {
     }
     visibility[n.id] = {
       hidden: Boolean(item.hidden),
+      userHidden: Boolean(item.userHidden),
+      locked: Boolean(item.locked),
       collapsed: Boolean(item.collapsed),
+      z: Number(item.z ?? 0),
+      parent: item.parent ?? null,
       ...(typeof item.childCount === "number"
         ? { childCount: item.childCount }
         : {}),
@@ -1824,8 +2652,21 @@ function baselinePreview() {
       width: item.width,
       height: item.height,
     };
+    if (
+      typeof item.symbol === "string" &&
+      (n.symbol !== item.symbol ||
+        (n.preview != null && n.preview !== item.symbol))
+    ) {
+      symbols[n.id] = item.symbol;
+      hasSymbols = true;
+    }
   }
-  return hasVisibility ? { ...graph, visibility, bounds } : graph;
+  if (!hasVisibility && !hasSymbols) return graph;
+  return {
+    ...graph,
+    ...(hasVisibility ? { visibility, bounds } : {}),
+    ...(hasSymbols ? { symbols } : {}),
+  };
 }
 
 const markerNames = {
@@ -1846,8 +2687,25 @@ function changes() {
     kinds = Object.create(null),
     sizes = Object.create(null),
     labels = Object.create(null),
-    styles = Object.create(null);
-  for (const { n, kind, x, y, width, height, label, appearance } of original) {
+    styles = Object.create(null),
+    user_hidden = Object.create(null),
+    lockedEdits = Object.create(null),
+    z_indices = Object.create(null),
+    parents = Object.create(null);
+  for (const {
+    n,
+    kind,
+    x,
+    y,
+    width,
+    height,
+    label,
+    appearance,
+    userHidden,
+    locked,
+    z,
+    parent,
+  } of original) {
     if (!added.delete(n)) {
       remove_nodes.push(n.id);
       continue;
@@ -1864,6 +2722,13 @@ function changes() {
       JSON.stringify(appearance) !== JSON.stringify(n.appearance)
     )
       styles[n.id] = n.appearance;
+    if (Boolean(n.userHidden) !== Boolean(userHidden))
+      user_hidden[n.id] = Boolean(n.userHidden);
+    if (Boolean(n.locked) !== Boolean(locked))
+      lockedEdits[n.id] = Boolean(n.locked);
+    if (Number(n.z ?? 0) !== Number(z ?? 0)) z_indices[n.id] = Number(n.z ?? 0);
+    if ((n.parent ?? null) !== (parent ?? null))
+      parents[n.id] = n.parent ?? null;
   }
   const add_nodes = Array.from(added, nodeDraft);
   const removed = new Set(savedEdges.keys());
@@ -1932,6 +2797,10 @@ function changes() {
     ...paper,
     ...bookmarks,
     ...(Object.keys(collapsed).length ? { collapsed } : {}),
+    ...(Object.keys(user_hidden).length ? { user_hidden } : {}),
+    ...(Object.keys(lockedEdits).length ? { locked: lockedEdits } : {}),
+    ...(Object.keys(z_indices).length ? { z_indices } : {}),
+    ...(Object.keys(parents).length ? { parents } : {}),
     positions,
     kinds,
     sizes,
@@ -2359,6 +3228,27 @@ function applySweep({ nodes, edges }) {
 
 function showSweep({ cuts, links, highlight }) {
   clearErasing();
+  const lockedIds = new Set(
+    (graph?.nodes ?? []).filter((n) => n.locked).map((n) => n.id),
+  );
+  if (lockedIds.size) {
+    let filtered = false;
+    const allowed = {};
+    for (const [id, parts] of Object.entries(cuts ?? {})) {
+      if (lockedIds.has(id)) filtered = true;
+      else allowed[id] = parts;
+    }
+    cuts = allowed;
+    links = (links ?? []).filter((id) => {
+      const edge = (graph?.edges ?? []).find((item) => item.id === id);
+      const lockedEdge = Boolean(
+        edge && (lockedIds.has(edge.source) || lockedIds.has(edge.target)),
+      );
+      if (lockedEdge) filtered = true;
+      return !lockedEdge;
+    });
+    if (filtered) highlight = null;
+  }
   if (!drag.released) {
     for (const [id, parts] of Object.entries(cuts))
       if (!parts.length) buttons.get(id)?.classList.add("erasing");
@@ -2813,6 +3703,10 @@ function cycleShape(backwards) {
   )
     return;
   const [n] = selection;
+  if (n.locked) {
+    status("Layer is locked — unlock in Layers to edit");
+    return;
+  }
   const cycle = graph.shapeCycle;
   const i = cycle?.indexOf(n.kind) ?? -1;
   if (i < 0 || !n.appearance) return;
@@ -2836,6 +3730,10 @@ async function branch(direction, kind) {
     tool !== "select"
   )
     return;
+  if (source.locked) {
+    status("Layer is locked — unlock in Layers to edit");
+    return;
+  }
   const n = {
     ...source,
     kind: kind ?? source.kind,
@@ -3166,7 +4064,12 @@ function unmount(n) {
 }
 
 function editLabel(n, draft = false, initialStep = false) {
-  if (!n?.editableLabel || editor || saving || drag || brushing || conflict)
+  if (!n) return;
+  if (n.locked) {
+    status("Layer is locked — unlock in Layers to edit");
+    return;
+  }
+  if (!n.editableLabel || editor || saving || drag || brushing || conflict)
     return;
   const button = buttons.get(n.id);
   const note = n.kind === "text";
@@ -3269,13 +4172,26 @@ function select(node, toggle = false) {
   if (!toggle) selection.clear();
   if (
     node &&
-    (node.kind === "Boundary" || node.appearance || (node.resize && !toggle))
+    (node.kind === "Boundary" ||
+      node.appearance ||
+      node.locked ||
+      (node.resize && !toggle))
   ) {
     if (toggle)
       for (const n of selection)
-        if (!n.appearance && n.kind !== "Boundary") selection.delete(n);
+        if (!n.appearance && n.kind !== "Boundary" && !n.locked)
+          selection.delete(n);
     if (selection.has(node)) selection.delete(node);
     else selection.add(node);
+  }
+  if (node) {
+    layersState.selectedId = selection.has(node)
+      ? node.id
+      : selection.size
+        ? [...selection][selection.size - 1].id
+        : node.id;
+  } else if (!toggle) {
+    layersState.selectedId = null;
   }
   for (const n of graph.nodes)
     buttons.get(n.id)?.classList.toggle("chosen", selection.has(n));
@@ -3286,6 +4202,10 @@ function select(node, toggle = false) {
 function copyStyle(sticky) {
   if (saving || drag || selection.size !== 1 || ![...selection][0].appearance)
     return;
+  if ([...selection][0].locked) {
+    status("Layer is locked — unlock in Layers to edit");
+    return;
+  }
   copied = [...selection][0].resolved;
   brushing = sticky;
   controls(sticky ? "" : "Style copied. Select shapes to paste.");
@@ -3293,13 +4213,20 @@ function copyStyle(sticky) {
 
 function paint(nodes) {
   if (saving || drag || !copied || conflict) return;
+  const list = [...nodes];
   const group = snapshot(
-    [...nodes].filter(
+    list.filter(
       (n) =>
-        n.appearance && JSON.stringify(n.resolved) !== JSON.stringify(copied),
+        n.appearance &&
+        !n.locked &&
+        JSON.stringify(n.resolved) !== JSON.stringify(copied),
     ),
   );
-  if (!group.length) return;
+  if (!group.length) {
+    if (list.some((n) => n.locked))
+      status("Layer is locked — unlock in Layers to edit");
+    return;
+  }
   for (const { n } of group) n.appearance = n.resolved = copied;
   record(group);
   preview();
@@ -3318,6 +4245,10 @@ function updateAppearance(change) {
     editor
   )
     return;
+  if (n.locked) {
+    status("Layer is locked — unlock in Layers to edit");
+    return;
+  }
   const updated = change(n);
   if (!updated) return;
   const group = snapshot([n]);
@@ -3940,22 +4871,31 @@ function applySearchLines(force = false) {
   const base = linesRaw[tierKey];
   if (!base) return;
   const searching = Boolean(searchHighlight?.active);
-  if (!searching) {
+  const isolated = searching ? null : activeIsolation();
+  if (!searching && !isolated) {
     searchLinesCache = null;
     const next = linesVariants?.[tierKey];
     if (next && linesEl.getAttribute("src") !== next) linesEl.src = next;
     return;
   }
-  const activeEdgeId = searchHighlight.activeEdgeId ?? null;
-  const matchedKey = searchHighlight.matchedKey ?? "";
+  const activeEdgeId = searching
+    ? (searchHighlight.activeEdgeId ?? null)
+    : null;
+  const matchedKey = searching ? (searchHighlight.matchedKey ?? "") : "";
+  const isolatedKey = isolated
+    ? `${isolated.id}\u0001${[...isolated.ids].sort().join("\u0001")}`
+    : "";
+  const mode = searching ? "search" : "isolated";
   const cache = searchLinesCache;
   if (
     !force &&
     cache &&
     cache.base === base &&
     cache.tier === tierKey &&
+    cache.mode === mode &&
     cache.activeEdgeId === activeEdgeId &&
     cache.matchedKey === matchedKey &&
+    cache.isolatedKey === isolatedKey &&
     cache.uri
   ) {
     if (linesEl.getAttribute("src") !== cache.uri) linesEl.src = cache.uri;
@@ -3965,20 +4905,29 @@ function applySearchLines(force = false) {
     base,
     tierKey,
     activeEdgeId,
-    searchHighlight.matchedEdgeIds,
+    searching ? searchHighlight.matchedEdgeIds : null,
+    isolated,
   );
   const uri = image(svg);
   searchLinesCache = {
     base,
     tier: tierKey,
+    mode,
     activeEdgeId,
     matchedKey,
+    isolatedKey,
     uri,
   };
   if (linesEl.getAttribute("src") !== uri) linesEl.src = uri;
 }
 
-function transformSearchLines(base, tierKey, activeEdgeId, matchedEdgeIds) {
+function transformSearchLines(
+  base,
+  tierKey,
+  activeEdgeId,
+  matchedEdgeIds,
+  isolation = null,
+) {
   let doc;
   try {
     doc = new DOMParser().parseFromString(base, "image/svg+xml");
@@ -3989,6 +4938,28 @@ function transformSearchLines(base, tierKey, activeEdgeId, matchedEdgeIds) {
   if (!root || doc.querySelector("parsererror")) return base;
   let groups = [...root.querySelectorAll("g[data-edge-id]")];
   if (!groups.length) return base;
+  if (isolation) {
+    const edgesById = new Map(
+      (graph?.edges ?? []).map((edge) => [edge.id, edge]),
+    );
+    for (const group of groups) {
+      const id = group.getAttribute("data-edge-id");
+      const edge = edgesById.get(id);
+      if (!edge) {
+        group.setAttribute("opacity", "0.18");
+        continue;
+      }
+      const source = resolvedEndpointId(edge.source);
+      const target = resolvedEndpointId(edge.target);
+      const sourceIn = Boolean(source && isolation.ids.has(source));
+      const targetIn = Boolean(target && isolation.ids.has(target));
+      group.setAttribute(
+        "opacity",
+        sourceIn && targetIn ? "1" : sourceIn || targetIn ? "0.6" : "0.18",
+      );
+    }
+    return new XMLSerializer().serializeToString(doc);
+  }
   if (tierKey === "system" && activeEdgeId && linesRaw?.full) {
     const activeLabel = groups.find(
       (group) =>
@@ -4099,12 +5070,21 @@ function applySearchHighlight() {
     activeEdgeId,
     matchedKey: [...matchedEdgeIds].sort().join("\u0001"),
   };
+  const isolated = activeIsolation();
   for (const [id, button] of buttons.entries()) {
-    button.classList.remove("search-dim", "search-match", "search-active");
-    if (!activeSearch) continue;
-    if (id === activeNodeId) button.classList.add("search-active");
-    else if (matchedNodeIds.has(id)) button.classList.add("search-match");
-    else button.classList.add("search-dim");
+    button.classList.remove(
+      "search-dim",
+      "search-match",
+      "search-active",
+      "iso-dim",
+    );
+    if (activeSearch) {
+      if (id === activeNodeId) button.classList.add("search-active");
+      else if (matchedNodeIds.has(id)) button.classList.add("search-match");
+      else button.classList.add("search-dim");
+    } else if (isolated && !isolated.ids.has(id)) {
+      button.classList.add("iso-dim");
+    }
   }
   applySearchLines();
   renderMinimap();
@@ -4343,8 +5323,13 @@ function collapsedAncestorsForMatch(match) {
 
 function revealSearchMatch(match) {
   if (!match?.collapsedProxy || saving || conflict || !graph) return;
-  const boundaries = collapsedAncestorsForMatch(match);
-  if (!boundaries.length) return;
+  const allBoundaries = collapsedAncestorsForMatch(match);
+  const boundaries = allBoundaries.filter((node) => !node.locked);
+  if (!boundaries.length) {
+    if (allBoundaries.length)
+      status("Layer is locked — unlock in Layers to edit");
+    return;
+  }
   for (const boundary of boundaries) {
     boundary.collapsed = false;
     const button = buttons.get(boundary.id);
@@ -4453,24 +5438,30 @@ function closeSearch() {
 
 function controls(message) {
   if ((saving || conflict) && slashState) closeSlash(false);
+  const [selectedShape] = selection;
+  const lockedSelected = Boolean(selectedShape?.locked);
+  if (lockedSelected && brushing) brushing = false;
   const changed = dirty(changes());
   showRoute();
   $("format").hidden =
     !!editor ||
     !!drag?.probe ||
-    ![...selection][0]?.appearance ||
+    !selectedShape?.appearance ||
+    lockedSelected ||
     tool !== "select";
   showStyle();
   showGrips();
   syncPaperControls();
   renderViews();
   renderMinimap();
+  renderLayers();
   for (const button of document.querySelectorAll(
     "#search-results .search-reveal",
   ))
     button.disabled = saving || conflict;
-  $("copy").disabled = $("brush").disabled = saving || selection.size !== 1;
-  $("paste").disabled = saving || !copied || conflict;
+  $("copy").disabled = $("brush").disabled =
+    saving || selection.size !== 1 || lockedSelected;
+  $("paste").disabled = saving || !copied || conflict || lockedSelected;
   $("brush").setAttribute("aria-pressed", String(brushing));
   $("brush").textContent = brushing ? "Done" : "Brush";
   canvas.classList.toggle("painting", brushing);
@@ -4578,38 +5569,46 @@ async function preview() {
 function renderNodes(result, applyBounds = true) {
   for (const n of graph.nodes) {
     if (n.kind === "Boundary") syncFrameToggle(n, buttons.get(n.id));
-    if (!n.appearance && !n.editableLabel && !n.resize) continue;
+    const hasSymbol = Boolean(
+      result.symbols && Object.hasOwn(result.symbols, n.id),
+    );
+    const hasBounds = Boolean(
+      applyBounds && result.bounds && Object.hasOwn(result.bounds, n.id),
+    );
     const button = buttons.get(n.id);
-    if (applyBounds && result.bounds && Object.hasOwn(result.bounds, n.id)) {
+    if (!button && !hasSymbol && !hasBounds && n.preview == null) continue;
+    if (hasBounds) {
       const start = drag?.group?.find((item) => item.n === n);
       if (start && !drag.direction) start.x += result.bounds[n.id].x - n.x;
       Object.assign(n, result.bounds[n.id]);
     }
-    if (!button) continue;
-    button.style.width = `${n.width}px`;
-    button.style.height = `${n.height}px`;
-    button.title = n.label;
-    if (!isStroke(n.kind)) button.setAttribute("aria-label", n.label || n.id);
-    place(n);
-    const svg =
-      result.symbols && Object.hasOwn(result.symbols, n.id)
-        ? result.symbols[n.id]
-        : n.symbol;
+    if (button) {
+      button.style.width = `${n.width}px`;
+      button.style.height = `${n.height}px`;
+      button.title = n.label;
+      if (!isStroke(n.kind)) button.setAttribute("aria-label", n.label || n.id);
+      place(n);
+    }
+    const svg = hasSymbol ? result.symbols[n.id] : n.symbol;
     if (svg !== (n.preview ?? n.symbol)) {
-      if (typeof svg === "string") setNodeSymbol(button, n, svg);
-      else artwork(button, image(svg));
+      if (button) {
+        if (typeof svg === "string") setNodeSymbol(button, n, svg);
+        else if (svg) artwork(button, image(svg));
+      }
       n.preview = svg;
     }
-    if (saving) n.symbol = svg;
+    if (hasSymbol && typeof svg === "string") n.symbol = svg;
   }
   showGrips();
   renderMinimap();
   refreshBoundarySymbols();
+  renderLayers();
   syncSearchAfterChange();
 }
 
 function move(group, dx, dy) {
   for (const { n, x, y } of group) {
+    if (n.locked) continue;
     n.x = x + dx;
     n.y = y + dy;
     place(n);
@@ -4619,15 +5618,29 @@ function move(group, dx, dy) {
 }
 
 function groupFor(id) {
+  const root = graph.nodes.find((n) => n.id === id);
+  if (root?.locked) return [];
   const ids = new Set([id]);
+  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
   const children = new Map();
   for (const n of graph.nodes) {
     if (!children.has(n.parent)) children.set(n.parent, []);
     children.get(n.parent).push(n.id);
   }
-  for (const key of ids)
-    for (const child of children.get(key) || []) ids.add(child);
-  return snapshot(graph.nodes.filter((n) => ids.has(n.id) && n.draggable));
+  const queue = [id];
+  while (queue.length) {
+    const key = queue.shift();
+    for (const childId of children.get(key) || []) {
+      if (ids.has(childId)) continue;
+      const child = byId.get(childId);
+      if (!child || child.locked) continue;
+      ids.add(childId);
+      queue.push(childId);
+    }
+  }
+  return snapshot(
+    graph.nodes.filter((n) => ids.has(n.id) && n.draggable && !n.locked),
+  );
 }
 
 function record(group) {
@@ -4679,6 +5692,37 @@ function restore(from, to) {
         if (collapseStatus === message) collapseStatus = null;
       });
     } else preview();
+    syncSearchAfterChange();
+    return;
+  }
+  if (group.layers) {
+    clearEdge();
+    to.push({ layers: snapshotLayers() });
+    for (const node of graph.nodes) {
+      const saved = group.layers.get(node.id);
+      if (!saved) continue;
+      node.userHidden = Boolean(saved.userHidden);
+      node.locked = Boolean(saved.locked);
+      node.z = Number(saved.z ?? 0);
+      node.parent = saved.parent ?? null;
+      if (node.kind === "Boundary" && saved.width != null) {
+        node.x = saved.x;
+        node.y = saved.y;
+        node.width = saved.width;
+        node.height = saved.height;
+        const button = buttons.get(node.id);
+        if (button) {
+          button.style.width = `${node.width}px`;
+          button.style.height = `${node.height}px`;
+          place(node);
+        }
+      }
+      syncLayerNodeDom(node);
+    }
+    renderLayers();
+    syncLayerIsolationUI();
+    controls();
+    preview();
     syncSearchAfterChange();
     return;
   }
@@ -4996,7 +6040,7 @@ canvas.onpointerdown = (e) => {
   editor?.blur();
   if (
     e.target.closest(
-      "#format,#tools,#route,#exit-focus,#slash-palette,#minimap-wrap,#search-bar",
+      "#format,#tools,#route,#exit-focus,#slash-palette,#minimap-wrap,#search-bar,#layers-panel",
     )
   )
     return;
@@ -5142,10 +6186,22 @@ canvas.onpointerdown = (e) => {
   if (button?.disabled) return;
   const node = button && graph.nodes.find((n) => n.id === button.dataset.id);
   if (brushing && button) {
+    if (node?.locked) {
+      layersState.selectedId = node.id;
+      renderLayers();
+      status("Layer is locked — unlock in Layers to edit");
+      return;
+    }
     paint([node]);
     return;
   }
   if (!brushing) select(node, e.shiftKey);
+  if (node?.locked) {
+    layersState.selectedId = node.id;
+    renderLayers();
+    status("Layer is locked — unlock in Layers to edit");
+    return;
+  }
   if (e.shiftKey && node?.appearance) return;
   button?.focus({ preventScroll: true });
   button?.classList.add("active");
@@ -5186,8 +6242,11 @@ canvas.onkeydown = (e) => {
     e.preventDefault();
     const node = graph.nodes.find((n) => n.id === e.target.dataset.id);
     if (brushing) paint([node]);
-    else if (e.key === "Enter" && node.editableLabel) editLabel(node);
-    else select(node, e.shiftKey);
+    else if (e.key === "Enter") {
+      if (node?.locked) status("Layer is locked — unlock in Layers to edit");
+      else if (node.editableLabel) editLabel(node);
+      else select(node, e.shiftKey);
+    } else select(node, e.shiftKey);
   }
 };
 function resize(e) {
@@ -5451,6 +6510,13 @@ document.onkeydown = (e) => {
     }
     return;
   }
+  if (e.target.closest?.("#layers-panel")) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      escapeLayers();
+    }
+    return;
+  }
   if (slashState) {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -5465,6 +6531,24 @@ document.onkeydown = (e) => {
     }
     return;
   }
+  const typingEarly = Boolean(
+    e.target.closest?.("input, textarea, [contenteditable]"),
+  );
+  if (
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    e.shiftKey &&
+    !e.repeat &&
+    !typingEarly &&
+    !focus.on &&
+    !editor &&
+    (e.code === "KeyL" || e.key.toLowerCase() === "l")
+  ) {
+    e.preventDefault();
+    toggleLayers();
+    return;
+  }
   if (!graph || saving) return;
   if (selectedEdge && e.key === "Enter" && !e.target.closest("button")) {
     e.preventDefault();
@@ -5476,6 +6560,10 @@ document.onkeydown = (e) => {
     return;
   }
   if (e.key === "Escape") {
+    if (escapeLayers()) {
+      e.preventDefault();
+      return;
+    }
     if (searchState.open) {
       e.preventDefault();
       closeSearch();
@@ -5590,9 +6678,15 @@ document.onkeydown = (e) => {
     !conflict &&
     e.key.toLowerCase() === "c"
   ) {
-    const boundary = [...selection].find(
+    const boundaries = [...selection].filter(
       (n) => n?.kind === "Boundary" && !n.hidden,
     );
+    const boundary = boundaries.find((n) => !n.locked);
+    if (boundaries.length && !boundary) {
+      e.preventDefault();
+      status("Layer is locked — unlock in Layers to edit");
+      return;
+    }
     if (boundary) {
       e.preventDefault();
       toggleBoundaryCollapse(boundary);
@@ -5719,6 +6813,11 @@ document.onkeydown = (e) => {
   }
   if (!e.target.matches(".node")) return;
   e.preventDefault();
+  const targetNode = graph.nodes.find((n) => n.id === e.target.dataset.id);
+  if (targetNode?.locked) {
+    status("Layer is locked — unlock in Layers to edit");
+    return;
+  }
   const group = groupFor(e.target.dataset.id);
   move(group, dx, dy);
   record(group);
@@ -5736,6 +6835,30 @@ $("brush").onclick = () => {
 $("redo").onclick = () => restore(redo, undo);
 $("save").onclick = save;
 $("views").onclick = () => setViewsMenu(!viewsOpen);
+layersBtn.onclick = () => toggleLayers();
+$("layers-close").onclick = () => closeLayersPanel(true);
+$("layers-isolated-clear").onclick = () => clearLayerIsolation();
+layersFilter.oninput = () => {
+  layersState.query = layersFilter.value;
+  renderLayers();
+};
+layersFilter.onkeydown = (e) => {
+  e.stopPropagation();
+  if (e.key === "Escape") {
+    e.preventDefault();
+    closeLayersPanel(true);
+  }
+};
+layerOrderButtons.back.onclick = () =>
+  reorderLayer(layersState.selectedId, "back");
+layerOrderButtons.down.onclick = () =>
+  reorderLayer(layersState.selectedId, "backward");
+layerOrderButtons.up.onclick = () =>
+  reorderLayer(layersState.selectedId, "forward");
+layerOrderButtons.front.onclick = () =>
+  reorderLayer(layersState.selectedId, "front");
+layersParent.onchange = () =>
+  reparentLayer(layersState.selectedId, layersParent.value || null);
 viewForm.onsubmit = (e) => {
   e.preventDefault();
   addBookmark(viewNameInput.value);
@@ -5867,6 +6990,10 @@ window.onbeforeunload = (e) => {
 };
 try {
   graph = await request("/api/scene");
+  for (const node of graph.nodes ?? []) {
+    normalizeNode(node);
+    if (node.locked) node._wasLockedLoad = true;
+  }
   graph.paper = {
     pattern: graph.paper?.pattern ?? "dots",
     tone: graph.paper?.tone ?? "theme",
@@ -5898,5 +7025,7 @@ try {
   );
 } catch (e) {
   $("name").textContent = "Unable to open";
+  layersBtn.hidden = true;
+  layersPanel.hidden = true;
   status(e.message);
 }

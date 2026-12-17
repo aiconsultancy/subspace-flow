@@ -41,7 +41,7 @@ impl Architecture {
 
     pub(super) fn branch_controls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let state = self.core.state.read(cx);
-        let n = source_node(state)?;
+        let n = source_node(state).filter(|n| !n.locked)?;
         let (cw, ch) = state.canvas_size()?;
         let view = state.viewport;
         let (x, y) = view.flow_to_screen(n.position);

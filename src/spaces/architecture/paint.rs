@@ -8,6 +8,7 @@ use gpui_kit::{
     component::{Colorize as _, Icon, h_flex, v_flex},
     *,
 };
+use subspace_framework::dashboard::Tokens;
 use subspace_framework::lucide::IconName;
 
 pub fn color(k: &str) -> u32 {
@@ -144,6 +145,31 @@ fn caption(n: &FlowNode) -> String {
         format!("{} · {detail}", title(k))
     }
 }
+fn lock_pill(t: Tokens, z: f32) -> AnyElement {
+    let side = (16. * z.max(0.85)).max(13.);
+    h_flex()
+        .items_center()
+        .justify_center()
+        .size(px(side))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(t.surface)
+        .border_1()
+        .border_color(t.line)
+        .shadow_sm()
+        .child(Icon::new(IconName::Lock).size(px(10.)).text_color(t.muted))
+        .into_any_element()
+}
+fn lock_corner(n: &FlowNode, t: Tokens, z: f32) -> Option<AnyElement> {
+    n.locked.then(|| {
+        div()
+            .absolute()
+            .top(px(4.))
+            .right(px(4.))
+            .child(lock_pill(t, z))
+            .into_any_element()
+    })
+}
 pub(crate) fn boundary_child_count(nodes: &[FlowNode], boundary_id: &str) -> usize {
     nodes
         .iter()
@@ -205,6 +231,7 @@ pub fn node(
         };
         return v_flex()
             .size_full()
+            .relative()
             .items_center()
             .justify_center()
             .text_size(px(notes::size(n) * z))
@@ -223,6 +250,7 @@ pub fn node(
                     .whitespace_nowrap()
                     .child(line)
             }))
+            .when_some(lock_corner(n, t, 1.), |el, lock| el.child(lock))
             .into_any_element();
     }
     let z = zoom.clamp(0.5, 1.4);
@@ -306,6 +334,7 @@ pub fn node(
                                 .child(n.label.lines().next().unwrap_or("").to_owned()),
                         ),
                 )
+                .when(n.locked, |row| row.child(lock_pill(t, z)))
                 .when_some(state, |row, state| {
                     let node_id = n.id.to_string();
                     row.child(
@@ -469,41 +498,50 @@ pub fn node(
                                 )
                             }),
                     )
-                    .when_some(state, |row, state| {
-                        let node_id = n.id.to_string();
-                        row.child(
-                            div()
-                                .id(format!("boundary-toggle-{}", n.id))
-                                .role(Role::Button)
-                                .aria_label("Collapse boundary")
-                                .focusable()
-                                .tab_stop(true)
-                                .size(px(22.))
-                                .flex_shrink_0()
-                                .rounded_md()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .bg(t.surface)
-                                .border_1()
-                                .border_color(t.line)
-                                .hover(|el| el.bg(t.button_hover))
-                                .cursor_pointer()
-                                .child(
-                                    Icon::new(IconName::ChevronDown)
-                                        .size(px(12.))
-                                        .text_color(t.muted),
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_shrink_0()
+                            .when(n.locked, |row| row.child(lock_pill(t, z)))
+                            .when_some(state, |row, state| {
+                                let node_id = n.id.to_string();
+                                row.child(
+                                    div()
+                                        .id(format!("boundary-toggle-{}", n.id))
+                                        .role(Role::Button)
+                                        .aria_label("Collapse boundary")
+                                        .focusable()
+                                        .tab_stop(true)
+                                        .size(px(22.))
+                                        .flex_shrink_0()
+                                        .rounded_md()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .bg(t.surface)
+                                        .border_1()
+                                        .border_color(t.line)
+                                        .hover(|el| el.bg(t.button_hover))
+                                        .cursor_pointer()
+                                        .child(
+                                            Icon::new(IconName::ChevronDown)
+                                                .size(px(12.))
+                                                .text_color(t.muted),
+                                        )
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_click(move |_, _, cx| {
+                                            state.update(cx, |s, cx| {
+                                                s.toggle_boundary_collapse(&node_id);
+                                                cx.notify();
+                                            });
+                                            cx.stop_propagation();
+                                        }),
                                 )
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(move |_, _, cx| {
-                                    state.update(cx, |s, cx| {
-                                        s.toggle_boundary_collapse(&node_id);
-                                        cx.notify();
-                                    });
-                                    cx.stop_propagation();
-                                }),
-                        )
-                    }),
+                            }),
+                    ),
             )
             .into_any_element();
     }
@@ -529,6 +567,7 @@ pub fn node(
                     .rounded_sm()
                     .px_1(),
             )
+            .when_some(lock_corner(n, t, z), |el, lock| el.child(lock))
             .into_any_element();
     }
     let fill = n.fill_color.unwrap_or_else(|| color(k));
@@ -581,12 +620,18 @@ pub fn node(
             ),
         )))
         .child(body)
+        .when_some(lock_corner(n, t, z), |el, lock| el.child(lock))
         .into_any_element()
 }
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+fn lock_svg(x: f32, y: f32) -> String {
+    format!(
+        r##"<g data-lock="1" transform="translate({x:.1} {y:.1})"><rect width="16" height="16" rx="8" fill="#ffffff" stroke="#b8c4d4" stroke-width="1"/><rect x="4.5" y="7" width="7" height="5.5" rx="1.2" fill="none" stroke="#526479" stroke-width="1.3"/><path d="M6 7V5.5a2 2 0 0 1 4 0V7" fill="none" stroke="#526479" stroke-width="1.3"/></g>"##
+    )
 }
 fn scope(w: f32, h: f32, stroke: u32, n: &FlowNode) -> String {
     let dash = if n.stroke_color.is_some() && n.parent_id.is_some() && n.fill_color.is_none() {
@@ -768,5 +813,19 @@ pub(crate) fn fragment_with_counts(
     } else {
         ""
     };
-    format!(r#"<g transform="translate({x} {y})"{font}>{content}</g>"#)
+    let lock = if n.locked {
+        let (lx, ly) = if k == "Boundary" {
+            if n.collapsed {
+                ((w - 54.).max(0.), 11.)
+            } else {
+                ((w - 58.).max(0.), 11.)
+            }
+        } else {
+            ((w - 20.).max(0.), 4.)
+        };
+        lock_svg(lx, ly)
+    } else {
+        String::new()
+    };
+    format!(r#"<g transform="translate({x} {y})"{font}>{content}{lock}</g>"#)
 }

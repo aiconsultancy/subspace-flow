@@ -13,6 +13,7 @@ pub(crate) struct Appearance {
 impl Appearance {
     pub(crate) fn read(n: &FlowNode) -> Option<Self> {
         (!n.hidden
+            && !n.locked
             && n.selectable
             && n.draggable
             && n.stroke_points.is_empty()

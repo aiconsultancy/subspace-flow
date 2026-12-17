@@ -1,14 +1,24 @@
 use super::*;
 use gpui_flow::EdgeType;
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder as _;
 
 impl Architecture {
     pub(super) fn inspector(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = flow_tokens(cx);
         let state = self.core.state.read(cx);
-        let nodes = state.nodes.iter().filter(|n| n.selected).count();
+        let selected_nodes: Vec<&FlowNode> = state.nodes.iter().filter(|n| n.selected).collect();
+        let nodes = selected_nodes.len();
         let edges = state.edges.iter().filter(|e| e.selected).count();
         let count = nodes + edges;
+        let locked_selection = selected_nodes.iter().any(|n| n.locked);
+        let all_locked =
+            nodes > 0 && edges == 0 && locked_selection && selected_nodes.iter().all(|n| n.locked);
+        let locked_ids: Vec<SharedString> = selected_nodes
+            .iter()
+            .filter(|n| n.locked)
+            .map(|n| n.id.clone())
+            .collect();
         let simple_label = edges == 1
             || state
                 .nodes
@@ -82,7 +92,7 @@ impl Architecture {
                     ),
             )
             .child(div().text_xs().text_color(t.muted).child(stats));
-        if count == 1 {
+        if count == 1 && !locked_selection {
             panel = panel
                 .child(sidebar_heading(
                     if simple_label {
@@ -102,7 +112,43 @@ impl Architecture {
                     |s, _, cx| s.apply_label(cx),
                 ));
         }
-        if count > 0 {
+        if all_locked {
+            panel = panel
+                .child(sidebar_heading("Locked layer", true, &t))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(Icon::new(IconName::Lock).size(px(12.)).text_color(t.muted))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.fg_strong)
+                                .child("Locked"),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.muted)
+                        .child("Unlock this layer to edit its label, colour, or structure."),
+                )
+                .child(Self::button(
+                    "unlock-layer",
+                    "Unlock layer",
+                    true,
+                    cx,
+                    move |s, _, cx| {
+                        let ids = locked_ids.clone();
+                        s.edit(cx, |st| {
+                            for id in ids {
+                                st.set_node_locked(id.as_str(), false);
+                            }
+                        });
+                    },
+                ));
+        } else if count > 0 {
             let paintable = self
                 .core
                 .state
@@ -139,7 +185,9 @@ impl Architecture {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.edit(cx, |s| {
                                         s.push_undo();
-                                        for n in s.nodes.iter_mut().filter(|n| n.selected) {
+                                        for n in
+                                            s.nodes.iter_mut().filter(|n| n.selected && !n.locked)
+                                        {
                                             if kind(n) == "Boundary" {
                                                 n.stroke_color = Some(color);
                                             } else if !kind(n).starts_with("icon:") {
