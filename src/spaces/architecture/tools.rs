@@ -989,6 +989,18 @@ pub(super) fn context(
         let multiple = s.nodes.iter().filter(|n| n.selected).count() > 1;
         let boundary = s.get_node(&id).is_some_and(|n| kind(n) == "Boundary");
         let collapsed_mode = s.get_node(&id).is_some_and(|n| n.collapsed);
+        let pin_targets: Vec<_> = s
+            .nodes
+            .iter()
+            .filter(|n| {
+                n.selected && !n.locked && !n.hidden && !n.user_hidden && n.stroke_points.is_empty()
+            })
+            .collect();
+        let pin_label = if pin_targets.iter().any(|n| !n.pinned) {
+            "Pin in layout"
+        } else {
+            "Unpin"
+        };
         return panel
             .when(multiple, |p| {
                 p.child(item(
@@ -1022,6 +1034,16 @@ pub(super) fn context(
                     "C",
                     Box::new(move |s| {
                         s.toggle_boundary_collapse(&toggle_id);
+                    }),
+                ))
+            })
+            .when(!pin_targets.is_empty(), |p| {
+                p.child(item(
+                    "pin-selection",
+                    pin_label,
+                    "⇧P",
+                    Box::new(|s| {
+                        s.toggle_selected_pinned();
                     }),
                 ))
             })

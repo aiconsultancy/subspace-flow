@@ -351,6 +351,7 @@ impl Architecture {
             s.set_edges(graph.edges);
             s.paper = graph.paper.unwrap_or_default();
             s.set_expanded_trunks(graph.expanded_trunks);
+            s.set_layout_constraints(graph.layout_constraints);
             if native {
                 s.viewport = graph.viewport;
             } else {
@@ -1531,6 +1532,22 @@ impl Render for Architecture {
                 this.toggle_layers(Some(w), cx);
                 return;
             }
+            if key.modifiers.shift
+                && !key.modifiers.platform
+                && !key.modifiers.control
+                && !key.modifiers.alt
+                && key.key.eq_ignore_ascii_case("p")
+                && !event.is_held
+                && !this.focus
+                && this.editing.is_none()
+                && this.slash.is_none()
+                && this.file_input.is_none()
+                && !this.search.focus_handle(cx).is_focused(w)
+            {
+                cx.stop_propagation();
+                this.toggle_selected_pin(w, cx);
+                return;
+            }
             if key.modifiers.platform
                 || key.modifiers.control
                 || key.modifiers.alt
@@ -2291,6 +2308,7 @@ impl Dashboard for Architecture {
                 KeyHelp::new("C", "Collapse or expand boundary"),
                 KeyHelp::new("⇧L", "Toggle layers panel"),
                 KeyHelp::new("⇧A", "Preview and apply layouts"),
+                KeyHelp::new("⇧P", "Pin or unpin shapes in layout"),
                 KeyHelp::new("F / ⌘\\", "Toggle focus mode"),
                 KeyHelp::new("⌘F", "Find in diagram"),
                 KeyHelp::new("[ / ]", "Cycle the selected basic shape backward / forward"),

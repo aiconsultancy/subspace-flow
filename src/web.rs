@@ -237,7 +237,9 @@ impl Server {
             || !layout.user_hidden.is_empty()
             || !layout.locked.is_empty()
             || !layout.z_indices.is_empty()
-            || !layout.parents.is_empty();
+            || !layout.parents.is_empty()
+            || !layout.pinned.is_empty()
+            || layout.layout_constraints.is_some();
         let layout_preview = layout.layout_preview.take();
         let preview_only = layout_preview.is_some() && !layout.has_edits();
         let mut painted = if preview_only {
@@ -336,7 +338,7 @@ impl Server {
         let highlight = highlight_id
             .as_deref()
             .and_then(|id| scene::highlight(&mut diagram, id));
-        let mut response = json!({"revision":revision,"arrow":arrow,"split":split,"connections":connections,"trunks":trunks,"highlight":highlight,"symbols":scene::symbols(&diagram,&painted),"bounds":bounds});
+        let mut response = json!({"revision":revision,"arrow":arrow,"split":split,"connections":connections,"trunks":trunks,"highlight":highlight,"symbols":scene::symbols(&diagram,&painted),"bounds":bounds,"layout_constraints":diagram.state.layout_constraints});
         if let Some(label_drag) = label_drag {
             response["labelDrag"] = label_drag;
         }

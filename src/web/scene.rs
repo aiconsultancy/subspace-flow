@@ -127,6 +127,17 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
                 .collect::<Vec<_>>()
         );
         graph["maxExtraLabels"] = json!(gpui_flow::MAX_EDGE_EXTRA_LABELS);
+        graph["layout_constraints"] = json!(state.layout_constraints);
+        graph["constraintKinds"] = json!(
+            gpui_flow::ConstraintKind::ALL
+                .iter()
+                .map(|kind| json!({
+                    "id": kind.id(),
+                    "label": kind.label(),
+                    "shortLabel": kind.short_label(),
+                }))
+                .collect::<Vec<_>>()
+        );
         let (canvas_bg, canvas_grid) = (0xf8fafc, 0xcbd5e1);
         let mut tones = serde_json::Map::new();
         for tone in gpui_flow::PaperTone::ALL {
@@ -159,6 +170,7 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
         let node = &mut graph["nodes"][i];
         node["userHidden"] = json!(n.user_hidden);
         node["locked"] = json!(n.locked);
+        node["pinned"] = json!(n.pinned);
         if node.get("asset").is_some()
             || (diagram.board != Board::Architecture
                 && n.hidden
@@ -245,6 +257,7 @@ pub fn visibility(diagram: &Diagram) -> Value {
             "hidden": n.hidden,
             "userHidden": n.user_hidden,
             "locked": n.locked,
+            "pinned": n.pinned,
             "collapsed": n.collapsed,
             "z": n.z_index,
             "parent": n.parent_id,

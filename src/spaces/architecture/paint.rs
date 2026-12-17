@@ -160,15 +160,35 @@ fn lock_pill(t: Tokens, z: f32) -> AnyElement {
         .child(Icon::new(IconName::Lock).size(px(10.)).text_color(t.muted))
         .into_any_element()
 }
-fn lock_corner(n: &FlowNode, t: Tokens, z: f32) -> Option<AnyElement> {
-    n.locked.then(|| {
-        div()
+fn pin_pill(t: Tokens, z: f32) -> AnyElement {
+    let side = (16. * z.max(0.85)).max(13.);
+    h_flex()
+        .items_center()
+        .justify_center()
+        .size(px(side))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(t.surface)
+        .border_1()
+        .border_color(t.accent)
+        .shadow_sm()
+        .child(Icon::new(IconName::Pin).size(px(10.)).text_color(t.accent))
+        .into_any_element()
+}
+fn corner_badges(n: &FlowNode, t: Tokens, z: f32) -> Option<AnyElement> {
+    if !n.pinned && !n.locked {
+        return None;
+    }
+    Some(
+        h_flex()
             .absolute()
             .top(px(4.))
             .right(px(4.))
-            .child(lock_pill(t, z))
-            .into_any_element()
-    })
+            .gap(px(4.))
+            .when(n.pinned, |row| row.child(pin_pill(t, z)))
+            .when(n.locked, |row| row.child(lock_pill(t, z)))
+            .into_any_element(),
+    )
 }
 pub(crate) fn boundary_child_count(nodes: &[FlowNode], boundary_id: &str) -> usize {
     nodes
@@ -250,7 +270,7 @@ pub fn node(
                     .whitespace_nowrap()
                     .child(line)
             }))
-            .when_some(lock_corner(n, t, 1.), |el, lock| el.child(lock))
+            .when_some(corner_badges(n, t, 1.), |el, badges| el.child(badges))
             .into_any_element();
     }
     let z = zoom.clamp(0.5, 1.4);
@@ -334,6 +354,7 @@ pub fn node(
                                 .child(n.label.lines().next().unwrap_or("").to_owned()),
                         ),
                 )
+                .when(n.pinned, |row| row.child(pin_pill(t, z)))
                 .when(n.locked, |row| row.child(lock_pill(t, z)))
                 .when_some(state, |row, state| {
                     let node_id = n.id.to_string();
@@ -503,6 +524,7 @@ pub fn node(
                             .items_center()
                             .gap_2()
                             .flex_shrink_0()
+                            .when(n.pinned, |row| row.child(pin_pill(t, z)))
                             .when(n.locked, |row| row.child(lock_pill(t, z)))
                             .when_some(state, |row, state| {
                                 let node_id = n.id.to_string();
@@ -567,7 +589,7 @@ pub fn node(
                     .rounded_sm()
                     .px_1(),
             )
-            .when_some(lock_corner(n, t, z), |el, lock| el.child(lock))
+            .when_some(corner_badges(n, t, z), |el, badges| el.child(badges))
             .into_any_element();
     }
     let fill = n.fill_color.unwrap_or_else(|| color(k));
@@ -620,7 +642,7 @@ pub fn node(
             ),
         )))
         .child(body)
-        .when_some(lock_corner(n, t, z), |el, lock| el.child(lock))
+        .when_some(corner_badges(n, t, z), |el, badges| el.child(badges))
         .into_any_element()
 }
 fn escape(s: &str) -> String {
@@ -631,6 +653,11 @@ fn escape(s: &str) -> String {
 fn lock_svg(x: f32, y: f32) -> String {
     format!(
         r##"<g data-lock="1" transform="translate({x:.1} {y:.1})"><rect width="16" height="16" rx="8" fill="#ffffff" stroke="#b8c4d4" stroke-width="1"/><rect x="4.5" y="7" width="7" height="5.5" rx="1.2" fill="none" stroke="#526479" stroke-width="1.3"/><path d="M6 7V5.5a2 2 0 0 1 4 0V7" fill="none" stroke="#526479" stroke-width="1.3"/></g>"##
+    )
+}
+fn pin_svg(x: f32, y: f32) -> String {
+    format!(
+        r##"<g data-pin="1" transform="translate({x:.1} {y:.1})"><circle cx="8" cy="8" r="7.5" fill="#ffffff" stroke="#00877c" stroke-width="1"/><path d="M5.5 4.5h5l-.7 2.6 1.7 1.7v1H4.5v-1l1.7-1.7z" fill="#00877c" stroke="#006d65" stroke-width="0.8" stroke-linejoin="round"/><path d="M8 10v4" fill="none" stroke="#006d65" stroke-width="1.2" stroke-linecap="round"/></g>"##
     )
 }
 fn scope(w: f32, h: f32, stroke: u32, n: &FlowNode) -> String {
@@ -813,19 +840,25 @@ pub(crate) fn fragment_with_counts(
     } else {
         ""
     };
-    let lock = if n.locked {
-        let (lx, ly) = if k == "Boundary" {
-            if n.collapsed {
-                ((w - 54.).max(0.), 11.)
-            } else {
-                ((w - 58.).max(0.), 11.)
-            }
+    let (lx, ly) = if k == "Boundary" {
+        if n.collapsed {
+            ((w - 54.).max(0.), 11.)
         } else {
-            ((w - 20.).max(0.), 4.)
-        };
+            ((w - 58.).max(0.), 11.)
+        }
+    } else {
+        ((w - 20.).max(0.), 4.)
+    };
+    let lock = if n.locked {
         lock_svg(lx, ly)
     } else {
         String::new()
     };
-    format!(r#"<g transform="translate({x} {y})"{font}>{content}{lock}</g>"#)
+    let pin = if n.pinned {
+        let px = if n.locked { (lx - 20.).max(0.) } else { lx };
+        pin_svg(px, ly)
+    } else {
+        String::new()
+    };
+    format!(r#"<g transform="translate({x} {y})"{font}>{content}{pin}{lock}</g>"#)
 }

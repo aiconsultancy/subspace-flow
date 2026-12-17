@@ -14,6 +14,7 @@ pub(crate) struct LayerRow {
     pub hidden: bool,
     pub user_hidden: bool,
     pub locked: bool,
+    pub pinned: bool,
     pub isolated: bool,
     pub z_index: i32,
     pub context_only: bool,
@@ -91,6 +92,12 @@ fn node_terms(state: &FlowState, lib: &Library, node: &FlowNode) -> (Vec<String>
     if !node.locked {
         states.push("unlocked".to_owned());
     }
+    if node.pinned {
+        states.push("pinned".to_owned());
+    }
+    if !node.pinned {
+        states.push("unpinned".to_owned());
+    }
     if state.isolated_layer.as_deref() == Some(node.id.as_str()) {
         states.push("isolated".to_owned());
     }
@@ -142,6 +149,7 @@ impl LayerTree<'_> {
             hidden: node.hidden,
             user_hidden: node.user_hidden,
             locked: node.locked,
+            pinned: node.pinned,
             isolated: self.state.isolated_layer.as_deref() == Some(node.id.as_str()),
             z_index: node.z_index,
             context_only: !self.matched[index],
@@ -721,6 +729,9 @@ impl Architecture {
                 if row.locked {
                     hints.push("Locked");
                 }
+                if row.pinned {
+                    hints.push("Pinned");
+                }
                 if row.context_only {
                     hints.push("Context");
                 }
@@ -729,6 +740,7 @@ impl Architecture {
                 let hidden = row.hidden;
                 let vis_id = row.id.to_string();
                 let lock_id = row.id.to_string();
+                let pin_id = row.id.to_string();
                 let isolate_id = row.id.to_string();
                 let vis_icon = if row.user_hidden {
                     IconName::EyeOff
@@ -825,6 +837,20 @@ impl Architecture {
                                 let id = lock_id.clone();
                                 s.edit(cx, |state| {
                                     state.toggle_node_locked(&id);
+                                });
+                            },
+                        ))
+                        .child(layer_icon_button(
+                            ("layer-pin", index),
+                            IconName::Pin,
+                            "Toggle layout pin",
+                            row.pinned,
+                            row.locked,
+                            cx,
+                            move |s, _, cx| {
+                                let id = pin_id.clone();
+                                s.edit(cx, |state| {
+                                    state.toggle_node_pinned(&id);
                                 });
                             },
                         ))
@@ -1100,6 +1126,11 @@ mod tests {
         let unlocked = list_layers(&state, &lib, "unlocked");
         assert!(unlocked.iter().any(|row| row.id == "a"));
         assert!(!unlocked.iter().any(|row| row.id == "b"));
+
+        assert!(state.set_node_pinned("a", true));
+        let pinned = list_layers(&state, &lib, "pinned");
+        assert!(pinned.iter().any(|row| row.id == "a" && row.pinned));
+        assert!(!pinned.iter().any(|row| row.id == "b"));
 
         let none = list_layers(&state, &lib, "no-such-layer");
         assert!(none.is_empty());

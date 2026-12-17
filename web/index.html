@@ -563,6 +563,28 @@
           <span id="layout-badge" hidden></span>
         </div>
         <div id="layout-list" role="group" aria-label="Layout presets"></div>
+        <div id="layout-rules">
+          <div class="layout-rules-head">
+            <span>Pins &amp; rules</span>
+            <button type="button" id="layout-pin-btn" hidden>Pin</button>
+          </div>
+          <div id="layout-rule-actions" hidden>
+            <button type="button" data-constraint-kind="left_of">
+              Left of
+            </button>
+            <button type="button" data-constraint-kind="above">Above</button>
+            <button type="button" data-constraint-kind="same_row">
+              Same row
+            </button>
+            <button type="button" data-constraint-kind="same_column">
+              Same col
+            </button>
+            <button type="button" data-constraint-kind="relative_offset">
+              Keep offset
+            </button>
+          </div>
+          <div id="layout-constraints-list"></div>
+        </div>
         <p id="layout-note">Choose a layout to preview live</p>
         <div class="layout-actions">
           <button type="button" id="layout-cancel">Cancel</button>
