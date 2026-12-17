@@ -43,7 +43,7 @@ pub(super) fn arrange_all(s: &mut FlowState) {
     fit(s);
 }
 
-fn constrained(a: FlowPoint, b: FlowPoint, tool: &str, shift: bool) -> FlowPoint {
+pub(crate) fn constrained(a: FlowPoint, b: FlowPoint, tool: &str, shift: bool) -> FlowPoint {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     if !shift || dx.hypot(dy) < 5. {
         return b;
@@ -110,10 +110,14 @@ pub(crate) enum LinkDrop {
 }
 
 fn link_drop(s: &FlowState, a: FlowPoint, b: FlowPoint) -> LinkDrop {
+    link_drop_at_zoom(s, a, b, s.viewport.zoom)
+}
+
+pub(crate) fn link_drop_at_zoom(s: &FlowState, a: FlowPoint, b: FlowPoint, zoom: f32) -> LinkDrop {
     let Some(source) = node_at(s, a, 0.) else {
         return LinkDrop::Loose;
     };
-    target_drop(s, source, b)
+    target_at_zoom(s, source, b, zoom)
 }
 pub(super) fn target_drop(s: &FlowState, source: SharedString, b: FlowPoint) -> LinkDrop {
     target_at_zoom(s, source, b, s.viewport.zoom)

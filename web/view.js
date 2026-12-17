@@ -92,6 +92,14 @@ const status = (message) => ($("status").textContent = message);
 const image = (svg) =>
   `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 const rgb = (n) => `#${n.toString(16).padStart(6, "0")}`;
+const isStroke = (kind) =>
+  kind === "pencil" || kind === "arrow" || kind === "line";
+const isLinkTool = (t) => t === "arrow" || t === "line";
+const strokeLabels = {
+  pencil: "Pencil stroke",
+  arrow: "Loose arrow",
+  line: "Loose line",
+};
 
 async function request(path, method = "GET", edits, signal) {
   const options = { method, signal };
@@ -164,7 +172,7 @@ function mount(node) {
   button.dataset.id = node.id;
   button.setAttribute(
     "aria-label",
-    node.kind === "pencil" ? "Pencil stroke" : node.label || node.id,
+    strokeLabels[node.kind] ?? (node.label || node.id),
   );
   button.title = node.label;
   button.disabled = !node.draggable;
@@ -203,7 +211,7 @@ function mount(node) {
     if (node.panel)
       button.style.background = `url("${image(node.panel)}") center/100% 100% no-repeat`;
   }
-  if (node.kind === "pencil" && node.stroke_points?.length) {
+  if (isStroke(node.kind) && node.stroke_points?.length) {
     // Leave the empty area inside a loop available to shapes underneath it.
     button.classList.add("ink");
     const hit = strokeLayer();
@@ -397,7 +405,7 @@ function nodeDraft(n) {
   return {
     samples: n.samples,
     ink:
-      n.kind === "pencil" && !n.samples
+      isStroke(n.kind) && !n.samples
         ? {
             points: n.stroke_points,
             stroke: n.stroke,
@@ -429,7 +437,7 @@ function chooseTool(next) {
   if (saving || drag || conflict) return;
   clearEdge();
   tool = next;
-  if (next === "pencil" || next === "eraser") select(null);
+  if (isStroke(next) || next === "eraser") select(null);
   brushing = false;
   canvas.classList.toggle("drawing", tool !== "select");
   for (const b of tools)
@@ -490,6 +498,15 @@ function eraserTip(ink) {
   return tip;
 }
 
+const hasWholeErasables = () =>
+  graph.edges.length ||
+  graph.nodes.some((n) => n.kind === "arrow" || n.kind === "line");
+
+function clearErasing() {
+  for (const button of document.querySelectorAll(".node.erasing"))
+    button.classList.remove("erasing");
+}
+
 function applySweep({ nodes, edges }) {
   const keep = new Set(nodes);
   for (const n of graph.nodes) if (!keep.has(n)) unmount(n);
@@ -513,17 +530,39 @@ function applySweep({ nodes, edges }) {
 }
 
 function showSweep({ cuts, links, highlight }) {
+  clearErasing();
   if (!drag.released) {
+    for (const [id, parts] of Object.entries(cuts))
+      if (!parts.length) buttons.get(id)?.classList.add("erasing");
     if (highlight) {
       drawLines(highlight);
-      status(
-        `Release to erase ${links.length === 1 ? "1 connector" : `${links.length} connectors`} · Esc cancels`,
-      );
+      drag.highlighted = true;
+    } else if (drag.highlighted) {
+      drawLines(plainLines);
+      drag.highlighted = false;
     }
+    const whole = Object.values(cuts).filter((parts) => !parts.length).length;
+    if (links.length || whole) {
+      const connectors = links.length
+        ? links.length === 1
+          ? "1 connector"
+          : `${links.length} connectors`
+        : null;
+      const strokes = whole
+        ? whole === 1
+          ? "1 loose stroke"
+          : `${whole} loose strokes`
+        : null;
+      status(
+        `Release to erase ${[connectors, strokes].filter(Boolean).join(" and ")} · Esc cancels`,
+      );
+    } else controls();
     return;
   }
+  const highlighted = drag.highlighted;
   drag.ink.remove();
   drag = null;
+  if (highlighted) drawLines(plainLines);
   if (!Object.keys(cuts).length && !links.length) return controls();
   const before = { nodes: graph.nodes, edges: graph.edges };
   const nodes = before.nodes.flatMap((n) =>
@@ -667,6 +706,32 @@ function commitStroke(n) {
   redo.length = 0;
   controls();
   preview();
+}
+
+function constrainLink(a, b, shift) {
+  const dx = b.x - a.x,
+    dy = b.y - a.y;
+  const len = Math.hypot(dx, dy);
+  if (!shift || len < 5) return b;
+  const step = Math.PI / 4;
+  const angle = Math.round(Math.atan2(dy, dx) / step) * step;
+  return { x: a.x + len * Math.cos(angle), y: a.y + len * Math.sin(angle) };
+}
+
+function looseSymbol(kind, x, y, width, height, a, b) {
+  const dx = b.x - a.x,
+    dy = b.y - a.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len,
+    uy = dy / len;
+  const size = Math.min(12, len / 3);
+  const wing = (side) =>
+    `${b.x - ux * size - uy * size * side} ${b.y - uy * size + ux * size * side}`;
+  const head =
+    kind === "arrow"
+      ? `<path d="M${wing(1)} L${b.x} ${b.y} L${wing(-1)}" fill="none" stroke="#273449" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>`
+      : "";
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${x} ${y} ${width} ${height}"><path d="M${a.x} ${a.y} L${b.x} ${b.y}" fill="none" stroke="#273449" stroke-width="2.5" stroke-linecap="round"/>${head}</svg>`;
 }
 
 function shapeBox(a, b, square) {
@@ -1509,25 +1574,27 @@ function controls(message) {
         ? "File changed. Reload before saving."
         : tool === "eraser"
           ? `${changed ? "Unsaved changes · " : ""}Erase ink and connectors · Shift for whole strokes · Esc cancels`
-          : tool === "pencil"
-            ? `${changed ? "Unsaved changes · " : ""}Hold a closed loop for a shape · Esc cancels · V to select`
-            : tool !== "select"
-              ? "Click or drag to draw · Shift for equal sides · Enter to place and label · Esc to cancel"
-              : brushing
-                ? "Click shapes to paint · Esc to finish"
-                : selectedEdge && !editor
-                  ? selectedEdge.link.waypoints?.length
-                    ? "Drag an end to reconnect · Orange moves the bend · Changing route clears bends"
-                    : `${changed ? "Unsaved changes · " : ""}Enter to edit label · Esc to deselect`
-                  : selection.size === 1 && [...selection][0].kind === "pencil"
-                    ? `${changed ? "Unsaved changes · " : ""}Drag the stroke to move it · Drag a handle to resize`
-                    : branchSource() && !editor
-                      ? `${changed ? "Unsaved changes · " : ""}[ ] to change shape · Right-click an arrow to choose the next shape`
-                      : changed
-                        ? "Unsaved changes"
-                        : graph.board === "architecture"
-                          ? "Double-click a shape or connector to label it · Double-click blank space for a note"
-                          : "Drag a box or use the arrow keys to move it."),
+          : isLinkTool(tool)
+            ? `${changed ? "Unsaved changes · " : ""}Drag to connect shapes or draw a loose ${tool} · Shift for 45° steps · Esc to cancel`
+            : tool === "pencil"
+              ? `${changed ? "Unsaved changes · " : ""}Hold a closed loop for a shape · Esc cancels · V to select`
+              : tool !== "select"
+                ? "Click or drag to draw · Shift for equal sides · Enter to place and label · Esc to cancel"
+                : brushing
+                  ? "Click shapes to paint · Esc to finish"
+                  : selectedEdge && !editor
+                    ? selectedEdge.link.waypoints?.length
+                      ? "Drag an end to reconnect · Orange moves the bend · Changing route clears bends"
+                      : `${changed ? "Unsaved changes · " : ""}Enter to edit label · Esc to deselect`
+                    : selection.size === 1 && isStroke([...selection][0].kind)
+                      ? `${changed ? "Unsaved changes · " : ""}Drag the stroke to move it · Drag a handle to resize`
+                      : branchSource() && !editor
+                        ? `${changed ? "Unsaved changes · " : ""}[ ] to change shape · Right-click an arrow to choose the next shape`
+                        : changed
+                          ? "Unsaved changes"
+                          : graph.board === "architecture"
+                            ? "Double-click a shape or connector to label it · Double-click blank space for a note"
+                            : "Drag a box or use the arrow keys to move it."),
   );
 }
 
@@ -1595,7 +1662,7 @@ function renderNodes(result, applyBounds = true) {
     button.style.width = `${n.width}px`;
     button.style.height = `${n.height}px`;
     button.title = n.label;
-    if (n.kind !== "pencil") button.setAttribute("aria-label", n.label || n.id);
+    if (!isStroke(n.kind)) button.setAttribute("aria-label", n.label || n.id);
     place(n);
     const svg =
       result.symbols && Object.hasOwn(result.symbols, n.id)
@@ -1765,7 +1832,112 @@ function aim(e) {
   preview();
 }
 
-function showTarget({ state, target }) {
+function aimLink(e) {
+  if (typeof e?.clientX === "number") drag.probe.point = worldPoint(e);
+  if (e?.shiftKey !== undefined) drag.probe.shift = e.shiftKey;
+  const end = constrainLink(drag.origin, drag.probe.point, drag.probe.shift);
+  const dx = (end.x - drag.origin.x) * zoom,
+    dy = (end.y - drag.origin.y) * zoom;
+  drag.line.style.width = `${Math.hypot(dx, dy)}px`;
+  drag.line.style.transform = `rotate(${Math.atan2(dy, dx)}rad)`;
+  drag.line.hidden =
+    drag.released ||
+    Math.hypot(end.x - drag.origin.x, end.y - drag.origin.y) < 2;
+  drag.line.classList.remove("blocked");
+  for (const button of drag.targets) button.classList.remove("target");
+  drag.targets = [];
+  preview();
+}
+
+function showTarget(arrow) {
+  if (drag.tool) {
+    for (const button of drag.targets) button.classList.remove("target");
+    drag.targets = [];
+    drag.line.classList.remove("blocked");
+    if (drag.released) {
+      if (arrow.state === "attached") {
+        const edge = {
+          id: `arrow-${crypto.randomUUID()}`,
+          source: arrow.source,
+          target: arrow.target,
+          marker_end: drag.tool === "arrow" ? graph.arrowHead : "None",
+        };
+        graph.edges.push(edge);
+        undo.push({ edge });
+        redo.length = 0;
+        endArrow();
+        chooseTool("select");
+        preview();
+      } else if (arrow.state === "loose") {
+        const pad =
+          drag.tool === "arrow"
+            ? graph.pencil.arrowPadding
+            : graph.pencil.padding;
+        const a = drag.origin,
+          b = arrow.end;
+        const x = Math.min(a.x, b.x) - pad,
+          y = Math.min(a.y, b.y) - pad;
+        const width = Math.abs(b.x - a.x) + 2 * pad,
+          height = Math.abs(b.y - a.y) + 2 * pad;
+        const toolKind = drag.tool;
+        const n = {
+          id: `stroke-${crypto.randomUUID()}`,
+          kind: toolKind,
+          samples: [a, b],
+          stroke_points: [
+            { x: (a.x - x) / width, y: (a.y - y) / height },
+            { x: (b.x - x) / width, y: (b.y - y) / height },
+          ],
+          x,
+          y,
+          width,
+          height,
+          z: 0,
+          label: "",
+          draggable: true,
+          connectable: false,
+          resize: { minWidth: 8, minHeight: 8 },
+          sketch: graph.shapes.rectangle.appearance.sketch,
+          symbol: looseSymbol(toolKind, x, y, width, height, a, b),
+        };
+        endArrow();
+        chooseTool("select");
+        commitStroke(n);
+      } else if (arrow.state === "blocked") {
+        endArrow();
+        controls("Choose a different shape");
+      } else {
+        endArrow();
+        controls();
+      }
+      return;
+    }
+    if (arrow.state === "attached") {
+      drag.line.hidden = true;
+      for (const id of [arrow.source, arrow.target]) {
+        const button = buttons.get(id);
+        if (button) {
+          button.classList.add("target");
+          drag.targets.push(button);
+        }
+      }
+      status("Release to connect shapes · Esc to cancel");
+    } else if (arrow.state === "blocked") {
+      drag.line.hidden = false;
+      drag.line.classList.add("blocked");
+      status("Choose a different shape · Esc to cancel");
+    } else if (arrow.state === "loose") {
+      drag.line.hidden = false;
+      drag.line.classList.remove("blocked");
+      status(`Release to draw a loose ${drag.tool} · Esc to cancel`);
+    } else {
+      drag.line.hidden = true;
+      drag.line.classList.remove("blocked");
+      controls();
+    }
+    return;
+  }
+  const { state, target } = arrow;
   if (drag.released) {
     const reconnect = drag.probe.reconnect;
     if (target && reconnect) {
@@ -1802,6 +1974,7 @@ function showTarget({ state, target }) {
 
 function endArrow() {
   drag.target?.classList.remove("target");
+  for (const button of drag.targets ?? []) button.classList.remove("target");
   drag.line.remove();
   drag = null;
   controls();
@@ -1905,7 +2078,36 @@ canvas.onpointerdown = (e) => {
     if (tool === "eraser") drag.eraser = eraserTip(ink);
     sampleInk(e);
     controls();
-    if (drag.eraser && graph.edges.length) preview();
+    if (drag.eraser && hasWholeErasables()) preview();
+    return;
+  }
+  if (isLinkTool(tool) && !conflict) {
+    e.preventDefault();
+    const line = document.createElement("div");
+    line.id = "arrow-preview";
+    line.classList.toggle("plain", tool === "line");
+    line.hidden = true;
+    const box = canvas.getBoundingClientRect();
+    const start = worldPoint(e);
+    const anchor = {
+      x: box.left + tx + start.x * zoom,
+      y: box.top + ty + start.y * zoom,
+    };
+    line.style.left = `${anchor.x - box.left}px`;
+    line.style.top = `${anchor.y - box.top}px`;
+    canvas.append(line);
+    canvas.setPointerCapture(e.pointerId);
+    drag = {
+      id: e.pointerId,
+      line,
+      tool,
+      origin: start,
+      start: { x: e.clientX, y: e.clientY },
+      anchor,
+      targets: [],
+      probe: { start, point: start, zoom, tool, shift: e.shiftKey },
+    };
+    controls();
     return;
   }
   if (tool !== "select" && !conflict) {
@@ -2016,11 +2218,12 @@ canvas.onpointermove = (e) => {
     for (const sample of e.getCoalescedEvents?.() ?? []) sampleInk(sample);
     sampleInk(e);
     if (!drag.eraser) checkPause(e);
-    else if (graph.edges.length) preview();
+    else if (hasWholeErasables()) preview();
     return;
   }
   if (drag.bend != null) return moveBend(e);
   if (drag.probe) {
+    if (drag.tool) return aimLink(e);
     if (
       !drag.released &&
       (drag.probe.point ||
@@ -2060,7 +2263,9 @@ function finish(cancel, split) {
     return;
   }
   if (drag.probe) {
+    const wasLinkTool = Boolean(drag.tool);
     endArrow();
+    if (wasLinkTool) chooseTool("select");
     preview();
     return;
   }
@@ -2068,6 +2273,7 @@ function finish(cancel, split) {
   if (current.outlined) showInsertion(null);
   drag = null;
   if (current.eraser) {
+    clearErasing();
     current.ink.remove();
     connections(plainLines);
     controls();
@@ -2134,6 +2340,11 @@ canvas.onpointerup = (e) => {
       return;
     }
     if (drag.probe) {
+      if (drag.tool) {
+        drag.released = true;
+        aimLink(e);
+        return;
+      }
       if (
         !drag.probe.point &&
         Math.hypot(e.clientX - drag.start.x, e.clientY - drag.start.y) < 4
@@ -2185,7 +2396,13 @@ canvas.addEventListener(
   { passive: false },
 );
 function bypass(e) {
-  if (e.key !== "Alt" || !drag || drag.released || e.repeat) return;
+  if (!drag || drag.released || e.repeat) return;
+  if (drag.tool && e.key === "Shift") {
+    drag.probe.shift = e.shiftKey;
+    aimLink();
+    return;
+  }
+  if (e.key !== "Alt") return;
   if (drag.ink && !drag.eraser) return showRecognition(e.altKey);
   if (!drag.candidate) return;
   drag.insert = e.altKey ? null : drag.candidate;

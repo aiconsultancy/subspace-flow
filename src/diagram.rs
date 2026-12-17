@@ -132,7 +132,7 @@ impl EraseProbe {
             if !ink::editable(n)
                 || !n.deletable
                 || n.parent_id.is_some()
-                || !browser_node(&n.id, "pencil")
+                || !browser_node(&n.id, kind(n))
                 || state
                     .edges
                     .iter()
@@ -229,9 +229,13 @@ struct Arrow {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Probe {
-    source: String,
+    source: Option<String>,
+    start: Option<FlowPoint>,
     point: FlowPoint,
     zoom: f32,
+    tool: Option<String>,
+    #[serde(default)]
+    shift: bool,
     reconnect: Option<Reconnect>,
 }
 
@@ -300,7 +304,7 @@ struct SavedInk {
 }
 
 fn browser_node(id: &str, kind: &str) -> bool {
-    if kind == "pencil" {
+    if ink::is_stroke(kind) {
         return id.starts_with("ink-") || id.starts_with("stroke-");
     }
     if kind == "text" {
@@ -388,6 +392,13 @@ impl Diagram {
         }
         let s = &mut self.state;
         if let Some(reconnect) = probe.reconnect {
+            if probe.source.is_none()
+                || probe.start.is_some()
+                || probe.tool.is_some()
+                || probe.shift
+            {
+                return Err("Invalid connection preview".into());
+            }
             let index = s
                 .edges
                 .iter()
@@ -414,15 +425,45 @@ impl Diagram {
             edge.target = candidate.target;
             return Ok(json!({"state":"attached","target":node}));
         }
-        let drop = tools::target_at_zoom(s, probe.source.into(), probe.point, probe.zoom);
-        match drop {
-            LinkDrop::Loose => Ok(json!({"state":"loose"})),
+        if let Some(source) = probe.source {
+            if probe.start.is_some() || probe.tool.is_some() || probe.shift {
+                return Err("Invalid connection preview".into());
+            }
+            let drop = tools::target_at_zoom(s, source.into(), probe.point, probe.zoom);
+            return match drop {
+                LinkDrop::Loose => Ok(json!({"state":"loose"})),
+                LinkDrop::Attached(c) if s.edges.len() < 5000 => {
+                    let id = s.unique_id("preview");
+                    tools::append_link(s, &c, id, true);
+                    Ok(json!({"state":"attached","target":c.target}))
+                }
+                _ => Ok(json!({"state":"blocked"})),
+            };
+        }
+        let Some(start) = probe.start else {
+            return Err("Invalid connection preview".into());
+        };
+        let Some(tool) = probe.tool.as_deref() else {
+            return Err("Invalid connection preview".into());
+        };
+        if !matches!(tool, "arrow" | "line") || !valid_position(start) {
+            return Err("Invalid connection preview".into());
+        }
+        let end = tools::constrained(start, probe.point, tool, probe.shift);
+        match tools::link_drop_at_zoom(s, start, end, probe.zoom) {
+            LinkDrop::Loose => {
+                if (end.x - start.x).hypot(end.y - start.y) < 2. {
+                    Ok(json!({"state":"short","end":end}))
+                } else {
+                    Ok(json!({"state":"loose","end":end}))
+                }
+            }
             LinkDrop::Attached(c) if s.edges.len() < 5000 => {
                 let id = s.unique_id("preview");
-                tools::append_link(s, &c, id, true);
-                Ok(json!({"state":"attached","target":c.target}))
+                tools::append_link(s, &c, id, tool == "arrow");
+                Ok(json!({"state":"attached","source":c.source,"target":c.target,"end":end}))
             }
-            _ => Ok(json!({"state":"blocked"})),
+            _ => Ok(json!({"state":"blocked","end":end})),
         }
     }
 
@@ -716,7 +757,7 @@ impl Diagram {
                 return Err("Invalid or duplicate node".into());
             }
             let [w, h] = draft.size;
-            if draft.kind == "pencil" {
+            if ink::is_stroke(&draft.kind) {
                 let samples = match (&draft.samples, &draft.ink) {
                     (Some(samples), None) => samples,
                     (None, Some(saved))
@@ -727,7 +768,7 @@ impl Diagram {
                     {
                         &saved.points
                     }
-                    _ => return Err("Expected samples or normalised pencil ink".into()),
+                    _ => return Err("Expected samples or normalised stroke ink".into()),
                 };
                 if !(2..=ink::MAX_POINTS).contains(&samples.len())
                     || !samples.iter().copied().all(valid_position)
@@ -737,12 +778,19 @@ impl Diagram {
                     || w < 8.
                     || h < 8.
                 {
-                    return Err("Invalid pencil stroke".into());
+                    return Err("Invalid stroke".into());
+                }
+                if draft.samples.is_some()
+                    && draft.kind != "pencil"
+                    && (samples.len() != 2
+                        || (samples[1].x - samples[0].x).hypot(samples[1].y - samples[0].y) < 2.)
+                {
+                    return Err("Invalid stroke".into());
                 }
                 if let Some(saved) = &draft.ink {
                     let mut node = ink::normalized(
                         &draft.id,
-                        "pencil",
+                        &draft.kind,
                         draft.position,
                         draft.size,
                         saved.points.clone(),
@@ -753,7 +801,7 @@ impl Diagram {
                     node.selected = saved.selected;
                     restored.push((saved.index, node));
                 } else {
-                    let mut node = ink::stroke(&draft.id, "pencil", samples)
+                    let mut node = ink::stroke(&draft.id, &draft.kind, samples)
                         .size(w, h)
                         .sketch(draft.sketch);
                     node.position = draft.position;
@@ -762,7 +810,7 @@ impl Diagram {
                 continue;
             }
             if draft.samples.is_some() || draft.ink.is_some() {
-                return Err("Only pencil strokes accept samples".into());
+                return Err("Only strokes accept samples".into());
             }
             let mut node = card(&draft.id, &draft.text, &draft.kind)
                 .size(w, h)
@@ -948,7 +996,8 @@ impl Diagram {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spaces::architecture::formats::card;
+    use crate::{spaces::architecture::formats::card, web::scene};
+    use gpui_flow::FlowNode;
 
     #[test]
     fn eraser_splits_resized_native_ink_and_restores_it_in_place() {
@@ -1522,5 +1571,447 @@ mod tests {
         restore.sizes.insert("note".into(), [110., 44.]);
         diagram.apply_layout(restore).unwrap();
         assert_eq!(diagram.state.nodes[1], original[1]);
+    }
+
+    fn shape(id: &str, x: f32, y: f32) -> gpui_flow::FlowNode {
+        let mut node = card(id, id, "rectangle");
+        node.position = FlowPoint::new(x, y);
+        node
+    }
+
+    fn diagram_with(nodes: Vec<gpui_flow::FlowNode>, edges: Vec<gpui_flow::FlowEdge>) -> Diagram {
+        let saved = Drawing::snapshot(&FlowState::new(nodes, edges), &Library::new())
+            .encode()
+            .unwrap();
+        Diagram::decode(Board::Architecture, saved.as_bytes()).unwrap()
+    }
+
+    fn preview(diagram: &mut Diagram, value: Value) -> Result<Value, String> {
+        let probe: Probe = serde_json::from_value(value).unwrap();
+        diagram.preview_arrow(probe)
+    }
+
+    #[test]
+    fn arrow_and_line_preview_handles_attachment_loose_blocked_and_short_drops() {
+        let nodes = || vec![shape("a", 0., 0.), shape("b", 300., 0.)];
+
+        let mut d = diagram_with(nodes(), vec![]);
+        assert_eq!(
+            preview(
+                &mut d,
+                json!({"start":{"x":10,"y":10},"point":{"x":296,"y":10},"zoom":2.,"tool":"arrow"})
+            )
+            .unwrap(),
+            json!({"state":"attached","source":"a","target":"b","end":{"x":296.,"y":10.}})
+        );
+        assert_eq!(d.state.edges.len(), 1);
+        assert_eq!(d.state.edges[0].source, "a");
+        assert_eq!(d.state.edges[0].target, "b");
+        assert_eq!(
+            d.state.edges[0].marker_end,
+            gpui_flow::MarkerType::ArrowClosed
+        );
+
+        let mut d = diagram_with(nodes(), vec![]);
+        assert_eq!(
+            preview(
+                &mut d,
+                json!({"start":{"x":10,"y":10},"point":{"x":296,"y":10},"zoom":2.,"tool":"line"})
+            )
+            .unwrap(),
+            json!({"state":"attached","source":"a","target":"b","end":{"x":296.,"y":10.}})
+        );
+        assert_eq!(d.state.edges.len(), 1);
+        assert_eq!(d.state.edges[0].marker_end, gpui_flow::MarkerType::None);
+
+        for (point_x, zoom, state) in [
+            (296., 2., "attached"),
+            (294., 2., "loose"),
+            (296., 4., "loose"),
+            (292., 1., "attached"),
+        ] {
+            let mut d = diagram_with(nodes(), vec![]);
+            let result = preview(
+                &mut d,
+                json!({"start":{"x":10,"y":10},"point":{"x":point_x,"y":10},"zoom":zoom,"tool":"arrow"}),
+            )
+            .unwrap();
+            assert_eq!(result["state"], state, "x={point_x} zoom={zoom}");
+        }
+
+        let mut d = diagram_with(nodes(), vec![]);
+        assert_eq!(
+            preview(
+                &mut d,
+                json!({"start":{"x":10,"y":10},"point":{"x":20,"y":20},"zoom":1.,"tool":"arrow"})
+            )
+            .unwrap(),
+            json!({"state":"blocked","end":{"x":20.,"y":20.}})
+        );
+        assert!(d.state.edges.is_empty());
+
+        let mut d = diagram_with(nodes(), vec![gpui_flow::FlowEdge::new("link", "a", "b")]);
+        assert_eq!(
+            preview(
+                &mut d,
+                json!({"start":{"x":10,"y":10},"point":{"x":350,"y":20},"zoom":1.,"tool":"arrow"})
+            )
+            .unwrap(),
+            json!({"state":"blocked","end":{"x":350.,"y":20.}})
+        );
+
+        let mut d = diagram_with(nodes(), vec![]);
+        assert_eq!(
+            preview(
+                &mut d,
+                json!({"start":{"x":50,"y":-50},"point":{"x":350,"y":20},"zoom":1.,"tool":"arrow"})
+            )
+            .unwrap(),
+            json!({"state":"loose","end":{"x":350.,"y":20.}})
+        );
+        assert!(d.state.edges.is_empty());
+
+        let mut d = diagram_with(nodes(), vec![]);
+        assert_eq!(
+            preview(
+                &mut d,
+                json!({"start":{"x":10,"y":10},"point":{"x":250,"y":10},"zoom":1.,"tool":"line"})
+            )
+            .unwrap(),
+            json!({"state":"loose","end":{"x":250.,"y":10.}})
+        );
+
+        let mut d = diagram_with(nodes(), vec![]);
+        assert_eq!(
+            preview(
+                &mut d,
+                json!({"start":{"x":50,"y":-50},"point":{"x":51,"y":-50},"zoom":1.,"tool":"arrow"})
+            )
+            .unwrap(),
+            json!({"state":"short","end":{"x":51.,"y":-50.}})
+        );
+    }
+
+    #[test]
+    fn arrow_and_line_preview_applies_shift_constraint() {
+        let mut d = diagram_with(vec![shape("a", 0., 0.), shape("b", 300., 300.)], vec![]);
+        assert_eq!(
+            preview(
+                &mut d,
+                json!({"start":{"x":10,"y":10},"point":{"x":330,"y":250},"zoom":1.,"tool":"arrow","shift":false})
+            )
+            .unwrap()["state"],
+            "loose"
+        );
+        let attached = preview(
+            &mut d,
+            json!({"start":{"x":10,"y":10},"point":{"x":330,"y":250},"zoom":1.,"tool":"arrow","shift":true}),
+        )
+        .unwrap();
+        assert_eq!(attached["state"], "attached");
+        assert_eq!(attached["source"], "a");
+        assert_eq!(attached["target"], "b");
+        let expected = 10. + 400. / 2f32.sqrt();
+        let (x, y) = (
+            attached["end"]["x"].as_f64().unwrap(),
+            attached["end"]["y"].as_f64().unwrap(),
+        );
+        assert!((x - f64::from(expected)).abs() < 1e-3);
+        assert!((y - f64::from(expected)).abs() < 1e-3);
+
+        let mut d = diagram_with(vec![shape("a", 0., 0.), shape("b", 300., 150.)], vec![]);
+        assert_eq!(
+            preview(
+                &mut d,
+                json!({"start":{"x":10,"y":10},"point":{"x":330,"y":230},"zoom":1.,"tool":"line"})
+            )
+            .unwrap()["target"],
+            "b"
+        );
+        let loose = preview(
+            &mut d,
+            json!({"start":{"x":10,"y":10},"point":{"x":330,"y":230},"zoom":1.,"tool":"line","shift":true}),
+        )
+        .unwrap();
+        assert_eq!(loose["state"], "loose");
+        let end = &loose["end"];
+        assert!(end["x"].as_f64().unwrap() > 284. && end["x"].as_f64().unwrap() < 285.);
+    }
+
+    #[test]
+    fn connection_preview_preserves_drag_and_reconnect_modes_and_rejects_mixed_probes() {
+        let nodes = || vec![shape("a", 0., 0.), shape("b", 300., 0.)];
+        let mut d = diagram_with(nodes(), vec![]);
+        assert_eq!(
+            preview(
+                &mut d,
+                json!({"source":"a","point":{"x":350,"y":20},"zoom":1.})
+            )
+            .unwrap(),
+            json!({"state":"attached","target":"b"})
+        );
+        assert_eq!(d.state.edges.len(), 1);
+        assert_eq!(
+            d.state.edges[0].marker_end,
+            gpui_flow::MarkerType::ArrowClosed
+        );
+        assert_eq!(
+            preview(
+                &mut d,
+                json!({"source":"a","point":{"x":250,"y":200},"zoom":1.})
+            )
+            .unwrap(),
+            json!({"state":"loose"})
+        );
+        assert_eq!(
+            preview(
+                &mut d,
+                json!({"source":"a","point":{"x":20,"y":20},"zoom":1.})
+            )
+            .unwrap(),
+            json!({"state":"blocked"})
+        );
+        for bad in [
+            json!({"source":"a","start":{"x":10,"y":10},"point":{"x":350,"y":20},"zoom":1.}),
+            json!({"source":"a","point":{"x":350,"y":20},"zoom":1.,"tool":"arrow"}),
+            json!({"source":"a","point":{"x":350,"y":20},"zoom":1.,"shift":true}),
+            json!({"start":{"x":10,"y":10},"point":{"x":350,"y":20},"zoom":1.}),
+            json!({"start":{"x":10,"y":10},"point":{"x":350,"y":20},"zoom":1.,"tool":"pencil"}),
+            json!({"start":{"x":10,"y":10},"point":{"x":350,"y":20},"zoom":1.,"tool":"rectangle"}),
+            json!({"start":{"x":1e8,"y":10},"point":{"x":350,"y":20},"zoom":1.,"tool":"arrow"}),
+            json!({"point":{"x":350,"y":20},"zoom":1.}),
+            json!({"start":{"x":10,"y":10},"point":{"x":350,"y":20},"zoom":0.,"tool":"arrow"}),
+        ] {
+            assert!(preview(&mut d, bad).is_err());
+        }
+
+        let mut d = diagram_with(
+            vec![
+                shape("a", 0., 0.),
+                shape("b", 300., 0.),
+                shape("c", 600., 0.),
+            ],
+            vec![gpui_flow::FlowEdge::new("link", "a", "b")],
+        );
+        assert_eq!(
+            preview(
+                &mut d,
+                json!({"source":"a","point":{"x":650,"y":20},"zoom":1.,"reconnect":{"id":"link","end":"target"}})
+            )
+            .unwrap(),
+            json!({"state":"attached","target":"c"})
+        );
+        assert_eq!(d.state.edges[0].target, "c");
+        assert_eq!(
+            preview(
+                &mut d,
+                json!({"source":"c","point":{"x":100,"y":200},"zoom":1.,"reconnect":{"id":"link","end":"source"}})
+            )
+            .unwrap(),
+            json!({"state":"loose"})
+        );
+        assert_eq!(
+            preview(
+                &mut d,
+                json!({"source":"a","point":{"x":20,"y":20},"zoom":1.,"reconnect":{"id":"link","end":"target"}})
+            )
+            .unwrap(),
+            json!({"state":"blocked"})
+        );
+        for bad in [
+            json!({"point":{"x":650,"y":20},"zoom":1.,"reconnect":{"id":"link","end":"target"}}),
+            json!({"source":"a","start":{"x":10,"y":10},"point":{"x":650,"y":20},"zoom":1.,"reconnect":{"id":"link","end":"target"}}),
+            json!({"source":"a","point":{"x":650,"y":20},"zoom":1.,"tool":"arrow","reconnect":{"id":"link","end":"target"}}),
+            json!({"source":"a","point":{"x":650,"y":20},"zoom":1.,"shift":true,"reconnect":{"id":"link","end":"target"}}),
+        ] {
+            assert!(preview(&mut d, bad).is_err());
+        }
+    }
+
+    #[test]
+    fn loose_arrow_and_line_creation_validates_input_and_exposes_browser_metadata() {
+        let mut d = diagram_with(vec![], vec![]);
+        let batch = |kind: &str, id: &str, samples: Value| -> Layout {
+            serde_json::from_value(json!({"revision":"test","positions":{},"add_nodes":[{
+                "kind":kind,"id":id,"text":"","sketch":false,
+                "position":{"x":0,"y":0},"size":[32,32],"samples":samples
+            }]}))
+            .unwrap()
+        };
+        for (kind, id, samples) in [
+            ("arrow", "ink-arrow", json!([{"x":0,"y":0}])),
+            ("arrow", "ink-arrow", json!([{"x":0,"y":0},{"x":1,"y":0}])),
+            (
+                "line",
+                "stroke-line",
+                json!([{"x":0,"y":0},{"x":10,"y":0},{"x":20,"y":0}]),
+            ),
+            ("line", "stroke-line", json!([{"x":0,"y":0},{"x":1,"y":1}])),
+            ("arrow", "arrow-one", json!([{"x":0,"y":0},{"x":100,"y":0}])),
+            ("line", "web-one", json!([{"x":0,"y":0},{"x":100,"y":0}])),
+        ] {
+            assert!(d.apply_layout(batch(kind, id, samples)).is_err());
+            assert!(d.state.nodes.is_empty());
+        }
+
+        let arrow_samples = [FlowPoint::new(100., 100.), FlowPoint::new(200., 100.)];
+        let line_samples = [FlowPoint::new(100., 200.), FlowPoint::new(200., 200.)];
+        let layout: Layout = serde_json::from_value(json!({
+            "revision":"test","positions":{},
+            "add_nodes":[
+                {"kind":"arrow","id":"ink-arrow","text":"","sketch":true,
+                    "position":{"x":90,"y":90},"size":[120,20],"samples":arrow_samples},
+                {"kind":"line","id":"stroke-line","text":"","sketch":false,
+                    "position":{"x":96,"y":196},"size":[108,8],"samples":line_samples}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(d.apply_layout(layout).unwrap(), [0, 1]);
+        assert_eq!(
+            d.state.nodes[0],
+            ink::stroke("ink-arrow", "arrow", &arrow_samples).sketch(true)
+        );
+        assert_eq!(
+            d.state.nodes[1],
+            ink::stroke("stroke-line", "line", &line_samples).sketch(false)
+        );
+
+        let scene = scene::describe(&d, "ink");
+        assert_eq!(scene["pencil"]["arrowPadding"], json!(10.));
+        for index in 0..2 {
+            let node = &scene["nodes"][index];
+            assert_eq!(node["selected"], json!(false));
+            assert_eq!(node["resize"]["minWidth"], json!(8.));
+            assert_eq!(node["resize"]["minHeight"], json!(8.));
+        }
+        let path = |node: &Value| {
+            let svg = node["symbol"].as_str().unwrap();
+            let start = svg.find("d=\"").unwrap() + 3;
+            let end = svg[start..].find('"').unwrap() + start;
+            svg[start..end].to_owned()
+        };
+        assert!(path(&scene["nodes"][0]).contains('l'));
+        assert!(!path(&scene["nodes"][1]).contains('l'));
+    }
+
+    #[test]
+    fn loose_arrow_and_line_move_resize_and_erase_whole_without_splitting() {
+        let point = FlowPoint::new;
+        let arrow = ink::stroke(
+            "ink-arrow",
+            "arrow",
+            &[point(100., 100.), point(200., 100.)],
+        )
+        .sketch(true)
+        .stroke_color(0x902152)
+        .z_index(3);
+        let line = ink::stroke(
+            "stroke-line",
+            "line",
+            &[point(100., 200.), point(200., 200.)],
+        )
+        .stroke_color(0x1290ab)
+        .z_index(1);
+        let mut d = diagram_with(vec![arrow.clone(), line.clone()], vec![]);
+        let edit: Layout = serde_json::from_value(json!({
+            "revision":"test",
+            "positions":{"ink-arrow":{"x":40,"y":50},"stroke-line":{"x":10,"y":20}},
+            "sizes":{"ink-arrow":[240,80],"stroke-line":[220,40]}
+        }))
+        .unwrap();
+        assert_eq!(d.apply_layout(edit).unwrap(), [0, 1]);
+        let moved_arrow = &d.state.nodes[0];
+        let moved_line = &d.state.nodes[1];
+        assert_eq!(moved_arrow.dimensions(), (240., 80.));
+        assert_eq!(moved_arrow.position, FlowPoint::new(40., 50.));
+        assert_eq!(moved_arrow.stroke_points, arrow.stroke_points);
+        assert_eq!(moved_line.dimensions(), (220., 40.));
+        assert_eq!(moved_line.position, FlowPoint::new(10., 20.));
+        assert_eq!(moved_line.stroke_points, line.stroke_points);
+
+        let cuts = |diagram: &Diagram, samples: Vec<FlowPoint>, whole: bool| {
+            EraseProbe {
+                samples,
+                zoom: 1.,
+                whole,
+            }
+            .preview(&diagram.state)
+            .unwrap()
+            .cuts
+        };
+        let arrow_sweep = vec![point(160., 85.), point(160., 95.)];
+        for whole in [false, true] {
+            let result = cuts(&d, arrow_sweep.clone(), whole);
+            assert_eq!(result.len(), 1);
+            assert_eq!(result[0].0, "ink-arrow");
+            assert!(result[0].1.is_empty());
+        }
+        let line_sweep = vec![point(100., 35.), point(100., 45.)];
+        for whole in [false, true] {
+            let result = cuts(&d, line_sweep.clone(), whole);
+            assert_eq!(result.len(), 1);
+            assert_eq!(result[0].0, "stroke-line");
+            assert!(result[0].1.is_empty());
+        }
+    }
+
+    #[test]
+    fn loose_arrow_and_line_restore_in_place_with_exact_saved_ink() {
+        let point = FlowPoint::new;
+        let arrow = ink::stroke(
+            "ink-arrow",
+            "arrow",
+            &[point(100., 100.), point(200., 100.)],
+        )
+        .sketch(true)
+        .stroke_color(0x902152)
+        .z_index(3);
+        let mut line = ink::stroke(
+            "stroke-line",
+            "line",
+            &[point(100., 200.), point(200., 200.)],
+        )
+        .sketch(false)
+        .stroke_color(0x1290ab)
+        .z_index(1);
+        line.selected = true;
+        let state = FlowState::new(vec![card("box", "Box", "rectangle"), arrow, line], vec![]);
+        let saved = Drawing::snapshot(&state, &Library::new()).encode().unwrap();
+        let mut d = Diagram::decode(Board::Architecture, saved.as_bytes()).unwrap();
+        let baseline = d.state.nodes.clone();
+        let draft = |n: &FlowNode, index: usize| {
+            json!({
+                "id":n.id,"kind":kind(n),"position":n.position,"size":n.dimensions(),
+                "text":"","sketch":n.sketch,
+                "ink":{"points":n.stroke_points,"stroke":n.stroke_color,"z":n.z_index,
+                    "index":index,"selected":n.selected}
+            })
+        };
+        let layout: Layout = serde_json::from_value(json!({
+            "revision":"test","positions":{},
+            "remove_nodes":["ink-arrow","stroke-line"],
+            "add_nodes":[draft(&d.state.nodes[2], 2), draft(&d.state.nodes[1], 1)]
+        }))
+        .unwrap();
+        assert_eq!(d.apply_layout(layout).unwrap(), [1, 2]);
+        assert_eq!(
+            d.state
+                .nodes
+                .iter()
+                .map(|n| n.id.as_ref())
+                .collect::<Vec<_>>(),
+            ["box", "ink-arrow", "stroke-line"]
+        );
+        let encoded = Drawing::snapshot(&d.state, &d.assets).encode().unwrap();
+        assert_eq!(encoded, saved);
+        let reopened = Diagram::decode(Board::Architecture, encoded.as_bytes()).unwrap();
+        assert_eq!(reopened.state.nodes, baseline);
+        assert_eq!(d.state.nodes[1].stroke_color, Some(0x902152));
+        assert_eq!(d.state.nodes[1].z_index, 3);
+        assert!(d.state.nodes[1].sketch);
+        assert_eq!(d.state.nodes[2].stroke_color, Some(0x1290ab));
+        assert_eq!(d.state.nodes[2].z_index, 1);
+        assert!(!d.state.nodes[2].sketch);
+        assert!(d.state.nodes[2].selected);
     }
 }

@@ -51,7 +51,7 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
     let mut graph = diagram.describe(name);
     if diagram.board == Board::Architecture {
         graph["shapeCycle"] = json!(CYCLE);
-        graph["pencil"] = json!({"padding":ink::PADDING,"maxPoints":ink::MAX_POINTS,"eraserRadius":eraser::RADIUS,
+        graph["pencil"] = json!({"padding":ink::PADDING,"arrowPadding":ink::ARROW_PADDING,"maxPoints":ink::MAX_POINTS,"eraserRadius":eraser::RADIUS,
             "holdMs":recognition::HOLD_MS,"slop":recognition::SLOP,
             "close":recognition::CLOSE,"minSamples":recognition::MIN_SAMPLES});
         graph["bendOffset"] = json!(crate::flow_space::BEND_OFFSET_PX);

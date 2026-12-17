@@ -1,5 +1,5 @@
 //! Loopback HTTP transport for a single document chosen by the operator.
-mod scene;
+pub(crate) mod scene;
 
 use crate::diagram::{Board, Diagram, Layout, lock};
 use http_body_util::{BodyExt, Full, Limited};
