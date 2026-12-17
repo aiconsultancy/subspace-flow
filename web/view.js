@@ -4,6 +4,7 @@ const canvas = document.querySelector("main");
 const world = $("world");
 const buttons = new Map();
 const selection = new Set();
+const focus = { on: false, revealed: false };
 // The server retains deleted connectors. Diff undo edits against the
 // connector's last saved properties, even across intervening saves.
 const removedEdges = new WeakMap();
@@ -32,7 +33,9 @@ function showGrips() {
   const bar = $("format");
   if (!bar.hidden) {
     // Keep the lower connection handle reachable on shapes near the footer.
-    const top = $("tools").offsetTop + $("tools").offsetHeight + 8;
+    const top = $("tools").hidden
+      ? 12
+      : $("tools").offsetTop + $("tools").offsetHeight + 8;
     const clearance = bar.offsetHeight + 4 * zoom + 40;
     const above =
       n &&
@@ -68,6 +71,32 @@ function showGrips() {
     g.style.left = `${tx + n.x * zoom + (dir.includes("w") ? -offset : dir.includes("e") ? w + offset : w / 2)}px`;
     g.style.top = `${ty + n.y * zoom + (dir.includes("n") ? -offset : dir.includes("s") ? h + offset : h / 2)}px`;
   }
+}
+function syncFocusChrome() {
+  $("focus").setAttribute("aria-pressed", String(focus.on));
+  $("exit-focus").hidden = !focus.on;
+  const hasTools = Boolean(graph?.shapes);
+  $("tools").hidden = !hasTools || (focus.on && !focus.revealed);
+  $("edge-cue").hidden = !(focus.on && !focus.revealed && hasTools);
+}
+function setFocus(on) {
+  if (!graph || focus.on === on) return;
+  const topBefore = canvas.getBoundingClientRect().top;
+  focus.on = on;
+  focus.revealed = false;
+  document.body.classList.toggle("focus", on);
+  syncFocusChrome();
+  const topAfter = canvas.getBoundingClientRect().top;
+  ty += topBefore - topAfter;
+  view();
+  controls();
+  canvas.focus({ preventScroll: true });
+}
+function setRevealed(on) {
+  if (!focus.on || !graph?.shapes || focus.revealed === on) return;
+  focus.revealed = on;
+  syncFocusChrome();
+  showGrips();
 }
 let copied,
   brushing = false;
@@ -1566,6 +1595,11 @@ function controls(message) {
   $("brush").textContent = brushing ? "Done" : "Brush";
   canvas.classList.toggle("painting", brushing);
   $("save").disabled = saving || conflict || !changed || Boolean(drag);
+  $("exit-focus").classList.toggle("dirty", changed && !conflict);
+  $("exit-focus").classList.toggle("conflict", conflict);
+  $("exit-focus-label").textContent = conflict
+    ? "Reload file · Exit focus"
+    : "Exit focus";
   $("undo").disabled = saving || Boolean(drag) || !undo.length;
   $("redo").disabled = saving || Boolean(drag) || !redo.length;
   status(
@@ -1984,7 +2018,7 @@ canvas.onpointerdown = (e) => {
   if (!graph || saving || drag || e.button !== 0) return;
   if (e.target === editor) return;
   editor?.blur();
-  if (e.target.closest("#format,#tools,#route")) return;
+  if (e.target.closest("#format,#tools,#route,#exit-focus")) return;
   if (e.target.dataset.bend != null && selectedEdge && !conflict) {
     const { link } = selectedEdge;
     drag = {
@@ -2390,7 +2424,7 @@ canvas.addEventListener(
       scale(
         Math.exp(-e.deltaY * 0.002),
         e.clientX,
-        e.clientY - canvas.offsetTop,
+        e.clientY - canvas.getBoundingClientRect().top,
       );
   },
   { passive: false },
@@ -2410,6 +2444,17 @@ function bypass(e) {
 }
 document.addEventListener("keydown", bypass);
 document.addEventListener("keyup", bypass);
+canvas.addEventListener("pointermove", (e) => {
+  if (!focus.on || !graph?.shapes || drag) return;
+  const y = e.clientY - canvas.getBoundingClientRect().top;
+  const limit = focus.revealed
+    ? Math.max(76, $("tools").offsetTop + $("tools").offsetHeight + 16)
+    : 18;
+  setRevealed(y >= 0 && y <= limit);
+});
+canvas.addEventListener("pointerleave", () => {
+  if (focus.revealed && !drag) setRevealed(false);
+});
 document.onkeydown = (e) => {
   if (!graph || saving) return;
   if (selectedEdge && e.key === "Enter" && !e.target.closest("button")) {
@@ -2424,7 +2469,13 @@ document.onkeydown = (e) => {
   if (e.key === "Escape") {
     if (tool !== "select") chooseTool("select");
     else if (brushing) brushing = false;
-    else select(null);
+    else if (selection.size || selectedEdge) {
+      clearEdge();
+      select(null);
+    } else if (focus.on) {
+      setFocus(false);
+      return;
+    }
     controls();
     return;
   }
@@ -2459,6 +2510,22 @@ document.onkeydown = (e) => {
       e.preventDefault();
       $(e.shiftKey ? "redo" : "undo").click();
     }
+    if (!e.altKey && !e.shiftKey && e.key === "\\") {
+      e.preventDefault();
+      if (!e.repeat) setFocus(!focus.on);
+      return;
+    }
+    return;
+  }
+  if (
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    (e.key === "f" || e.key === "F") &&
+    !e.repeat
+  ) {
+    e.preventDefault();
+    setFocus(!focus.on);
     return;
   }
   if (graph.shapes && !e.altKey && !e.shiftKey && !conflict) {
@@ -2513,6 +2580,8 @@ $("brush").onclick = () => {
 };
 $("redo").onclick = () => restore(redo, undo);
 $("save").onclick = save;
+$("focus").onclick = () => setFocus(!focus.on);
+$("exit-focus").onclick = () => setFocus(false);
 $("fit").onclick = fit;
 $("minus").onclick = () => scale(0.8);
 $("plus").onclick = () => scale(1.25);
@@ -2526,7 +2595,7 @@ window.onbeforeunload = (e) => {
 try {
   graph = await request("/api/scene");
   savedEdges = rememberEdges();
-  $("tools").hidden = !graph.shapes;
+  syncFocusChrome();
   $("board").textContent = {
     architecture: "Draw",
     mindmap: "Mind Map",

@@ -418,6 +418,19 @@ pub fn canvas_shell(
     banner: Option<AnyElement>,
     tokens: &Tokens,
 ) -> Div {
+    canvas_shell_with_chrome(flow, controls, minimap, banner, tokens, true)
+}
+
+/// Renders the standard flow canvas shell, mounting the corner chrome
+/// (zoom controls and minimap) only when `show_chrome` is true.
+pub fn canvas_shell_with_chrome(
+    flow: Entity<FlowGraph>,
+    controls: Entity<Controls>,
+    minimap: Entity<Minimap>,
+    banner: Option<AnyElement>,
+    tokens: &Tokens,
+    show_chrome: bool,
+) -> Div {
     let mut root = div()
         .flex()
         .flex_col()
@@ -438,13 +451,14 @@ pub fn canvas_shell(
         );
     }
 
-    root.child(
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .child(flow)
+    let mut canvas = div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .overflow_hidden()
+        .child(flow);
+    if show_chrome {
+        canvas = canvas
             .child(
                 div()
                     .absolute()
@@ -458,8 +472,9 @@ pub fn canvas_shell(
                     .bottom(px(16.0))
                     .right(px(16.0))
                     .child(minimap),
-            ),
-    )
+            );
+    }
+    root.child(canvas)
 }
 
 /// Compact supporting context above the unobstructed canvas.

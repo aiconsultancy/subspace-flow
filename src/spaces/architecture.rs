@@ -97,6 +97,9 @@ pub struct Architecture {
     refresh: bool,
     request: u64,
     properties: bool,
+    focus: bool,
+    dock_revealed: bool,
+    focus_panels: Option<(bool, bool)>,
 }
 
 #[derive(Clone)]
@@ -130,10 +133,28 @@ fn target(s: &FlowState) -> Option<(bool, SharedString, SharedString)> {
         .map(|e| (false, e.id.clone(), e.label.clone().unwrap_or_default()))
 }
 fn fit(s: &mut FlowState) {
+    fit_with_focus(s, false);
+}
+fn fit_with_focus(s: &mut FlowState, focus: bool) {
     let (w, h) = s.canvas_size().unwrap_or((920., 600.));
-    let dock = 68_f32.min(h / 3.);
+    let dock = if focus { 20_f32 } else { 68_f32 }.min(h / 3.);
     s.fit_view(44., w, h - dock);
     s.viewport.y += dock;
+}
+/// Edge-reveal hysteresis for the focus-mode tool dock.
+pub(super) fn reveal_dock(currently_revealed: bool, canvas_y: f32) -> bool {
+    if currently_revealed {
+        (0.0..=76.0).contains(&canvas_y)
+    } else {
+        (0.0..=18.0).contains(&canvas_y)
+    }
+}
+/// Restore the panels saved on entering focus mode, leaving current state when none exist.
+pub(super) fn restore_focus_panels(
+    current: (bool, bool),
+    saved: Option<(bool, bool)>,
+) -> (bool, bool) {
+    saved.unwrap_or(current)
 }
 fn insert(s: &mut FlowState, n: FlowNode) {
     insert_toward(s, n, direct::Direction::Right);
@@ -216,6 +237,31 @@ fn place(s: &mut FlowState, mut n: FlowNode) {
     s.rebuild_lookup();
 }
 impl Architecture {
+    fn set_focus(&mut self, on: bool, w: Option<&mut Window>, cx: &mut Context<Self>) {
+        if self.focus == on {
+            return;
+        }
+        if on {
+            self.focus_panels = Some((self.show_library, self.properties));
+            self.focus = true;
+            self.dock_revealed = false;
+            self.show_library = false;
+            self.properties = false;
+        } else {
+            self.focus = false;
+            self.dock_revealed = false;
+            let restored = restore_focus_panels(
+                (self.show_library, self.properties),
+                self.focus_panels.take(),
+            );
+            self.show_library = restored.0;
+            self.properties = restored.1;
+        }
+        if let Some(w) = w {
+            w.focus(&self.core.flow.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
     fn filter(&mut self, cx: &App) {
         let lib = self.library.borrow();
         let query = self.search.read(cx).value().to_lowercase();
@@ -252,6 +298,7 @@ impl Architecture {
         }
         self.library.borrow_mut().extend(assets);
         self.filter(cx);
+        let focus = self.focus;
         self.edit(cx, |s| {
             s.push_document_undo();
             s.set_nodes(graph.nodes);
@@ -259,7 +306,7 @@ impl Architecture {
             if native {
                 s.viewport = graph.viewport;
             } else {
-                fit(s);
+                fit_with_focus(s, focus);
             }
         });
         self.toast = if native {
@@ -690,12 +737,13 @@ impl Render for Architecture {
                 .update(cx, |input, cx| input.set_value(text, window, cx));
         }
         let t = self.core.sync_theme(cx);
-        let canvas = crate::flow_space::canvas_shell(
+        let canvas = crate::flow_space::canvas_shell_with_chrome(
             self.core.flow.clone(),
             self.core.controls.clone(),
             self.core.minimap.clone(),
             None,
             &t,
+            !self.focus,
         )
         .relative()
         .track_focus(&self.core.focus)
@@ -753,7 +801,15 @@ impl Render for Architecture {
                 }
             }),
         )
-        .on_mouse_move(cx.listener(|s, _, _, cx| {
+        .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
+            if s.focus && s.drag.is_none() {
+                let y = e.position.y.as_f32() - s.core.flow.read(cx).canvas_origin().1;
+                let revealed = reveal_dock(s.dock_revealed, y);
+                if revealed != s.dock_revealed {
+                    s.dock_revealed = revealed;
+                    cx.notify();
+                }
+            }
             let state = s.core.state.read(cx);
             let Some(resize) = &state.resize_state else {
                 return;
@@ -838,6 +894,19 @@ impl Render for Architecture {
                 }
                 return;
             }
+            if key.modifiers.platform
+                && !key.modifiers.alt
+                && !key.modifiers.control
+                && !key.modifiers.shift
+                && key.key == "\\"
+                && this.drag.is_none()
+            {
+                cx.stop_propagation();
+                if !event.is_held {
+                    this.set_focus(!this.focus, Some(w), cx);
+                }
+                return;
+            }
             // The canvas itself can hold focus instead of its graph child.
             if key.modifiers.platform
                 && key.modifiers.alt
@@ -874,6 +943,18 @@ impl Render for Architecture {
                 cx.stop_propagation();
                 return;
             }
+            if !key.modifiers.platform
+                && !key.modifiers.control
+                && !key.modifiers.alt
+                && (key.key == "f" || key.key == "F")
+                && this.drag.is_none()
+            {
+                cx.stop_propagation();
+                if !event.is_held {
+                    this.set_focus(!this.focus, Some(w), cx);
+                }
+                return;
+            }
             if key.modifiers.platform
                 || key.modifiers.control
                 || key.modifiers.alt
@@ -898,18 +979,38 @@ impl Render for Architecture {
                 cx.stop_propagation();
                 cx.notify();
             } else if key.key == "escape" {
+                let space_panning = this.space_pan;
                 this.space_pan = false;
-                this.core.state.update(cx, |st, cx| {
-                    if !st.cancel_active_gesture()
-                        && st.context_menu.take().is_none()
+                let idle = {
+                    let st = this.core.state.read(cx);
+                    !space_panning
+                        && this.drag.is_none()
+                        && st.drag_state.is_none()
+                        && st.resize_state.is_none()
+                        && st.waypoint_drag.is_none()
+                        && st.connecting.is_none()
+                        && st.pan_drag.is_none()
+                        && st.selection_box.is_none()
+                        && st.context_menu.is_none()
                         && this.tool == "select"
-                    {
-                        st.clear_selection();
-                        st.clear_focus();
-                    }
-                    cx.notify();
-                });
-                this.select_tool("select", w, cx);
+                        && !st.nodes.iter().any(|n| n.selected)
+                        && !st.edges.iter().any(|e| e.selected)
+                };
+                if idle && this.focus {
+                    this.set_focus(false, Some(w), cx);
+                } else {
+                    this.core.state.update(cx, |st, cx| {
+                        if !st.cancel_active_gesture()
+                            && st.context_menu.take().is_none()
+                            && this.tool == "select"
+                        {
+                            st.clear_selection();
+                            st.clear_focus();
+                        }
+                        cx.notify();
+                    });
+                    this.select_tool("select", w, cx);
+                }
                 cx.stop_propagation();
             } else if key.key == "enter"
                 && matches!(this.tool, "rectangle" | "diamond" | "ellipse" | "triangle")
@@ -963,7 +1064,11 @@ impl Render for Architecture {
                     .when_some(self.branch_controls(cx), |el, controls| el.child(controls))
             },
         )
-        .child(self.dock(cx))
+        .when(!self.focus || self.dock_revealed, |el| {
+            el.child(self.dock(cx))
+        })
+        .when_some(self.focus_exit(cx), |el, exit| el.child(exit))
+        .when_some(self.focus_reveal(cx), |el, reveal| el.child(reveal))
         .when_some(self.file.error.clone(), |el, message| {
             el.child(
                 div()
@@ -1044,13 +1149,16 @@ impl Render for Architecture {
                 ID,
             ))
             .when(
-                self.pane == Pane::Source || (self.show_library && (wide || !self.properties)),
+                !self.focus
+                    && (self.pane == Pane::Source
+                        || (self.show_library && (wide || !self.properties))),
                 |el| el.child(self.palette(cx)),
             )
             .child(canvas)
-            .when(self.properties && self.pane != Pane::Source, |el| {
-                el.child(self.inspector(cx))
-            })
+            .when(
+                !self.focus && self.properties && self.pane != Pane::Source,
+                |el| el.child(self.inspector(cx)),
+            )
     }
 }
 impl Dashboard for Architecture {
@@ -1220,6 +1328,9 @@ impl Dashboard for Architecture {
             installed: false,
             request: 0,
             properties: false,
+            focus: false,
+            dock_revealed: false,
+            focus_panels: None,
             packs: vec![],
             index: vec![],
             refresh: false,
@@ -1251,6 +1362,11 @@ impl Dashboard for Architecture {
                 "Shape libraries",
                 self.show_library || self.pane == Pane::Source,
                 move |s, cx| {
+                    if s.focus {
+                        s.focus = false;
+                        s.dock_revealed = false;
+                        s.focus_panels = None;
+                    }
                     if s.pane == Pane::Source {
                         s.pane = Pane::C4;
                         s.show_library = true;
@@ -1286,6 +1402,11 @@ impl Dashboard for Architecture {
                 "Show or hide properties",
                 self.properties && self.pane != Pane::Source,
                 move |s, cx| {
+                    if s.focus {
+                        s.focus = false;
+                        s.dock_revealed = false;
+                        s.focus_panels = None;
+                    }
                     if s.pane == Pane::Source {
                         s.pane = Pane::C4;
                         s.properties = true;
@@ -1297,6 +1418,23 @@ impl Dashboard for Architecture {
                     }
                     cx.notify();
                 },
+                cx,
+            ))
+            .child(tb(
+                "focus-mode",
+                if self.focus {
+                    IconName::Minimize2
+                } else {
+                    IconName::Maximize2
+                },
+                if compact { "" } else { "Focus" },
+                if self.focus {
+                    "Exit focus mode · F / Esc"
+                } else {
+                    "Focus mode · F"
+                },
+                self.focus,
+                move |s, cx| s.set_focus(!s.focus, None, cx),
                 cx,
             ))
             .into_any_element(),
@@ -1324,6 +1462,7 @@ impl Dashboard for Architecture {
                 KeyHelp::new("Enter / F2", "Edit selected label on canvas"),
                 KeyHelp::new("Shape key, Enter", "Place a shape and type its label"),
                 KeyHelp::new("⌘S / ⇧⌘S", "Save drawing / Save As"),
+                KeyHelp::new("F / ⌘\\", "Toggle focus mode"),
                 KeyHelp::new("[ / ]", "Cycle the selected basic shape backward / forward"),
                 KeyHelp::new(
                     "⌘Enter / ⌘Arrow",

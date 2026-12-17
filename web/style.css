@@ -77,6 +77,23 @@ button:disabled {
 #save:enabled:hover {
   background: #00534e;
 }
+#focus {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+#focus svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#focus:enabled:hover {
+  background: #e9f2f4;
+}
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -699,5 +716,99 @@ a {
   #status {
     font-size: 12px;
     text-align: right;
+  }
+}
+body.focus {
+  grid-template-rows: minmax(0, 1fr);
+}
+body.focus > header,
+body.focus > footer {
+  display: none;
+}
+#edge-cue {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 38px;
+  height: 3px;
+  border-radius: 999px;
+  background: #9fb0c2;
+  opacity: 0.65;
+  pointer-events: none;
+  z-index: 4;
+}
+#edge-cue[hidden] {
+  display: none;
+}
+#exit-focus {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: #fffffff2;
+  border: 1px solid #93cfc3;
+  color: #172c47;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 3px 12px #21344b1a;
+}
+#exit-focus[hidden] {
+  display: none;
+}
+#exit-focus:hover {
+  background: #e6f7f3;
+  border-color: var(--accent);
+}
+#exit-focus svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#exit-focus kbd {
+  font: 600 10px/1 system-ui;
+  color: #526479;
+  background: #eef3f7;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 2px 5px;
+}
+#exit-focus.dirty::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+#exit-focus.conflict {
+  border-color: #b84335;
+  color: #8c2318;
+}
+#exit-focus.conflict::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #b84335;
+}
+@media (max-width: 480px) {
+  #focus span {
+    display: none;
+  }
+  #exit-focus {
+    padding: 5px 9px;
+    font-size: 11px;
+  }
+  #exit-focus kbd {
+    display: none;
   }
 }

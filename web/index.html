@@ -21,6 +21,12 @@
     <strong>Subspace Diagrams</strong>
     <span id="board"></span>
     <h1 id="name">Opening…</h1>
+    <button id="focus" title="Focus mode · F" aria-pressed="false">
+      <svg aria-hidden="true" viewBox="0 0 24 24">
+        <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
+      </svg>
+      <span>Focus</span>
+    </button>
     <button id="undo" disabled>Undo</button>
     <button id="redo" disabled>Redo</button>
     <button id="save" disabled>Save</button>
@@ -105,6 +111,20 @@
         >E
       </button>
     </div>
+    <div id="edge-cue" hidden aria-hidden="true"></div>
+    <button
+      id="exit-focus"
+      type="button"
+      hidden
+      aria-label="Exit focus mode"
+      title="Exit focus mode · F or Esc"
+    >
+      <svg aria-hidden="true" viewBox="0 0 24 24">
+        <path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7" />
+      </svg>
+      <span id="exit-focus-label">Exit focus</span>
+      <kbd>Esc</kbd>
+    </button>
     <div id="bends"></div>
     <div id="endpoints" hidden>
       <span data-endpoint="source" title="Drag to change the source"></span>

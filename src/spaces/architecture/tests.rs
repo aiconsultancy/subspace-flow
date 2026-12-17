@@ -432,3 +432,36 @@ fn install_extra_packs() {
         assert_eq!(lib.len(), stencils::cached(p.key).unwrap().len());
     }
 }
+
+#[test]
+fn reveal_dock_uses_edge_trigger_and_stay_open_hysteresis() {
+    use super::reveal_dock;
+    assert!(reveal_dock(false, 0.0));
+    assert!(reveal_dock(false, 18.0));
+    assert!(!reveal_dock(false, 18.01));
+    assert!(!reveal_dock(false, 25.0));
+    assert!(!reveal_dock(false, -1.0));
+    assert!(!reveal_dock(false, 76.0));
+    assert!(reveal_dock(true, 0.0));
+    assert!(reveal_dock(true, 19.0));
+    assert!(reveal_dock(true, 25.0));
+    assert!(reveal_dock(true, 76.0));
+    assert!(!reveal_dock(true, 76.01));
+    assert!(!reveal_dock(true, 77.0));
+    assert!(!reveal_dock(true, -0.1));
+}
+
+#[test]
+fn restore_focus_panels_restores_saved_state_or_keeps_current() {
+    use super::restore_focus_panels;
+    assert_eq!(
+        restore_focus_panels((false, false), Some((true, true))),
+        (true, true)
+    );
+    assert_eq!(
+        restore_focus_panels((true, false), Some((false, true))),
+        (false, true)
+    );
+    assert_eq!(restore_focus_panels((true, true), None), (true, true));
+    assert_eq!(restore_focus_panels((false, true), None), (false, true));
+}
