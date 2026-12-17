@@ -2024,6 +2024,7 @@ impl Dashboard for Architecture {
         let width = window.viewport_size().width.as_f32();
         let compact = width < 1100.;
         let paper_label = width >= 1360.;
+        let focus_label = width >= 1340.;
         let bar = h_flex()
             .items_center()
             .gap_1()
@@ -2102,7 +2103,7 @@ impl Dashboard for Architecture {
                 } else {
                     IconName::Maximize2
                 },
-                if compact { "" } else { "Focus" },
+                if focus_label { "Focus" } else { "" },
                 if self.focus {
                     "Exit focus mode · F / Esc"
                 } else {
