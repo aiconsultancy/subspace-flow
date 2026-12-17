@@ -289,7 +289,7 @@ impl Architecture {
         let Some(n) = self.draft_text.as_ref().or_else(|| st.get_node(&id)) else {
             return;
         };
-        if !st.interactive || !n.stroke_points.is_empty() {
+        if !st.interactive || n.locked || !n.stroke_points.is_empty() {
             return;
         }
         if kind(n) == "text" {
@@ -380,6 +380,9 @@ impl Architecture {
         }
         self.edit(cx, |st| {
             let Some(n) = st.get_node(&id) else { return };
+            if n.locked {
+                return;
+            }
             let label = notes::replacement(n, &value);
             if n.label.as_ref() != label {
                 st.push_undo();
@@ -488,6 +491,7 @@ impl Architecture {
             Some(n.fill_color.unwrap_or_else(|| paint::color(kind(n))))
         };
         let id = n.id.clone();
+        let locked = !multiple && n.locked;
         let (left, top, right, bottom) = state.visible_nodes_bounds(true)?;
         let (x, y) = state.viewport.flow_to_screen(FlowPoint::new(left, top));
         let (w, h) = (right - left, bottom - top);
@@ -495,6 +499,63 @@ impl Architecture {
         let (cw, ch) = state.canvas_size()?;
         if x + w * z < 0. || x > cw || y + h * z < 0. || y > ch {
             return None;
+        }
+        if locked {
+            let width = 178.;
+            let left = (x + (w * z - width) / 2.).clamp(8., (cw - width - 12.).max(8.));
+            let above = y - 50.;
+            let below = y + h * z + 12.;
+            let top = if above > 76. && below + 48. > ch {
+                above
+            } else {
+                below.min(ch - 48.)
+            };
+            let t = flow_tokens(cx);
+            let unlock_id = id.clone();
+            return Some(
+                h_flex()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .id("selection-tools")
+                    .occlude()
+                    .items_center()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(t.line)
+                    .bg(t.surface)
+                    .shadow_md()
+                    .p_1()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .px_1()
+                            .child(Icon::new(IconName::Lock).size(px(12.)).text_color(t.muted))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.fg_strong)
+                                    .child("Locked"),
+                            ),
+                    )
+                    .child(tb(
+                        "unlock-object",
+                        IconName::LockOpen,
+                        "Unlock",
+                        "Unlock layer",
+                        false,
+                        move |s, cx| {
+                            s.edit(cx, |st| {
+                                st.toggle_node_locked(&unlock_id);
+                            });
+                        },
+                        cx,
+                    ))
+                    .into_any_element(),
+            );
         }
         let extend = source_node(state).is_some();
         let shape = !multiple && editable && formats::simple(kind(n)) && kind(n) != "text";
@@ -668,11 +729,9 @@ impl Architecture {
                         .on_click(cx.listener(move |s, _, w, cx| {
                             s.edit(cx, |st| {
                                 st.push_undo();
-                                for n in st
-                                    .nodes
-                                    .iter_mut()
-                                    .filter(|n| n.selected && !kind(n).starts_with("icon:"))
-                                {
+                                for n in st.nodes.iter_mut().filter(|n| {
+                                    n.selected && !n.locked && !kind(n).starts_with("icon:")
+                                }) {
                                     if !n.stroke_points.is_empty() || kind(n) == "Boundary" {
                                         n.stroke_color = Some(color);
                                     } else {

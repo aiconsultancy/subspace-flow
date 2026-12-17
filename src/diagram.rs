@@ -99,6 +99,14 @@ pub struct Layout {
     #[serde(default)]
     pub collapsed: BTreeMap<String, bool>,
     #[serde(default)]
+    pub user_hidden: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub locked: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub z_indices: BTreeMap<String, i32>,
+    #[serde(default)]
+    pub parents: BTreeMap<String, Option<String>>,
+    #[serde(default)]
     pub paper: Option<gpui_flow::Paper>,
     #[serde(default)]
     pub bookmarks: Option<Vec<gpui_flow::ViewportBookmark>>,
@@ -397,6 +405,7 @@ impl Diagram {
                 "z":n.z_index,"hidden":n.hidden,"draggable":n.draggable,"connectable":n.connectable,
                 "fill":n.fill_color,"stroke":n.stroke_color,"sketch":n.sketch,
                 "shape_style":n.shape_style,
+                "user_hidden":n.user_hidden,"locked":n.locked,
                 "shape":n.shape,"handles":n.handles,"stroke_points":n.stroke_points
             });
             if let Some(key) = n.node_type.as_deref()
@@ -547,6 +556,14 @@ impl Diagram {
         let paper = layout.paper.take();
         let bookmarks = layout.bookmarks.take();
         let collapsed = std::mem::take(&mut layout.collapsed);
+        let user_hidden = std::mem::take(&mut layout.user_hidden);
+        let locked = std::mem::take(&mut layout.locked);
+        let z_indices = std::mem::take(&mut layout.z_indices);
+        let parents = std::mem::take(&mut layout.parents);
+        let has_layers = !user_hidden.is_empty()
+            || !locked.is_empty()
+            || !z_indices.is_empty()
+            || !parents.is_empty();
         if paper.is_some() && self.board != Board::Architecture {
             return Err("Paper settings require a Draw document".into());
         }
@@ -558,6 +575,9 @@ impl Diagram {
         }
         if !collapsed.is_empty() && self.board != Board::Architecture {
             return Err("Boundary collapse requires a Draw document".into());
+        }
+        if has_layers && self.board != Board::Architecture {
+            return Err("Layer edits require a Draw document".into());
         }
         let has_other_edits = !layout.add_edges.is_empty()
             || !layout.restore_edges.is_empty()
@@ -579,7 +599,8 @@ impl Diagram {
             || layout.erase.is_some()
             || layout.focus_edge.is_some()
             || layout.pick_edge.is_some()
-            || !collapsed.is_empty();
+            || !collapsed.is_empty()
+            || has_layers;
         if !has_other_edits && (paper.is_some() || bookmarks.is_some()) {
             if let Some(paper) = paper {
                 self.state.paper = paper;
@@ -589,8 +610,13 @@ impl Diagram {
             }
             return Ok(Vec::new());
         }
-        let rollback =
-            (!collapsed.is_empty()).then(|| (self.state.nodes.clone(), self.state.edges.clone()));
+        let rollback = (!collapsed.is_empty() || has_layers).then(|| {
+            (
+                self.state.nodes.clone(),
+                self.state.edges.clone(),
+                self.state.isolated_layer.clone(),
+            )
+        });
         let result = if !layout.add_edges.is_empty()
             || !layout.restore_edges.is_empty()
             || !layout.remove_edges.is_empty()
@@ -640,7 +666,7 @@ impl Diagram {
                         moved.push(i);
                     }
                 }
-                let changed = self.apply_node_batch(layout)?;
+                let changed = self.apply_node_batch(layout, &locked)?;
                 if !endpoints.is_empty()
                     || moved.into_iter().any(|i| {
                         let edge = &self.state.edges[i];
@@ -779,34 +805,37 @@ impl Diagram {
             || !layout.add_nodes.is_empty()
             || !layout.remove_nodes.is_empty()
         {
-            self.apply_node_batch(layout)
+            self.apply_node_batch(layout, &locked)
         } else if !layout.positions.is_empty()
             || !layout.kinds.is_empty()
             || !layout.sizes.is_empty()
             || !layout.styles.is_empty()
             || !layout.labels.is_empty()
         {
-            self.apply_properties(layout)
-        } else if collapsed.is_empty() && paper.is_none() && bookmarks.is_none() {
+            self.apply_properties(layout, &locked)
+        } else if collapsed.is_empty() && !has_layers && paper.is_none() && bookmarks.is_none() {
             return Err("Supply edits keyed by existing node IDs".into());
         } else {
             Ok(Vec::new())
         };
         let result = result.and_then(|mut changed| {
-            if collapsed.is_empty() {
-                return Ok(changed);
-            }
-            let mut extra = apply_boundary_collapse(&mut self.state, &collapsed)?;
+            let mut extra =
+                self.apply_layer_edits(user_hidden, locked.clone(), z_indices, parents)?;
             changed.append(&mut extra);
+            if !collapsed.is_empty() {
+                let mut extra = apply_boundary_collapse(&mut self.state, &collapsed, &locked)?;
+                changed.append(&mut extra);
+            }
             changed.sort_unstable();
             changed.dedup();
             Ok(changed)
         });
         if result.is_err()
-            && let Some((nodes, edges)) = rollback
+            && let Some((nodes, edges, isolated_layer)) = rollback
         {
             self.state.nodes = nodes;
             self.state.edges = edges;
+            self.state.isolated_layer = isolated_layer;
             self.state.rebuild_lookup();
         }
         if result.is_ok() {
@@ -820,7 +849,11 @@ impl Diagram {
         result
     }
 
-    fn apply_node_batch(&mut self, mut layout: Layout) -> Result<Vec<usize>, String> {
+    fn apply_node_batch(
+        &mut self,
+        mut layout: Layout,
+        locked_overrides: &BTreeMap<String, bool>,
+    ) -> Result<Vec<usize>, String> {
         let remove = &layout.remove_nodes;
         let state = &self.state;
         if self.board != Board::Architecture
@@ -854,6 +887,13 @@ impl Diagram {
             .enumerate()
             .filter(|(_, n)| removing(&n.id))
         {
+            let locked = locked_overrides
+                .get(n.id.as_str())
+                .copied()
+                .unwrap_or(n.locked);
+            if locked {
+                return Err(format!("Layer {} is locked", n.id));
+            }
             if !browser_node(&n.id, kind(n))
                 || !(notes::editable(n) || ink::editable(n))
                 || !n.deletable
@@ -985,7 +1025,7 @@ impl Diagram {
         {
             Vec::new()
         } else {
-            self.apply_properties(layout)?
+            self.apply_properties(layout, locked_overrides)?
         };
         let nodes = &mut self.state.nodes;
         if !remove.is_empty() {
@@ -1009,7 +1049,11 @@ impl Diagram {
         Ok(changed)
     }
 
-    fn apply_properties(&mut self, layout: Layout) -> Result<Vec<usize>, String> {
+    fn apply_properties(
+        &mut self,
+        layout: Layout,
+        locked_overrides: &BTreeMap<String, bool>,
+    ) -> Result<Vec<usize>, String> {
         let mut kinds = layout.kinds;
         let mut styles = layout.styles;
         let mut labels = layout.labels;
@@ -1018,6 +1062,19 @@ impl Diagram {
         let mut positions = layout.positions;
         let mut updates = Vec::with_capacity(positions.len());
         for (index, node) in self.state.nodes.iter().enumerate() {
+            let locked = locked_overrides
+                .get(node.id.as_str())
+                .copied()
+                .unwrap_or(node.locked);
+            if locked
+                && (positions.contains_key(node.id.as_str())
+                    || styles.contains_key(node.id.as_str())
+                    || kinds.contains_key(node.id.as_str())
+                    || labels.contains_key(node.id.as_str())
+                    || sizes.contains_key(node.id.as_str()))
+            {
+                return Err(format!("Layer {} is locked", node.id));
+            }
             let style = styles.remove(node.id.as_ref());
             let next = kinds.remove(node.id.as_ref());
             if let Some(next) = &next
@@ -1111,6 +1168,306 @@ impl Diagram {
             .collect())
     }
 
+    fn apply_layer_edits(
+        &mut self,
+        user_hidden: BTreeMap<String, bool>,
+        locked: BTreeMap<String, bool>,
+        z_indices: BTreeMap<String, i32>,
+        parents: BTreeMap<String, Option<String>>,
+    ) -> Result<Vec<usize>, String> {
+        if user_hidden.is_empty() && locked.is_empty() && z_indices.is_empty() && parents.is_empty()
+        {
+            return Ok(Vec::new());
+        }
+        if self.board != Board::Architecture {
+            return Err("Layer edits require a Draw document".into());
+        }
+        {
+            let state = &self.state;
+            for id in user_hidden
+                .keys()
+                .chain(locked.keys())
+                .chain(z_indices.keys())
+                .chain(parents.keys())
+            {
+                if state.get_node(&id.as_str().into()).is_none() {
+                    return Err(format!("Unknown layer {id}"));
+                }
+            }
+            let effective_locked = |id: &str| {
+                locked
+                    .get(id)
+                    .copied()
+                    .unwrap_or_else(|| state.get_node(&id.into()).is_some_and(|n| n.locked))
+            };
+            let mut has_unlocked_z_change = false;
+            for (id, z) in &z_indices {
+                let node = state
+                    .get_node(&id.as_str().into())
+                    .ok_or_else(|| format!("Unknown layer {id}"))?;
+                if !effective_locked(id) && node.z_index != *z {
+                    has_unlocked_z_change = true;
+                }
+                if kind(node) == "Boundary" {
+                    if *z >= 0 {
+                        return Err(format!("Boundary {id} must stay on the background plane"));
+                    }
+                } else if *z < 0 {
+                    return Err(format!("Layer {id} must stay on the foreground plane"));
+                }
+            }
+            if !z_indices.is_empty() {
+                if !has_unlocked_z_change
+                    && let Some(locked_id) = z_indices.keys().find(|id| effective_locked(id))
+                {
+                    return Err(format!("Layer {locked_id} is locked"));
+                }
+                // Plane normalization may shift locked siblings' integer z values,
+                // but locked layers must keep their exact relative stacking order.
+                for bg in [false, true] {
+                    let mut before_locked: Vec<(i32, usize, &str)> = state
+                        .nodes
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, n)| {
+                            (kind(n) == "Boundary") == bg && effective_locked(n.id.as_str())
+                        })
+                        .map(|(idx, n)| (n.z_index, idx, n.id.as_str()))
+                        .collect();
+                    let mut after_locked: Vec<(i32, usize, &str)> = before_locked
+                        .iter()
+                        .map(|&(old_z, idx, id)| {
+                            (z_indices.get(id).copied().unwrap_or(old_z), idx, id)
+                        })
+                        .collect();
+                    before_locked.sort_by_key(|&(z, idx, _)| (z, idx));
+                    after_locked.sort_by_key(|&(z, idx, _)| (z, idx));
+                    let before_ids: Vec<&str> =
+                        before_locked.iter().map(|&(_, _, id)| id).collect();
+                    let after_ids: Vec<&str> = after_locked.iter().map(|&(_, _, id)| id).collect();
+                    if before_ids != after_ids {
+                        return Err("Cannot change stacking order of locked layers".into());
+                    }
+                }
+            }
+            for (id, parent) in &parents {
+                if effective_locked(id) {
+                    return Err(format!("Layer {id} is locked"));
+                }
+                let Some(parent_id) = parent else {
+                    continue;
+                };
+                if parent_id == id {
+                    return Err(format!("Layer {id} cannot contain itself"));
+                }
+                let parent_node = state
+                    .get_node(&parent_id.as_str().into())
+                    .ok_or_else(|| format!("Unknown parent boundary {parent_id}"))?;
+                if kind(parent_node) != "Boundary" {
+                    return Err(format!("Parent {parent_id} is not a boundary"));
+                }
+                let mut cursor = Some(parent_id.as_str());
+                let mut seen = HashSet::new();
+                seen.insert(id.as_str());
+                let mut depth = 0usize;
+                while let Some(pid) = cursor {
+                    if !seen.insert(pid) {
+                        return Err(format!("Parenting {id} under {parent_id} creates a cycle"));
+                    }
+                    depth += 1;
+                    if depth > 32 {
+                        return Err("Group nesting exceeds 32 levels".into());
+                    }
+                    cursor = layer_parent(state, &parents, pid);
+                }
+            }
+        }
+        let index_of: HashMap<String, usize> = self
+            .state
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| (node.id.to_string(), index))
+            .collect();
+        let before: Vec<LayerSnapshot> = self
+            .state
+            .nodes
+            .iter()
+            .map(|node| {
+                let boundary = kind(node) == "Boundary";
+                LayerSnapshot {
+                    hidden: node.hidden,
+                    user_hidden: node.user_hidden,
+                    locked: node.locked,
+                    collapsed: node.collapsed,
+                    z_index: node.z_index,
+                    parent_id: node.parent_id.clone(),
+                    dimensions: node.dimensions(),
+                    children: if boundary {
+                        self.state.boundary_descendant_count(node.id.as_str())
+                    } else {
+                        0
+                    },
+                    proxy: if boundary {
+                        self.state.boundary_proxy_edge_count(node.id.as_str())
+                    } else {
+                        0
+                    },
+                }
+            })
+            .collect();
+        for (id, hidden) in &user_hidden {
+            let Some(&index) = index_of.get(id.as_str()) else {
+                continue;
+            };
+            let node = &mut self.state.nodes[index];
+            node.user_hidden = *hidden;
+            node.hidden = *hidden;
+            if *hidden {
+                node.selected = false;
+            }
+        }
+        for (id, is_locked) in &locked {
+            if let Some(&index) = index_of.get(id.as_str()) {
+                self.state.nodes[index].locked = *is_locked;
+            }
+        }
+        for (id, z) in &z_indices {
+            if let Some(&index) = index_of.get(id.as_str()) {
+                self.state.nodes[index].z_index = *z;
+            }
+        }
+        for (id, parent) in &parents {
+            if let Some(&index) = index_of.get(id.as_str()) {
+                self.state.nodes[index].parent_id = parent.as_ref().map(Into::into);
+            }
+        }
+        for (id, parent) in &parents {
+            let Some(parent_id) = parent else {
+                continue;
+            };
+            let (Some(&child_index), Some(&parent_index)) =
+                (index_of.get(id.as_str()), index_of.get(parent_id.as_str()))
+            else {
+                continue;
+            };
+            if kind(&self.state.nodes[child_index]) == "Boundary"
+                && kind(&self.state.nodes[parent_index]) == "Boundary"
+            {
+                if self.state.nodes[child_index].z_index >= 0 {
+                    self.state.nodes[child_index].z_index = -1;
+                }
+                let child_z = self.state.nodes[child_index].z_index;
+                let mut required = child_z;
+                let mut cursor = Some(parent_index);
+                let mut seen = HashSet::new();
+                seen.insert(child_index);
+                let mut steps = 0;
+                while let Some(ancestor_index) = cursor {
+                    if steps >= 32 || !seen.insert(ancestor_index) {
+                        break;
+                    }
+                    steps += 1;
+                    if self.state.nodes[ancestor_index].z_index >= required {
+                        self.state.nodes[ancestor_index].z_index = required.saturating_sub(1);
+                    }
+                    required = self.state.nodes[ancestor_index].z_index;
+                    cursor = self.state.nodes[ancestor_index]
+                        .parent_id
+                        .as_ref()
+                        .and_then(|pid| index_of.get(pid.as_str()).copied());
+                }
+            }
+        }
+        let mut unique_parents: Vec<usize> = Vec::new();
+        for parent in parents.values().flatten() {
+            if let Some(&index) = index_of.get(parent.as_str())
+                && !unique_parents.contains(&index)
+            {
+                unique_parents.push(index);
+            }
+        }
+        for _ in 0..=32 {
+            let mut changed = false;
+            for &parent_index in &unique_parents {
+                if self.state.nodes[parent_index].collapsed {
+                    continue;
+                }
+                let parent_id_str = self.state.nodes[parent_index].id.to_string();
+                let child_indices: Vec<usize> = self
+                    .state
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, child)| child.parent_id.as_deref() == Some(parent_id_str.as_str()))
+                    .map(|(index, _)| index)
+                    .collect();
+                for child_index in child_indices {
+                    let (cpx, cpy, cw, ch) = {
+                        let child = &self.state.nodes[child_index];
+                        (
+                            child.position.x,
+                            child.position.y,
+                            child.dimensions().0,
+                            child.dimensions().1,
+                        )
+                    };
+                    let parent = &mut self.state.nodes[parent_index];
+                    let (px, py) = (parent.position.x, parent.position.y);
+                    let (pw, ph) = parent.dimensions();
+                    let desired_left = px.min(cpx - 24.0);
+                    let desired_top = py.min(cpy - 48.0);
+                    let desired_right = (px + pw).max(cpx + cw + 24.0);
+                    let desired_bottom = (py + ph).max(cpy + ch + 24.0);
+                    if desired_left != px
+                        || desired_top != py
+                        || desired_right != px + pw
+                        || desired_bottom != py + ph
+                    {
+                        parent.position = FlowPoint::new(desired_left, desired_top);
+                        parent.width = Some((desired_right - desired_left).max(0.0));
+                        parent.height = Some((desired_bottom - desired_top).max(0.0));
+                        parent.measured_width = None;
+                        parent.measured_height = None;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        self.state.sync_boundary_collapse();
+        let mut changed = Vec::new();
+        for (index, node) in self.state.nodes.iter().enumerate() {
+            let boundary = kind(node) == "Boundary";
+            let snapshot = &before[index];
+            let children = if boundary {
+                self.state.boundary_descendant_count(node.id.as_str())
+            } else {
+                0
+            };
+            let proxy = if boundary {
+                self.state.boundary_proxy_edge_count(node.id.as_str())
+            } else {
+                0
+            };
+            if node.hidden != snapshot.hidden
+                || node.user_hidden != snapshot.user_hidden
+                || node.locked != snapshot.locked
+                || node.collapsed != snapshot.collapsed
+                || node.z_index != snapshot.z_index
+                || node.parent_id != snapshot.parent_id
+                || node.dimensions() != snapshot.dimensions
+                || children != snapshot.children
+                || proxy != snapshot.proxy
+            {
+                changed.push(index);
+            }
+        }
+        Ok(changed)
+    }
+
     pub fn save(&self, path: &Path) -> Result<String, String> {
         let s = &self.state;
         let bytes = match self.board {
@@ -1124,9 +1481,36 @@ impl Diagram {
     }
 }
 
+struct LayerSnapshot {
+    hidden: bool,
+    user_hidden: bool,
+    locked: bool,
+    collapsed: bool,
+    z_index: i32,
+    parent_id: Option<gpui_flow::NodeId>,
+    dimensions: (f32, f32),
+    children: usize,
+    proxy: usize,
+}
+
+fn layer_parent<'a>(
+    state: &'a FlowState,
+    parents: &'a BTreeMap<String, Option<String>>,
+    id: &str,
+) -> Option<&'a str> {
+    if let Some(next) = parents.get(id) {
+        next.as_deref()
+    } else {
+        state
+            .get_node(&id.into())
+            .and_then(|node| node.parent_id.as_deref())
+    }
+}
+
 fn apply_boundary_collapse(
     state: &mut FlowState,
     collapsed: &BTreeMap<String, bool>,
+    locked_overrides: &BTreeMap<String, bool>,
 ) -> Result<Vec<usize>, String> {
     let before: Vec<(bool, bool, (f32, f32))> = state
         .nodes
@@ -1146,15 +1530,22 @@ fn apply_boundary_collapse(
         .collect();
     let mut entries = Vec::with_capacity(collapsed.len());
     for (id, want) in collapsed {
-        let parent_id = {
+        let (parent_id, locked) = {
             let node = state
                 .get_node(&id.as_str().into())
                 .ok_or_else(|| format!("Unknown boundary {id}"))?;
             if kind(node) != "Boundary" {
                 return Err(format!("Node {id} is not a boundary"));
             }
-            node.parent_id.clone()
+            let locked = locked_overrides
+                .get(id.as_str())
+                .copied()
+                .unwrap_or(node.locked);
+            (node.parent_id.clone(), locked)
         };
+        if locked {
+            return Err(format!("Boundary {id} is locked"));
+        }
         let mut depth = 0usize;
         let mut cursor = parent_id;
         while let Some(parent_id) = cursor {
@@ -2991,11 +3382,11 @@ Handles orders",
         assert_eq!(boundary_node["proxyCount"], json!(0));
         assert_eq!(
             scene::visibility(&diagram)["group"],
-            json!({"hidden": false, "collapsed": false, "childCount": 2, "proxyCount": 0})
+            json!({"hidden": false, "userHidden": false, "locked": false, "collapsed": false, "z": -1, "parent": null, "childCount": 2, "proxyCount": 0})
         );
         assert_eq!(
             scene::visibility(&diagram)["a"],
-            json!({"hidden": false, "collapsed": false})
+            json!({"hidden": false, "userHidden": false, "locked": false, "collapsed": false, "z": 0, "parent": "group"})
         );
         assert!(scene::highlight(&mut diagram, "external").unwrap()["endpoints"].is_object());
 
@@ -3046,10 +3437,10 @@ Handles orders",
         assert_eq!(
             scene::visibility(&diagram),
             json!({
-                "group": {"hidden": false, "collapsed": true, "childCount": 2, "proxyCount": 1},
-                "a": {"hidden": true, "collapsed": false},
-                "b": {"hidden": true, "collapsed": false},
-                "out": {"hidden": false, "collapsed": false}
+                "group": {"hidden": false, "userHidden": false, "locked": false, "collapsed": true, "z": -1, "parent": null, "childCount": 2, "proxyCount": 1},
+                "a": {"hidden": true, "userHidden": false, "locked": false, "collapsed": false, "z": 0, "parent": "group"},
+                "b": {"hidden": true, "userHidden": false, "locked": false, "collapsed": false, "z": 0, "parent": "group"},
+                "out": {"hidden": false, "userHidden": false, "locked": false, "collapsed": false, "z": 0, "parent": null}
             })
         );
         let collapsed_connections = scene::connections(&diagram);
@@ -3115,7 +3506,7 @@ Handles orders",
         );
         assert_eq!(
             scene::visibility(&reopened)["group"],
-            json!({"hidden": false, "collapsed": false, "childCount": 2, "proxyCount": 0})
+            json!({"hidden": false, "userHidden": false, "locked": false, "collapsed": false, "z": -1, "parent": null, "childCount": 2, "proxyCount": 0})
         );
         let reopened_scene = scene::describe(&reopened, "boundary");
         let boundary_node = reopened_scene["nodes"]
@@ -3224,5 +3615,215 @@ Handles orders",
             assert_eq!(error, "Boundary collapse requires a Draw document");
             assert!(other.state.nodes.is_empty());
         }
+    }
+
+    #[test]
+    fn layer_edits_apply_atomically_persist_and_enforce_locks() {
+        let mut group = card("group", "Group", "Boundary").size(420., 280.);
+        group.position = FlowPoint::new(0., 0.);
+        group.z_index = -5;
+        let mut inner = card("inner", "Inner", "Boundary").size(240., 180.);
+        inner.parent_id = Some("group".into());
+        inner.position = FlowPoint::new(30., 40.);
+        inner.z_index = -3;
+        let mut a = card("a", "Alpha", "rectangle");
+        a.position = FlowPoint::new(40., 60.);
+        let mut b = card("b", "Beta", "rectangle");
+        b.position = FlowPoint::new(300., 60.);
+        let mut c = card("c", "Gamma\nPostgreSQL", "SystemDb");
+        c.position = FlowPoint::new(700., 60.);
+        let mut diagram = diagram_with(
+            vec![group, inner, a, b, c],
+            vec![gpui_flow::FlowEdge::new("link", "a", "c")],
+        );
+        let layout = |body: Value| -> Layout {
+            let mut value = json!({"revision": "test", "positions": {}});
+            if let Some(fields) = body.as_object() {
+                for (key, item) in fields {
+                    value[key] = item.clone();
+                }
+            }
+            serde_json::from_value(value).unwrap()
+        };
+
+        let changed = diagram
+            .apply_layout(layout(json!({
+                "user_hidden": {"b": true},
+                "locked": {"a": true},
+                "z_indices": {"c": 7, "group": -8, "inner": -4},
+                "parents": {"b": "group", "c": "inner"}
+            })))
+            .unwrap();
+        assert!(changed.contains(&1));
+        assert!(changed.contains(&3));
+        let state = &diagram.state;
+        let b_node = state.get_node(&"b".into()).unwrap();
+        assert!(b_node.user_hidden && b_node.hidden);
+        assert_eq!(b_node.parent_id.as_deref(), Some("group"));
+        assert!(state.get_node(&"a".into()).unwrap().locked);
+        assert_eq!(state.get_node(&"c".into()).unwrap().z_index, 7);
+        assert_eq!(
+            state.get_node(&"c".into()).unwrap().parent_id.as_deref(),
+            Some("inner")
+        );
+        assert_eq!(state.get_node(&"group".into()).unwrap().z_index, -8);
+        assert_eq!(state.get_node(&"inner".into()).unwrap().z_index, -4);
+        assert!(state.get_node(&"group".into()).unwrap().dimensions().0 > 420.);
+
+        let described = diagram.describe("layers");
+        let described_nodes = described["nodes"].as_array().unwrap();
+        let b_json = described_nodes.iter().find(|n| n["id"] == "b").unwrap();
+        assert_eq!(b_json["user_hidden"], json!(true));
+        let a_json = described_nodes.iter().find(|n| n["id"] == "a").unwrap();
+        assert_eq!(a_json["locked"], json!(true));
+
+        let scene = scene::describe(&diagram, "layers");
+        let scene_nodes = scene["nodes"].as_array().unwrap();
+        let b_scene = scene_nodes.iter().find(|n| n["id"] == "b").unwrap();
+        assert_eq!(b_scene["userHidden"], json!(true));
+        assert_eq!(b_scene["locked"], json!(false));
+        assert!(
+            b_scene["symbol"]
+                .as_str()
+                .is_some_and(|svg| svg.contains("Beta"))
+        );
+        let a_scene = scene_nodes.iter().find(|n| n["id"] == "a").unwrap();
+        assert_eq!(a_scene["locked"], json!(true));
+        assert_eq!(a_scene["editableLabel"], json!(false));
+        assert!(a_scene["appearance"].is_null());
+        assert!(
+            a_scene["symbol"]
+                .as_str()
+                .unwrap()
+                .contains(r#"data-lock="1""#)
+        );
+        let visibility = scene::visibility(&diagram);
+        assert_eq!(
+            visibility["b"],
+            json!({"hidden": true, "userHidden": true, "locked": false, "collapsed": false, "z": 0, "parent": "group"})
+        );
+        assert_eq!(visibility["c"]["z"], json!(7));
+        assert_eq!(visibility["c"]["parent"], json!("inner"));
+
+        let mut locked_boundary = card("locked-group", "Locked group", "Boundary").locked(true);
+        locked_boundary.position = FlowPoint::new(0., 0.);
+        let boundary_svg = paint::fragment(&locked_boundary, &diagram.assets);
+        assert!(boundary_svg.contains(r#"data-lock="1""#));
+        locked_boundary.collapsed = true;
+        let collapsed_svg = paint::fragment_with_counts(&locked_boundary, &diagram.assets, 2, 1);
+        assert!(collapsed_svg.contains(r#"data-lock="1""#));
+
+        let saved = Drawing::snapshot(&diagram.state, &diagram.assets)
+            .encode()
+            .unwrap();
+        let reopened = Diagram::decode(Board::Architecture, saved.as_bytes()).unwrap();
+        let state = &reopened.state;
+        assert!(state.get_node(&"b".into()).unwrap().user_hidden);
+        assert!(state.get_node(&"b".into()).unwrap().hidden);
+        assert!(state.get_node(&"a".into()).unwrap().locked);
+        assert_eq!(state.get_node(&"c".into()).unwrap().z_index, 7);
+        assert_eq!(
+            state.get_node(&"c".into()).unwrap().parent_id.as_deref(),
+            Some("inner")
+        );
+
+        let snapshot_nodes = diagram.state.nodes.clone();
+        let snapshot_edges = diagram.state.edges.clone();
+        for bad in [
+            json!({"user_hidden": {"missing": true}}),
+            json!({"z_indices": {"a": 3}}),
+            json!({"parents": {"a": "inner"}}),
+            json!({"z_indices": {"inner": 0}}),
+            json!({"z_indices": {"c": -1}}),
+            json!({"parents": {"c": "a"}}),
+            json!({"parents": {"inner": "inner"}}),
+            json!({"parents": {"b": "missing"}}),
+            json!({"parents": {"group": "inner", "inner": "group"}}),
+            json!({"user_hidden": {"b": false}, "z_indices": {"inner": 0}}),
+            json!({"positions": {"a": {"x": 90., "y": 90.}}, "user_hidden": {"a": true}}),
+            json!({"labels": {"a": {"text": "Nope"}}}),
+            json!({"sizes": {"a": [220., 120.]}}),
+        ] {
+            assert!(
+                diagram.apply_layout(layout(bad)).is_err(),
+                "expected layer batch rejection"
+            );
+            assert_eq!(diagram.state.nodes, snapshot_nodes);
+            assert_eq!(diagram.state.edges, snapshot_edges);
+        }
+
+        diagram
+            .apply_layout(layout(json!({"locked": {"group": true}})))
+            .unwrap();
+        let locked_group_nodes = diagram.state.nodes.clone();
+        let locked_group_edges = diagram.state.edges.clone();
+        assert!(
+            diagram
+                .apply_layout(layout(json!({
+                    "collapsed": {"group": true},
+                    "user_hidden": {"c": true}
+                })))
+                .is_err()
+        );
+        assert_eq!(diagram.state.nodes, locked_group_nodes);
+        assert_eq!(diagram.state.edges, locked_group_edges);
+
+        assert!(
+            diagram
+                .apply_layout(layout(json!({
+                    "locked": {"a": false},
+                    "positions": {"a": {"x": 120., "y": 90.}}
+                })))
+                .is_ok()
+        );
+        let a = diagram.state.get_node(&"a".into()).unwrap();
+        assert!(!a.locked);
+        assert_eq!(a.position, FlowPoint::new(120., 90.));
+
+        for board in [Board::Builder, Board::Mindmap] {
+            let mut other = Diagram {
+                board,
+                state: FlowState::new(vec![card("x", "X", "rectangle")], vec![]),
+                assets: Library::new(),
+                revision: String::new(),
+            };
+            for body in [
+                json!({"user_hidden": {"x": true}}),
+                json!({"locked": {"x": true}}),
+                json!({"z_indices": {"x": 1}}),
+                json!({"parents": {"x": null}}),
+            ] {
+                let error = other.apply_layout(layout(body)).unwrap_err();
+                assert_eq!(error, "Layer edits require a Draw document");
+            }
+        }
+    }
+
+    #[test]
+    fn reparenting_boundaries_keeps_nested_z_order_and_expands_parent() {
+        let mut outer = card("outer", "Outer", "Boundary").size(240., 180.);
+        outer.position = FlowPoint::new(0., 0.);
+        outer.z_index = -1;
+        let mut inner = card("inner", "Inner", "Boundary").size(180., 120.);
+        inner.position = FlowPoint::new(500., 260.);
+        inner.z_index = -1;
+        let mut diagram = diagram_with(vec![outer, inner], vec![]);
+        let layout: Layout = serde_json::from_value(json!({
+            "revision": "test",
+            "positions": {},
+            "parents": {"inner": "outer"}
+        }))
+        .unwrap();
+        let changed = diagram.apply_layout(layout).unwrap();
+        assert!(changed.contains(&0));
+        assert!(changed.contains(&1));
+        let outer = diagram.state.get_node(&"outer".into()).unwrap();
+        let inner = diagram.state.get_node(&"inner".into()).unwrap();
+        assert_eq!(inner.parent_id.as_deref(), Some("outer"));
+        assert!(outer.z_index < inner.z_index && inner.z_index < 0);
+        assert_eq!((outer.z_index, inner.z_index), (-2, -1));
+        assert_eq!(outer.position, FlowPoint::new(0., 0.));
+        assert!(outer.dimensions().0 >= 500. + 180. + 24.);
+        assert!(outer.dimensions().1 >= 260. + 120. + 24.);
     }
 }

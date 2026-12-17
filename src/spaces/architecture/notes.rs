@@ -76,13 +76,15 @@ pub(crate) fn grow(n: &mut FlowNode) {
 }
 
 pub(crate) fn resizable(n: &FlowNode) -> bool {
-    n.resizable
+    !n.locked
+        && n.resizable
         && (super::ink::editable(n)
             || (editable(n) && (kind(n) == "text" || super::formats::simple(kind(n)))))
 }
 
 pub(crate) fn editable(n: &FlowNode) -> bool {
-    n.selectable
+    !n.locked
+        && n.selectable
         && n.draggable
         && !n.hidden
         && n.stroke_points.is_empty()

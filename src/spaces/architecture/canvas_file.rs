@@ -47,7 +47,6 @@ mod tests {
         assert!(session.dirty);
         assert!(state.undo());
         state.nodes[0].selected = true;
-        state.nodes[0].z_index += 1;
         state.viewport.zoom = 2.;
         session.refresh(&state);
         assert!(!session.dirty);
@@ -59,6 +58,81 @@ mod tests {
         state.nodes[0].width = Some(232.);
         session.refresh(&state);
         assert!(session.dirty);
+    }
+
+    #[test]
+    fn layer_edits_mark_dirty_undo_clears_dirty_and_round_trip_through_save() {
+        let boundary = card("group", "Group", "Boundary").size(420., 280.);
+        let mut a = card("a", "Alpha", "rectangle");
+        a.position = gpui_flow::FlowPoint::new(40., 60.);
+        let mut b = card("b", "Beta", "diamond");
+        b.position = gpui_flow::FlowPoint::new(240., 60.);
+        let mut state = FlowState::new(vec![boundary, a, b], vec![]);
+        let lib = Library::new();
+        let mut session = Session::default();
+        let file = || File {
+            path: "Layers review.json".into(),
+            revision: "saved".into(),
+        };
+        session.saved(file(), Drawing::snapshot(&state, &lib).graph);
+        session.refresh(&state);
+        assert!(!session.dirty);
+
+        assert!(state.set_node_user_hidden("b", true));
+        session.refresh(&state);
+        assert!(session.dirty);
+        assert!(state.undo());
+        session.refresh(&state);
+        assert!(!session.dirty);
+
+        assert!(state.set_node_locked("a", true));
+        session.refresh(&state);
+        assert!(session.dirty);
+        assert!(state.undo());
+        session.refresh(&state);
+        assert!(!session.dirty);
+
+        assert!(state.reorder_layer("a", gpui_flow::LayerOrder::Front));
+        session.refresh(&state);
+        assert!(session.dirty);
+        assert!(state.undo());
+        session.refresh(&state);
+        assert!(!session.dirty);
+
+        assert!(state.reparent_node("a", Some("group")));
+        session.refresh(&state);
+        assert!(session.dirty);
+        assert!(state.undo());
+        session.refresh(&state);
+        assert!(!session.dirty);
+
+        assert!(state.reorder_layer("a", gpui_flow::LayerOrder::Front));
+        assert!(state.reparent_node("a", Some("group")));
+        assert!(state.set_node_locked("a", true));
+        assert!(state.set_node_user_hidden("b", true));
+        session.refresh(&state);
+        assert!(session.dirty);
+        let saved = Drawing::snapshot(&state, &lib);
+        let bytes = saved.encode().unwrap();
+        session.saved(file(), saved.graph);
+        session.refresh(&state);
+        assert!(!session.dirty);
+
+        let (document, _) = Drawing::decode(bytes.as_bytes()).unwrap();
+        let mut reopened = FlowState::new(vec![], vec![]);
+        reopened.open_document(document.nodes, document.edges, document.viewport);
+        reopened.sync_boundary_collapse();
+        assert!(reopened.get_node(&"b".into()).unwrap().user_hidden);
+        assert!(reopened.get_node(&"b".into()).unwrap().hidden);
+        assert!(reopened.get_node(&"a".into()).unwrap().locked);
+        assert_eq!(
+            reopened.get_node(&"a".into()).unwrap().parent_id.as_deref(),
+            Some("group")
+        );
+        assert!(
+            reopened.get_node(&"a".into()).unwrap().z_index
+                > reopened.get_node(&"b".into()).unwrap().z_index
+        );
     }
 
     #[test]
@@ -302,8 +376,8 @@ impl Session {
     }
 
     pub(super) fn refresh(&mut self, state: &FlowState) {
-        // Selection raises a node for hit testing. Neither that transient order,
-        // layout measurements nor camera navigation constitutes a drawing edit.
+        // Selection, layout measurements and camera navigation are transient
+        // and do not constitute a drawing edit. Layer order is explicit state.
         self.dirty = self.recovered
             || self.saved_paper != state.paper
             || self.saved_bookmarks != state.bookmarks
@@ -324,9 +398,6 @@ impl Session {
                     old.height = n.height;
                     old.measured_width = n.measured_width;
                     old.measured_height = n.measured_height;
-                    if old.z_index >= 0 && n.z_index >= 0 {
-                        old.z_index = n.z_index;
-                    }
                     old != n
                 })
             || self
@@ -531,6 +602,7 @@ impl Architecture {
         self.views_open = false;
         self.renaming_bookmark = None;
         self.clear_find_state(cx);
+        self.clear_layers_state(cx);
         self.library.borrow_mut().extend(assets);
         self.filter(cx);
         self.file = Session::default();

@@ -11,6 +11,7 @@ pub(crate) mod formats;
 pub(crate) mod ink;
 pub(crate) mod insertion;
 mod inspector;
+pub(crate) mod layers;
 pub(crate) mod mcp;
 #[cfg(test)]
 mod mcp_evaluation;
@@ -99,6 +100,11 @@ pub struct Architecture {
     find_clear_pending: bool,
     find_matches: Vec<search::SearchMatch>,
     find_active: usize,
+    layers_open: bool,
+    layers_needs_focus: bool,
+    layers_clear_pending: bool,
+    layers_input: Entity<InputState>,
+    layers_selected: Option<SharedString>,
     target: Option<(bool, SharedString, SharedString)>,
     search: Entity<InputState>,
     source: Entity<TextareaState>,
@@ -259,6 +265,8 @@ impl Architecture {
         if on {
             self.views_open = false;
             self.renaming_bookmark = None;
+            self.layers_open = false;
+            self.layers_needs_focus = false;
             self.focus_panels = Some((self.show_library, self.properties));
             self.focus = true;
             self.dock_revealed = false;
@@ -320,6 +328,7 @@ impl Architecture {
         self.views_open = false;
         self.renaming_bookmark = None;
         self.clear_find_state(cx);
+        self.clear_layers_state(cx);
         self.library.borrow_mut().extend(assets);
         self.filter(cx);
         let focus = self.focus;
@@ -361,7 +370,9 @@ impl Architecture {
         self.edit(cx, |s| {
             s.push_undo();
             if node {
-                if let Some(n) = s.get_node_mut(&id) {
+                if let Some(n) = s.get_node_mut(&id)
+                    && !n.locked
+                {
                     n.label = text;
                     notes::fit(n);
                 }
@@ -1078,6 +1089,15 @@ impl Render for Architecture {
             self.find_needs_focus = false;
             window.focus(&self.find_input.focus_handle(cx), cx);
         }
+        if self.layers_clear_pending {
+            self.layers_clear_pending = false;
+            self.layers_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        if self.layers_needs_focus {
+            self.layers_needs_focus = false;
+            window.focus(&self.layers_input.focus_handle(cx), cx);
+        }
         if self.space_pan && !self.core.focus.contains_focused(window, cx) {
             self.space_pan = false;
             self.end_pan(cx);
@@ -1218,6 +1238,13 @@ impl Render for Architecture {
         }))
         .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
             let key = &event.keystroke;
+            if this.layers_open && this.layers_input.focus_handle(cx).is_focused(w) {
+                if key.key == "escape" {
+                    this.close_layers(w, cx);
+                    cx.stop_propagation();
+                }
+                return;
+            }
             if this.find_open && this.find_input.focus_handle(cx).is_focused(w) {
                 if key.key == "escape" {
                     this.close_find(w, cx);
@@ -1443,6 +1470,18 @@ impl Render for Architecture {
                 }
                 return;
             }
+            if !key.modifiers.platform
+                && !key.modifiers.control
+                && !key.modifiers.alt
+                && key.modifiers.shift
+                && key.key.eq_ignore_ascii_case("l")
+                && !this.focus
+                && !event.is_held
+            {
+                cx.stop_propagation();
+                this.toggle_layers(Some(w), cx);
+                return;
+            }
             if key.modifiers.platform
                 || key.modifiers.control
                 || key.modifiers.alt
@@ -1575,6 +1614,19 @@ impl Render for Architecture {
                     cx.stop_propagation();
                     return;
                 }
+                if this.core.state.read(cx).isolated_layer.is_some() {
+                    this.core.state.update(cx, |st, cx| {
+                        st.clear_isolated_layer();
+                        cx.notify();
+                    });
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.layers_open {
+                    this.close_layers(w, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 let space_panning = this.space_pan;
                 this.space_pan = false;
                 let idle = {
@@ -1658,6 +1710,7 @@ impl Render for Architecture {
         .when_some(self.slash_palette(cx), |el, palette| el.child(palette))
         .when_some(self.views_hud(cx), |el, hud| el.child(hud))
         .child(self.find_overlay(cx))
+        .child(self.layers_overlay(cx))
         .when(
             self.editing.is_none() && !self.space_pan && self.tool == "select",
             |el| {
@@ -1938,6 +1991,15 @@ impl Dashboard for Architecture {
             }
         })
         .detach();
+        let layers_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Filter layers (name, role, locked, hidden)…")
+        });
+        cx.subscribe_in(&layers_input, window, |_, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search AWS, Azure, SQL…"));
         cx.subscribe(&search, |s, _, event: &InputEvent, cx| {
@@ -1989,6 +2051,11 @@ impl Dashboard for Architecture {
             find_clear_pending: false,
             find_matches: Vec::new(),
             find_active: 0,
+            layers_open: false,
+            layers_needs_focus: false,
+            layers_clear_pending: false,
+            layers_input,
+            layers_selected: None,
             search,
             page: 0,
             label: cx.new(|cx| TextareaState::new(window, cx).rows(3)),
@@ -2152,6 +2219,7 @@ impl Dashboard for Architecture {
                 KeyHelp::new("M", "Toggle minimap"),
                 KeyHelp::new("Z", "Cycle semantic zoom"),
                 KeyHelp::new("C", "Collapse or expand boundary"),
+                KeyHelp::new("⇧L", "Toggle layers panel"),
                 KeyHelp::new("F / ⌘\\", "Toggle focus mode"),
                 KeyHelp::new("⌘F", "Find in diagram"),
                 KeyHelp::new("[ / ]", "Cycle the selected basic shape backward / forward"),

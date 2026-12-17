@@ -40,6 +40,7 @@ impl Architecture {
         let bookmarks = state.bookmarks.clone();
         let mode = state.semantic_zoom;
         let zoom = state.viewport.zoom;
+        let isolated = state.isolated_layer.is_some();
         let open = self.views_open;
         let count = bookmarks.len();
         let mut hud = div().absolute().inset_0();
@@ -161,6 +162,59 @@ impl Architecture {
                         .child(detail_label),
                 );
 
+            let layers_open = self.layers_open;
+            let layers_hover = if layers_open {
+                t.button_on
+            } else {
+                t.button_hover
+            };
+            let layers_icon = if isolated {
+                t.accent.mix_oklab(t.fg_strong, 0.5)
+            } else if layers_open {
+                t.fg_strong
+            } else {
+                t.muted
+            };
+            let layers_border = if isolated { t.accent } else { t.line };
+            let layers = h_flex()
+                .id("draw-layers")
+                .role(Role::Button)
+                .aria_label("Layers · ⇧L")
+                .occlude()
+                .h(px(32.))
+                .px(px(10.))
+                .items_center()
+                .gap(px(6.))
+                .flex_shrink_0()
+                .rounded_lg()
+                .border_1()
+                .border_color(layers_border)
+                .bg(if layers_open { t.button_on } else { t.surface })
+                .shadow_md()
+                .cursor_pointer()
+                .hover(move |el| el.bg(layers_hover))
+                .tooltip(move |w, cx| Tooltip::new("Layers · ⇧L").build(w, cx))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.toggle_layers(Some(w), cx)))
+                .child(
+                    Icon::new(IconName::Layers)
+                        .size(px(13.))
+                        .text_color(layers_icon),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.fg_strong)
+                        .child("Layers"),
+                )
+                .when(isolated, |el| {
+                    el.child(div().size(px(5.)).rounded_full().bg(t.accent))
+                });
+
             hud = hud.child(
                 h_flex()
                     .gap_2()
@@ -168,6 +222,7 @@ impl Architecture {
                     .bottom(px(16.))
                     .left(px(154.))
                     .child(views)
+                    .child(layers)
                     .child(detail),
             );
         }
