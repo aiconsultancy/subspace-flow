@@ -479,6 +479,7 @@ impl Architecture {
         let n = selected.next()?;
         let multiple = selected.next().is_some();
         let frame = kind(n) == "Boundary";
+        let collapsed = n.collapsed;
         let editable = n.stroke_points.is_empty();
         let colors = !kind(n).starts_with("icon:");
         let current = if !editable || frame {
@@ -503,7 +504,9 @@ impl Architecture {
             460. + if show_label { 66. } else { 0. } + if show_next { 76. } else { 0. }
         } else if multiple {
             354.
-        } else if extend || frame {
+        } else if frame {
+            432.
+        } else if extend {
             350.
         } else if editable {
             264.
@@ -571,6 +574,30 @@ impl Architecture {
                 "Group or release the selection",
                 false,
                 |s, cx| s.group(cx),
+                cx,
+            ));
+        }
+        if !multiple && frame {
+            let boundary_id = id.clone();
+            bar = bar.child(tb(
+                "boundary-collapse",
+                if collapsed {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronUp
+                },
+                if collapsed { "Expand" } else { "Collapse" },
+                if collapsed {
+                    "Expand boundary · C"
+                } else {
+                    "Collapse boundary · C"
+                },
+                false,
+                move |s, cx| {
+                    s.edit(cx, |st| {
+                        st.toggle_boundary_collapse(&boundary_id);
+                    });
+                },
                 cx,
             ));
         }

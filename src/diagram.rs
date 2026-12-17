@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     path::Path,
 };
@@ -96,6 +96,8 @@ pub struct Layout {
     dashes: HashMap<String, bool>,
     #[serde(default)]
     endpoints: HashMap<String, Endpoints>,
+    #[serde(default)]
+    pub collapsed: BTreeMap<String, bool>,
     #[serde(default)]
     pub paper: Option<gpui_flow::Paper>,
     #[serde(default)]
@@ -372,6 +374,7 @@ impl Diagram {
             Board::Builder | Board::Mindmap => (Document::decode(bytes)?, Library::new()),
         };
         let mut state = FlowState::new(doc.nodes, doc.edges);
+        state.sync_boundary_collapse();
         state.viewport = doc.viewport;
         state.paper = doc.paper.unwrap_or_default();
         state.bookmarks = doc.bookmarks;
@@ -543,6 +546,7 @@ impl Diagram {
     pub fn apply_layout(&mut self, mut layout: Layout) -> Result<Vec<usize>, String> {
         let paper = layout.paper.take();
         let bookmarks = layout.bookmarks.take();
+        let collapsed = std::mem::take(&mut layout.collapsed);
         if paper.is_some() && self.board != Board::Architecture {
             return Err("Paper settings require a Draw document".into());
         }
@@ -551,6 +555,9 @@ impl Diagram {
                 return Err("Viewport bookmarks require a Draw document".into());
             }
             validate_bookmarks(list)?;
+        }
+        if !collapsed.is_empty() && self.board != Board::Architecture {
+            return Err("Boundary collapse requires a Draw document".into());
         }
         let has_other_edits = !layout.add_edges.is_empty()
             || !layout.restore_edges.is_empty()
@@ -571,7 +578,8 @@ impl Diagram {
             || layout.probe.is_some()
             || layout.erase.is_some()
             || layout.focus_edge.is_some()
-            || layout.pick_edge.is_some();
+            || layout.pick_edge.is_some()
+            || !collapsed.is_empty();
         if !has_other_edits && (paper.is_some() || bookmarks.is_some()) {
             if let Some(paper) = paper {
                 self.state.paper = paper;
@@ -581,6 +589,8 @@ impl Diagram {
             }
             return Ok(Vec::new());
         }
+        let rollback =
+            (!collapsed.is_empty()).then(|| (self.state.nodes.clone(), self.state.edges.clone()));
         let result = if !layout.add_edges.is_empty()
             || !layout.restore_edges.is_empty()
             || !layout.remove_edges.is_empty()
@@ -770,9 +780,35 @@ impl Diagram {
             || !layout.remove_nodes.is_empty()
         {
             self.apply_node_batch(layout)
-        } else {
+        } else if !layout.positions.is_empty()
+            || !layout.kinds.is_empty()
+            || !layout.sizes.is_empty()
+            || !layout.styles.is_empty()
+            || !layout.labels.is_empty()
+        {
             self.apply_properties(layout)
+        } else if collapsed.is_empty() && paper.is_none() && bookmarks.is_none() {
+            return Err("Supply edits keyed by existing node IDs".into());
+        } else {
+            Ok(Vec::new())
         };
+        let result = result.and_then(|mut changed| {
+            if collapsed.is_empty() {
+                return Ok(changed);
+            }
+            let mut extra = apply_boundary_collapse(&mut self.state, &collapsed)?;
+            changed.append(&mut extra);
+            changed.sort_unstable();
+            changed.dedup();
+            Ok(changed)
+        });
+        if result.is_err()
+            && let Some((nodes, edges)) = rollback
+        {
+            self.state.nodes = nodes;
+            self.state.edges = edges;
+            self.state.rebuild_lookup();
+        }
         if result.is_ok() {
             if let Some(paper) = paper {
                 self.state.paper = paper;
@@ -1086,6 +1122,93 @@ impl Diagram {
         write_file(path, &bytes)?;
         Ok(digest(&bytes))
     }
+}
+
+fn apply_boundary_collapse(
+    state: &mut FlowState,
+    collapsed: &BTreeMap<String, bool>,
+) -> Result<Vec<usize>, String> {
+    let before: Vec<(bool, bool, (f32, f32))> = state
+        .nodes
+        .iter()
+        .map(|node| (node.hidden, node.collapsed, node.dimensions()))
+        .collect();
+    let before_proxy: Vec<usize> = state
+        .nodes
+        .iter()
+        .map(|node| {
+            if kind(node) == "Boundary" && !node.hidden {
+                state.boundary_proxy_edge_count(node.id.as_str())
+            } else {
+                0
+            }
+        })
+        .collect();
+    let mut entries = Vec::with_capacity(collapsed.len());
+    for (id, want) in collapsed {
+        let parent_id = {
+            let node = state
+                .get_node(&id.as_str().into())
+                .ok_or_else(|| format!("Unknown boundary {id}"))?;
+            if kind(node) != "Boundary" {
+                return Err(format!("Node {id} is not a boundary"));
+            }
+            node.parent_id.clone()
+        };
+        let mut depth = 0usize;
+        let mut cursor = parent_id;
+        while let Some(parent_id) = cursor {
+            depth += 1;
+            if depth >= 32 {
+                break;
+            }
+            cursor = state
+                .get_node(&parent_id)
+                .and_then(|parent| parent.parent_id.clone());
+        }
+        entries.push((id.clone(), *want, depth));
+    }
+    // Expanding runs outermost-first so nested boundaries become visible before
+    // they are changed; collapsing runs deepest-first so a hidden child can still
+    // record its own collapsed state inside a parent that is about to close.
+    entries.sort_by_key(|(_, want, depth)| {
+        if *want {
+            (1u8, usize::MAX - *depth)
+        } else {
+            (0u8, *depth)
+        }
+    });
+    for (id, want, _) in entries {
+        let node = state
+            .get_node(&id.as_str().into())
+            .ok_or_else(|| format!("Unknown boundary {id}"))?;
+        if node.hidden {
+            return Err(format!(
+                "Boundary {id} is hidden inside a collapsed boundary"
+            ));
+        }
+        if node.collapsed == want {
+            continue;
+        }
+        if !state.set_boundary_collapsed(&id, want) {
+            return Err(format!("Could not change boundary {id}"));
+        }
+    }
+    state.sync_boundary_collapse();
+    let mut painted = Vec::new();
+    for (index, node) in state.nodes.iter().enumerate() {
+        let (was_hidden, was_collapsed, was_size) = before[index];
+        if node.hidden != was_hidden
+            || node.collapsed != was_collapsed
+            || node.dimensions() != was_size
+            || (kind(node) == "Boundary"
+                && !node.hidden
+                && state.boundary_proxy_edge_count(node.id.as_str()) != before_proxy[index])
+        {
+            painted.push(index);
+        }
+    }
+    Ok(painted)
 }
 
 #[cfg(test)]
@@ -2789,5 +2912,281 @@ Handles orders",
                 .unwrap()
                 .contains(r#"data-detail="system""#)
         );
+    }
+
+    #[test]
+    fn boundary_collapse_proxies_edges_updates_scene_and_round_trips() {
+        let mut group = card("group", "Storefront", "Boundary").size(480., 320.);
+        group.position = FlowPoint::new(0., 0.);
+        group.stroke_color = Some(0x147eba);
+        let mut a = card("a", "Web app", "rectangle");
+        a.parent_id = Some("group".into());
+        a.position = FlowPoint::new(40., 60.);
+        let mut b = card("b", "Orders API", "rectangle");
+        b.parent_id = Some("group".into());
+        b.position = FlowPoint::new(240., 60.);
+        let mut out = card("out", "Payments", "rectangle");
+        out.position = FlowPoint::new(720., 60.);
+        let mut diagram = diagram_with(
+            vec![group, a, b, out],
+            vec![
+                gpui_flow::FlowEdge::new("internal", "a", "b"),
+                gpui_flow::FlowEdge::new("external", "a", "out"),
+            ],
+        );
+        let layout = |collapsed: Value| -> Layout {
+            serde_json::from_value(json!({
+                "revision": "test",
+                "positions": {},
+                "collapsed": collapsed
+            }))
+            .unwrap()
+        };
+        let baseline_connections = scene::connections(&diagram);
+        let baseline = scene::describe(&diagram, "boundary");
+        let boundary_node = baseline["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == "group")
+            .unwrap();
+        assert_eq!(boundary_node["collapsed"], json!(false));
+        assert_eq!(boundary_node["childCount"], json!(2));
+        assert_eq!(boundary_node["proxyCount"], json!(0));
+        assert_eq!(
+            scene::visibility(&diagram)["group"],
+            json!({"hidden": false, "collapsed": false, "childCount": 2, "proxyCount": 0})
+        );
+        assert_eq!(
+            scene::visibility(&diagram)["a"],
+            json!({"hidden": false, "collapsed": false})
+        );
+        assert!(scene::highlight(&mut diagram, "external").unwrap()["endpoints"].is_object());
+
+        let changed = diagram
+            .apply_layout(layout(json!({"group": true})))
+            .unwrap();
+        assert_eq!(changed, vec![0, 1, 2]);
+        let state = &diagram.state;
+        let group = state.get_node(&"group".into()).unwrap();
+        assert!(group.collapsed);
+        assert_eq!(
+            group.dimensions(),
+            (
+                gpui_flow::COLLAPSED_BOUNDARY_WIDTH,
+                gpui_flow::COLLAPSED_BOUNDARY_HEIGHT
+            )
+        );
+        assert_eq!(group.expanded_size, Some((480., 320.)));
+        assert!(state.get_node(&"a".into()).unwrap().hidden);
+        assert!(state.get_node(&"b".into()).unwrap().hidden);
+        let internal = state.edges.iter().find(|e| e.id == "internal").unwrap();
+        assert!(internal.hidden);
+        let external = state.edges.iter().find(|e| e.id == "external").unwrap();
+        assert!(!external.hidden);
+        assert!(state.is_edge_proxied(external));
+
+        let collapsed_scene = scene::describe(&diagram, "boundary");
+        let boundary_node = collapsed_scene["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == "group")
+            .unwrap();
+        assert_eq!(boundary_node["collapsed"], json!(true));
+        assert_eq!(boundary_node["childCount"], json!(2));
+        assert_eq!(boundary_node["proxyCount"], json!(1));
+        let boundary_symbol = boundary_node["symbol"].as_str().unwrap();
+        assert!(boundary_symbol.contains("Storefront</text>"));
+        assert!(boundary_symbol.contains("2 items · 1 link</text>"));
+        let child = collapsed_scene["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == "a")
+            .unwrap();
+        assert!(child["symbol"].is_string());
+        assert!(child["editableLabel"].is_boolean());
+        assert_eq!(
+            scene::visibility(&diagram),
+            json!({
+                "group": {"hidden": false, "collapsed": true, "childCount": 2, "proxyCount": 1},
+                "a": {"hidden": true, "collapsed": false},
+                "b": {"hidden": true, "collapsed": false},
+                "out": {"hidden": false, "collapsed": false}
+            })
+        );
+        let collapsed_connections = scene::connections(&diagram);
+        assert_ne!(collapsed_connections, baseline_connections);
+        let highlighted = scene::highlight(&mut diagram, "external").unwrap();
+        assert!(highlighted["endpoints"].is_null());
+        let symbols = scene::symbols(&diagram, &changed);
+        assert!(
+            symbols["group"]
+                .as_str()
+                .unwrap()
+                .contains("2 items · 1 link</text>")
+        );
+        assert!(symbols["a"].is_string());
+        assert!(symbols["b"].is_string());
+        assert!(symbols.get("out").is_none());
+
+        let saved = Drawing::snapshot(&diagram.state, &diagram.assets)
+            .encode()
+            .unwrap();
+        let mut reopened = Diagram::decode(Board::Architecture, saved.as_bytes()).unwrap();
+        assert_eq!(scene::visibility(&reopened), scene::visibility(&diagram));
+        let group = reopened.state.get_node(&"group".into()).unwrap();
+        assert!(group.collapsed);
+        assert_eq!(group.expanded_size, Some((480., 320.)));
+        assert!(reopened.state.get_node(&"a".into()).unwrap().hidden);
+        assert!(reopened.state.get_node(&"b".into()).unwrap().hidden);
+        assert!(
+            reopened
+                .state
+                .edges
+                .iter()
+                .find(|e| e.id == "internal")
+                .unwrap()
+                .hidden
+        );
+        let external = reopened
+            .state
+            .edges
+            .iter()
+            .find(|e| e.id == "external")
+            .unwrap();
+        assert!(!external.hidden);
+        assert!(reopened.state.is_edge_proxied(external));
+
+        let expanded = reopened
+            .apply_layout(layout(json!({"group": false})))
+            .unwrap();
+        assert_eq!(expanded, vec![0, 1, 2]);
+        let group = reopened.state.get_node(&"group".into()).unwrap();
+        assert!(!group.collapsed);
+        assert_eq!(group.dimensions(), (480., 320.));
+        assert_eq!(group.expanded_size, None);
+        assert!(!reopened.state.get_node(&"a".into()).unwrap().hidden);
+        assert!(!reopened.state.get_node(&"b".into()).unwrap().hidden);
+        assert!(reopened.state.edges.iter().all(|e| !e.hidden));
+        assert!(
+            reopened
+                .state
+                .edges
+                .iter()
+                .all(|e| !reopened.state.is_edge_proxied(e))
+        );
+        assert_eq!(
+            scene::visibility(&reopened)["group"],
+            json!({"hidden": false, "collapsed": false, "childCount": 2, "proxyCount": 0})
+        );
+        let reopened_scene = scene::describe(&reopened, "boundary");
+        let boundary_node = reopened_scene["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == "group")
+            .unwrap();
+        assert_eq!(boundary_node["collapsed"], json!(false));
+        assert!(
+            boundary_node["symbol"]
+                .as_str()
+                .unwrap()
+                .contains(r#"data-detail="system">Storefront</text>"#)
+        );
+        assert!(scene::highlight(&mut reopened, "external").unwrap()["endpoints"].is_object());
+    }
+
+    #[test]
+    fn boundary_collapse_rejects_invalid_batches_atomically_and_non_draw_boards() {
+        let mut outer = card("outer", "Outer", "Boundary").size(640., 420.);
+        outer.position = FlowPoint::new(0., 0.);
+        let mut inner = card("inner", "Inner", "Boundary").size(280., 180.);
+        inner.parent_id = Some("outer".into());
+        inner.position = FlowPoint::new(40., 60.);
+        let mut deep = card("deep", "Deep", "rectangle");
+        deep.parent_id = Some("inner".into());
+        deep.position = FlowPoint::new(80., 110.);
+        let mut out = card("out", "Out", "rectangle");
+        out.position = FlowPoint::new(760., 60.);
+        let mut diagram = diagram_with(
+            vec![outer, inner, deep, out],
+            vec![gpui_flow::FlowEdge::new("link", "deep", "out")],
+        );
+        let layout = |value: Value| -> Layout {
+            serde_json::from_value(json!({
+                "revision": "test",
+                "positions": {},
+                "collapsed": value
+            }))
+            .unwrap()
+        };
+        let before_nodes = diagram.state.nodes.clone();
+        let before_edges = diagram.state.edges.clone();
+        for invalid in [
+            json!({"outer": true, "deep": true}),
+            json!({"outer": true, "missing": true}),
+            json!({"missing": false}),
+            json!({"deep": false}),
+        ] {
+            assert!(diagram.apply_layout(layout(invalid)).is_err());
+            assert_eq!(diagram.state.nodes, before_nodes);
+            assert_eq!(diagram.state.edges, before_edges);
+        }
+        let with_move: Layout = serde_json::from_value(json!({
+            "revision": "test",
+            "positions": {"out": {"x": 123., "y": 45.}},
+            "collapsed": {"outer": true, "deep": true}
+        }))
+        .unwrap();
+        assert!(diagram.apply_layout(with_move).is_err());
+        assert_eq!(diagram.state.nodes, before_nodes);
+        assert_eq!(diagram.state.edges, before_edges);
+
+        let changed = diagram
+            .apply_layout(layout(json!({"outer": true, "inner": true})))
+            .unwrap();
+        assert!(changed.contains(&0));
+        assert!(diagram.state.get_node(&"outer".into()).unwrap().collapsed);
+        let inner = diagram.state.get_node(&"inner".into()).unwrap();
+        assert!(inner.collapsed);
+        assert!(inner.hidden);
+        assert!(diagram.state.get_node(&"deep".into()).unwrap().hidden);
+
+        let nodes = diagram.state.nodes.clone();
+        let edges = diagram.state.edges.clone();
+        assert!(
+            diagram
+                .apply_layout(layout(json!({"inner": false})))
+                .is_err()
+        );
+        assert_eq!(diagram.state.nodes, nodes);
+        assert_eq!(diagram.state.edges, edges);
+
+        let expanded = diagram
+            .apply_layout(layout(json!({"outer": false, "inner": false})))
+            .unwrap();
+        assert!(expanded.contains(&0));
+        assert!(!diagram.state.get_node(&"outer".into()).unwrap().collapsed);
+        let inner = diagram.state.get_node(&"inner".into()).unwrap();
+        assert!(!inner.collapsed);
+        assert!(!inner.hidden);
+        assert!(!diagram.state.get_node(&"deep".into()).unwrap().hidden);
+        assert!(!diagram.state.is_edge_proxied(&diagram.state.edges[0]));
+
+        for board in [Board::Builder, Board::Mindmap] {
+            let mut other = Diagram {
+                board,
+                state: FlowState::new(vec![], vec![]),
+                assets: Library::new(),
+                revision: String::new(),
+            };
+            let error = other
+                .apply_layout(layout(json!({"outer": true})))
+                .unwrap_err();
+            assert_eq!(error, "Boundary collapse requires a Draw document");
+            assert!(other.state.nodes.is_empty());
+        }
     }
 }

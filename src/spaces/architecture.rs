@@ -1398,6 +1398,63 @@ impl Render for Architecture {
                 cx.stop_propagation();
                 return;
             }
+            if key.key == "c"
+                && !event.is_held
+                && this.drag.is_none()
+                && !this.space_pan
+                && this.file_input.is_none()
+                && this.tool == "select"
+            {
+                let mut changed = false;
+                this.core.state.update(cx, |s, cx| {
+                    if !s.interactive {
+                        return;
+                    }
+                    let mut selected: Vec<(String, bool, usize)> = s
+                        .nodes
+                        .iter()
+                        .filter(|n| n.selected && !n.hidden && kind(n) == "Boundary")
+                        .map(|n| {
+                            let mut depth = 0usize;
+                            let mut cursor = n.parent_id.clone();
+                            while let Some(parent_id) = cursor {
+                                depth += 1;
+                                if depth >= 32 {
+                                    break;
+                                }
+                                cursor = s
+                                    .get_node(&parent_id)
+                                    .and_then(|parent| parent.parent_id.clone());
+                            }
+                            (n.id.to_string(), !n.collapsed, depth)
+                        })
+                        .collect();
+                    if selected.is_empty() {
+                        return;
+                    }
+                    selected.sort_by_key(|(_, want, depth)| {
+                        if *want {
+                            (1u8, usize::MAX - *depth)
+                        } else {
+                            (0u8, *depth)
+                        }
+                    });
+                    s.push_undo();
+                    for (id, want, _) in selected {
+                        if s.set_boundary_collapsed(&id, want) {
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        s.sync_boundary_collapse();
+                        cx.notify();
+                    }
+                });
+                if changed {
+                    cx.stop_propagation();
+                    return;
+                }
+            }
             if key.key.len() == 1
                 && matches!(key.key.as_bytes()[0], b'1'..=b'9')
                 && !event.is_held
@@ -1656,13 +1713,23 @@ impl Dashboard for Architecture {
                         }) {
                             return div().size_full().into_any_element();
                         }
-                        let s = state.read(cx);
-                        let zoom = s.viewport.zoom;
-                        let detail = s.detail_level();
-                        let child_count = if formats::kind(n) == "Boundary" {
-                            paint::boundary_child_count(&s.nodes, n.id.as_str())
-                        } else {
-                            0
+                        let (zoom, detail, child_count, proxy_count) = {
+                            let s = state.read(cx);
+                            let boundary = formats::kind(n) == "Boundary";
+                            (
+                                s.viewport.zoom,
+                                s.detail_level(),
+                                if boundary {
+                                    s.boundary_descendant_count(n.id.as_str())
+                                } else {
+                                    0
+                                },
+                                if boundary {
+                                    s.boundary_proxy_edge_count(n.id.as_str())
+                                } else {
+                                    0
+                                },
+                            )
                         };
                         div()
                             .size_full()
@@ -1672,6 +1739,8 @@ impl Dashboard for Architecture {
                                 zoom,
                                 detail,
                                 child_count,
+                                proxy_count,
+                                Some(state.clone()),
                                 cx,
                             ))
                             .on_mouse_down(MouseButton::Left, move |e, w, cx| {
@@ -1949,6 +2018,7 @@ impl Dashboard for Architecture {
                 KeyHelp::new("B / 1–9", "Saved views / jump to bookmark 1–9"),
                 KeyHelp::new("M", "Toggle minimap"),
                 KeyHelp::new("Z", "Cycle semantic zoom"),
+                KeyHelp::new("C", "Collapse or expand boundary"),
                 KeyHelp::new("F / ⌘\\", "Toggle focus mode"),
                 KeyHelp::new("[ / ]", "Cycle the selected basic shape backward / forward"),
                 KeyHelp::new(

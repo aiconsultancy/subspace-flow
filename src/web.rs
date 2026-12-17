@@ -227,6 +227,7 @@ impl Server {
                 );
             }
         }
+        let has_collapse = !layout.collapsed.is_empty();
         let painted = diagram.apply_layout(layout)?;
         if let Some(erase) = erase {
             let mut cuts = serde_json::Map::new();
@@ -298,10 +299,11 @@ impl Server {
         let highlight = focus
             .as_deref()
             .and_then(|id| scene::highlight(&mut diagram, id));
-        Ok(json_reply(
-            200,
-            json!({"revision":revision,"arrow":arrow,"split":split,"connections":connections,"highlight":highlight,"symbols":scene::symbols(&diagram,&painted),"bounds":bounds}),
-        ))
+        let mut response = json!({"revision":revision,"arrow":arrow,"split":split,"connections":connections,"highlight":highlight,"symbols":scene::symbols(&diagram,&painted),"bounds":bounds});
+        if has_collapse {
+            response["visibility"] = scene::visibility(&diagram);
+        }
+        Ok(json_reply(200, response))
     }
 }
 

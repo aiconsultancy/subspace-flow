@@ -201,6 +201,75 @@ mod tests {
         assert!(!session.dirty);
         assert_eq!(session.saved_bookmarks, vec![bookmark("view-1", "Detail")]);
     }
+
+    #[test]
+    fn boundary_collapse_marks_dirty_undo_clears_dirty_saving_resets_dirty_and_reopening_restores_it()
+     {
+        let mut boundary = card("group", "Storefront", "Boundary").size(488., 320.);
+        boundary.stroke_color = Some(0x147eba);
+        let mut child = card("child", "Web app", "rectangle");
+        child.parent_id = Some("group".into());
+        let out = card("out", "Payments", "rectangle");
+        let mut state = FlowState::new(
+            vec![boundary, child, out],
+            vec![gpui_flow::FlowEdge::new("external", "child", "out")],
+        );
+        let lib = Library::new();
+        let mut session = Session::default();
+        let file = || File {
+            path: "Boundary review.json".into(),
+            revision: "saved".into(),
+        };
+        session.saved(file(), Drawing::snapshot(&state, &lib).graph);
+        session.refresh(&state);
+        assert!(!session.dirty);
+
+        assert!(state.toggle_boundary_collapse("group"));
+        session.refresh(&state);
+        assert!(session.dirty);
+        assert!(state.get_node(&"group".into()).unwrap().collapsed);
+        assert!(state.get_node(&"child".into()).unwrap().hidden);
+
+        assert!(state.undo());
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert!(!state.get_node(&"group".into()).unwrap().collapsed);
+        assert!(!state.get_node(&"child".into()).unwrap().hidden);
+
+        assert!(state.toggle_boundary_collapse("group"));
+        session.refresh(&state);
+        assert!(session.dirty);
+        let saved = Drawing::snapshot(&state, &lib);
+        let bytes = saved.encode().unwrap();
+        session.saved(file(), saved.graph);
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert!(
+            session
+                .saved_nodes
+                .iter()
+                .find(|n| n.id == "group")
+                .is_some_and(|n| n.collapsed)
+        );
+
+        let (document, _) = Drawing::decode(bytes.as_bytes()).unwrap();
+        let mut reopened = FlowState::new(vec![], vec![]);
+        reopened.open_document(document.nodes, document.edges, document.viewport);
+        reopened.sync_boundary_collapse();
+        let group = reopened.get_node(&"group".into()).unwrap();
+        assert!(group.collapsed);
+        assert_eq!(
+            group.dimensions(),
+            (
+                gpui_flow::COLLAPSED_BOUNDARY_WIDTH,
+                gpui_flow::COLLAPSED_BOUNDARY_HEIGHT
+            )
+        );
+        assert_eq!(group.expanded_size, Some((488., 320.)));
+        assert!(reopened.get_node(&"child".into()).unwrap().hidden);
+        assert!(reopened.is_edge_proxied(&reopened.edges[0]));
+        assert_eq!(Drawing::snapshot(&reopened, &lib).encode().unwrap(), bytes);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -468,6 +537,7 @@ impl Architecture {
         let bookmarks = graph.bookmarks;
         self.edit(cx, |st| {
             st.open_document(graph.nodes, graph.edges, graph.viewport);
+            st.sync_boundary_collapse();
             st.paper = paper;
             st.bookmarks = bookmarks;
         });

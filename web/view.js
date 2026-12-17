@@ -52,7 +52,8 @@ function showGrips() {
     brushing ||
     tool !== "select" ||
     conflict ||
-    saving;
+    saving ||
+    n.collapsed === true;
   if (grips.hidden) return;
   const w = n.width * zoom,
     h = n.height * zoom;
@@ -211,6 +212,7 @@ const detailModes = ["auto", "system", "service", "detail"];
 let generation = 0,
   previewing = false,
   pending;
+let collapseStatus = null;
 const status = (message) => ($("status").textContent = message);
 const image = (svg) =>
   `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
@@ -603,6 +605,24 @@ function isRegionNode(node) {
         graph.nodes.some((child) => !child.hidden && child.parent === node.id)),
   );
 }
+function resolvedEndpointId(nodeId) {
+  const byId = new Map((graph?.nodes ?? []).map((node) => [node.id, node]));
+  let current = byId.get(nodeId);
+  if (!current) return null;
+  const seen = new Set();
+  let resolved = null;
+  for (let depth = 0; current && depth < 32; depth++) {
+    if (seen.has(current.id)) break;
+    seen.add(current.id);
+    if (!current.hidden && current.collapsed) resolved = current.id;
+    const parentId = current.parent;
+    if (!parentId) break;
+    current = byId.get(parentId);
+  }
+  if (resolved) return resolved;
+  const node = byId.get(nodeId);
+  return node && !node.hidden ? nodeId : null;
+}
 function regionLabel(node) {
   for (const line of String(node?.label ?? "").split(/\r?\n/)) {
     const text = line.trim();
@@ -896,8 +916,11 @@ function renderMinimap() {
   // 2. Edges
   for (const edge of graph.edges ?? []) {
     if (edge.hidden || edge.temporary) continue;
-    const source = visibleById.get(edge.source),
-      target = visibleById.get(edge.target);
+    const srcId = resolvedEndpointId(edge.source);
+    const tgtId = resolvedEndpointId(edge.target);
+    if (!srcId || !tgtId || srcId === tgtId) continue;
+    const source = visibleById.get(srcId),
+      target = visibleById.get(tgtId);
     if (!source || !target) continue;
     const a = project(
       source.x + source.width / 2,
@@ -1186,10 +1209,12 @@ function resolveDetailTier() {
 
 function boundaryChildCount(nodeId) {
   if (!graph?.nodes) return 0;
+  const self = graph.nodes.find((node) => node.id === nodeId);
+  if (typeof self?.childCount === "number") return self.childCount;
   const byId = new Map(graph.nodes.map((node) => [node.id, node]));
   let count = 0;
   for (const node of graph.nodes) {
-    if (node.hidden || node.id === nodeId || node.kind === "Boundary") continue;
+    if (node.id === nodeId || node.kind === "Boundary") continue;
     const seen = new Set();
     let parent = node.parent;
     while (parent && !seen.has(parent)) {
@@ -1397,9 +1422,35 @@ function artwork(button, src) {
     img = new Image();
     img.alt = "";
     img.draggable = false;
+    const toggle = button.querySelector(".frame-toggle");
     button.replaceChildren(img);
+    if (toggle) button.append(toggle);
   }
   img.src = src;
+}
+
+function firstLine(text) {
+  return (
+    String(text ?? "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean) ?? ""
+  );
+}
+
+function syncFrameToggle(node, button) {
+  if (!button || node.kind !== "Boundary") return;
+  const collapsed = Boolean(node.collapsed);
+  button.classList.toggle("collapsed", collapsed);
+  const toggle = button.querySelector(".frame-toggle");
+  if (!toggle) return;
+  toggle.textContent = collapsed ? "▸" : "▾";
+  const label = firstLine(node.label) || node.id;
+  toggle.setAttribute(
+    "aria-label",
+    `${collapsed ? "Expand" : "Collapse"} ${label}`,
+  );
+  toggle.title = `${collapsed ? "Expand" : "Collapse"} boundary · C`;
 }
 
 function mount(node) {
@@ -1460,10 +1511,85 @@ function mount(node) {
     );
     button.append(hit);
   }
+  if (node.kind === "Boundary") {
+    button.classList.toggle("collapsed", Boolean(node.collapsed));
+    if (graph.shapes) {
+      const toggle = document.createElement("span");
+      toggle.className = "frame-toggle";
+      toggle.setAttribute("role", "button");
+      toggle.setAttribute("tabindex", "0");
+      toggle.addEventListener("pointerdown", (e) => e.stopPropagation());
+      toggle.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+      });
+      toggle.addEventListener("click", (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        toggleBoundaryCollapse(node);
+      });
+      toggle.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault();
+        e.stopPropagation();
+        toggleBoundaryCollapse(node);
+      });
+      button.append(toggle);
+      syncFrameToggle(node, button);
+    }
+  }
   buttons.set(node.id, button);
   world.append(button);
   place(node);
   refreshBoundarySymbols();
+}
+
+function applyVisibility(result) {
+  if (!result?.visibility) return false;
+  for (const [id, info] of Object.entries(result.visibility)) {
+    const node = graph.nodes.find((n) => n.id === id);
+    if (!node) continue;
+    node.hidden = Boolean(info.hidden);
+    node.collapsed = Boolean(info.collapsed);
+    if (typeof info.childCount === "number") node.childCount = info.childCount;
+    if (typeof info.proxyCount === "number") node.proxyCount = info.proxyCount;
+    if (node.hidden) {
+      selection.delete(node);
+      if (buttons.has(id)) unmount(node);
+    } else if (!buttons.has(id)) {
+      mount(node);
+    } else if (node.kind === "Boundary") {
+      syncFrameToggle(node, buttons.get(id));
+    }
+  }
+  return true;
+}
+
+function toggleBoundaryCollapse(node) {
+  if (
+    !graph?.shapes ||
+    saving ||
+    conflict ||
+    drag ||
+    !node ||
+    node.kind !== "Boundary" ||
+    node.hidden
+  )
+    return;
+  const before = Boolean(node.collapsed);
+  const after = !before;
+  undo.push({ collapse: { id: node.id, before, after } });
+  redo.length = 0;
+  node.collapsed = after;
+  const button = buttons.get(node.id);
+  if (button) syncFrameToggle(node, button);
+  controls();
+  const message = `${after ? "Collapsed " : "Expanded "}${firstLine(node.label) || "boundary"}`;
+  collapseStatus = message;
+  preview().then(() => {
+    if (collapseStatus === message) collapseStatus = null;
+  });
+  status(message);
 }
 
 function place(n) {
@@ -1593,7 +1719,45 @@ function snapshot(nodes) {
     label: n.label,
     appearance: n.appearance,
     resolved: n.resolved,
+    collapsed: Boolean(n.collapsed),
+    hidden: Boolean(n.hidden),
+    childCount: n.childCount,
+    proxyCount: n.proxyCount,
   }));
+}
+
+function baselinePreview() {
+  const visibility = {};
+  const bounds = {};
+  let hasVisibility = false;
+  for (const item of original) {
+    const { n } = item;
+    if (
+      Boolean(n.hidden) !== Boolean(item.hidden) ||
+      Boolean(n.collapsed) !== Boolean(item.collapsed) ||
+      n.width !== item.width ||
+      n.height !== item.height
+    ) {
+      hasVisibility = true;
+    }
+    visibility[n.id] = {
+      hidden: Boolean(item.hidden),
+      collapsed: Boolean(item.collapsed),
+      ...(typeof item.childCount === "number"
+        ? { childCount: item.childCount }
+        : {}),
+      ...(typeof item.proxyCount === "number"
+        ? { proxyCount: item.proxyCount }
+        : {}),
+    };
+    bounds[n.id] = {
+      x: n.x,
+      y: n.y,
+      width: item.width,
+      height: item.height,
+    };
+  }
+  return hasVisibility ? { ...graph, visibility, bounds } : graph;
 }
 
 const markerNames = {
@@ -1637,6 +1801,15 @@ function changes() {
   const removed = new Set(savedEdges.keys());
   const add_edges = [];
   const restore_edges = Object.create(null);
+  const collapsedBefore = new Map(
+    original.map((entry) => [entry.n.id, entry.collapsed]),
+  );
+  const collapsed = Object.create(null);
+  for (const n of graph.nodes) {
+    if (n.kind !== "Boundary") continue;
+    const now = Boolean(n.collapsed);
+    if (now !== Boolean(collapsedBefore.get(n.id))) collapsed[n.id] = now;
+  }
   const edge_labels = Object.create(null),
     endpoints = Object.create(null),
     end_markers = Object.create(null),
@@ -1690,6 +1863,7 @@ function changes() {
   return {
     ...paper,
     ...bookmarks,
+    ...(Object.keys(collapsed).length ? { collapsed } : {}),
     positions,
     kinds,
     sizes,
@@ -3025,9 +3199,13 @@ function openEditor({ note = false, value, box, name, placeholder, finish }) {
 function select(node, toggle = false) {
   clearEdge();
   if (!toggle) selection.clear();
-  if (node?.appearance || (node?.resize && !toggle)) {
+  if (
+    node &&
+    (node.kind === "Boundary" || node.appearance || (node.resize && !toggle))
+  ) {
     if (toggle)
-      for (const n of selection) if (!n.appearance) selection.delete(n);
+      for (const n of selection)
+        if (!n.appearance && n.kind !== "Boundary") selection.delete(n);
     if (selection.has(node)) selection.delete(node);
     else selection.add(node);
   }
@@ -3253,7 +3431,7 @@ async function preview() {
       }
       const result = dirty(edits)
         ? await request("/api/preview", "POST", edits, pending.signal)
-        : graph;
+        : baselinePreview();
       if (edits.erase) {
         if (drag?.eraser && version === generation) showSweep(result);
         continue;
@@ -3265,8 +3443,18 @@ async function preview() {
         if (!selectedEdge || version === generation || drag?.bend != null)
           connections(result.connections, result.highlight);
         if (result.arrow) showTarget(result.arrow);
-        if (version === generation || drag?.direction)
+        if (version === generation || drag?.direction) {
+          const visibility = applyVisibility(result);
           renderNodes(result, version === generation);
+          if (visibility) {
+            refreshBoundarySymbols();
+            showGrips();
+            renderMinimap();
+            const note = collapseStatus;
+            collapseStatus = null;
+            controls(note || undefined);
+          }
+        }
         if (version === generation && (drag?.insert || drag?.outlined)) {
           if (drag.released) finish(false, result.split);
           else showInsertion(result.split);
@@ -3286,6 +3474,7 @@ async function preview() {
 
 function renderNodes(result, applyBounds = true) {
   for (const n of graph.nodes) {
+    if (n.kind === "Boundary") syncFrameToggle(n, buttons.get(n.id));
     if (!n.appearance && !n.editableLabel && !n.resize) continue;
     const button = buttons.get(n.id);
     if (applyBounds && result.bounds && Object.hasOwn(result.bounds, n.id)) {
@@ -3293,6 +3482,7 @@ function renderNodes(result, applyBounds = true) {
       if (start && !drag.direction) start.x += result.bounds[n.id].x - n.x;
       Object.assign(n, result.bounds[n.id]);
     }
+    if (!button) continue;
     button.style.width = `${n.width}px`;
     button.style.height = `${n.height}px`;
     button.title = n.label;
@@ -3361,6 +3551,27 @@ function restore(from, to) {
   picking?.abort();
   picking = null;
   const group = from.pop();
+  if (group.collapse) {
+    clearEdge();
+    to.push(group);
+    const node = graph.nodes.find((n) => n.id === group.collapse.id);
+    if (node) {
+      node.collapsed =
+        from === undo ? group.collapse.before : group.collapse.after;
+      const button = buttons.get(node.id);
+      if (button) syncFrameToggle(node, button);
+    }
+    controls();
+    if (node) {
+      const message = `${node.collapsed ? "Collapsed " : "Expanded "}${firstLine(node.label) || "boundary"}`;
+      collapseStatus = message;
+      status(message);
+      preview().then(() => {
+        if (collapseStatus === message) collapseStatus = null;
+      });
+    } else preview();
+    return;
+  }
   if (group.bookmarks) {
     to.push({ bookmarks: cloneBookmarks(graph.bookmarks) });
     graph.bookmarks = cloneBookmarks(group.bookmarks);
@@ -3486,7 +3697,8 @@ async function save() {
     graph.revision = result.revision;
     graph.connections = result.connections;
     connections(result.connections, result.highlight);
-    renderNodes(result);
+    applyVisibility(result);
+    renderNodes(result, true);
     original = snapshot(graph.nodes);
     const current = rememberEdges();
     for (const [edge, baseline] of savedEdges)
@@ -3667,6 +3879,7 @@ function endArrow() {
 canvas.onpointerdown = (e) => {
   cancelCamera();
   if (!graph || saving || drag || e.button !== 0) return;
+  if (e.target.closest?.(".frame-toggle")) return;
   if (e.target === editor) return;
   editor?.blur();
   if (
@@ -4235,6 +4448,31 @@ document.onkeydown = (e) => {
         e.preventDefault();
         return;
       }
+    }
+  }
+  if (
+    graph.shapes &&
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    !e.shiftKey &&
+    !e.repeat &&
+    !editor &&
+    !drag &&
+    !typing &&
+    !slashState &&
+    !viewsOpen &&
+    !saving &&
+    !conflict &&
+    e.key.toLowerCase() === "c"
+  ) {
+    const boundary = [...selection].find(
+      (n) => n?.kind === "Boundary" && !n.hidden,
+    );
+    if (boundary) {
+      e.preventDefault();
+      toggleBoundaryCollapse(boundary);
+      return;
     }
   }
   if (e.metaKey || e.ctrlKey) {
