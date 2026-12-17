@@ -124,7 +124,7 @@ Click a shape and choose **Brush**, or **Copy style** then Shift-click multiple 
 
 Click a connector or its label to select it. Choose **Straight**, **Elbow** or **Curve** in the bottom toolbar. Choosing a route replaces manual bends, just as in desktop Draw. Undo restores them, even after saving in the same session. Press **Escape** to deselect. Drag the background to pan.
 
-Choose **Arrow** to remove the target marker or add a filled arrowhead. The source marker, label and bends stay in place. Undo restores the exact previous marker.
+Choose **Dashed** to switch between solid and dashed strokes. Choose **Start** or **End** to cycle the source and target markers through `None`, `Arrow`, `Open` and `Diamond`. The opposite marker, label and bends stay in place. Undo restores each exact previous state, even across saves.
 
 Drag either end ring on a selected Draw connector to another shape. The route previews the new attachment before you release. **Escape**, an empty drop or an invalid connection leaves the original in place. The label, manual bends and markers stay with the connector. Connectors tied to named ports do not show these rings.
 
@@ -161,7 +161,7 @@ To find a connector, send `"pick_edge":{"point":{"x":300,"y":120},"zoom":1.5}` t
 
 To reroute a connector, send `"edge_routes":{"arrow-123":{"edge_type":"SimpleBezier","waypoints":[]}}`. The scene's `routes` map lists the desktop presets. Keep the prior `edge_type` and `waypoints` together for undo. Include `focus_edge` with a connector ID to request a highlighted SVG and its label centre. Selection does not change the saved stroke.
 
-Send `"end_markers":{"arrow-123":"None"}` to remove a target marker. The other values are `ArrowClosed`, `ArrowOpen` and `Diamond`. You can set a marker in the same request that creates the connector.
+Send `"dashes":{"arrow-123":true}` to make a connector dashed, `"start_markers":{"arrow-123":"Diamond"}` for the source marker, and `"end_markers":{"arrow-123":"None"}` for the target marker. Supported marker values are listed in `/api/scene` under `markers` (`None`, `ArrowClosed`, `ArrowOpen` and `Diamond`). You can set dashes and markers in the same request that creates the connector.
 
 To reconnect an existing edge, send `"endpoints":{"arrow-123":{"source":"shape-1","target":"shape-4"}}`. Send both node IDs. For a new connector, put the final IDs in `add_edges`. Preview a drop by including `"reconnect":{"id":"arrow-123","end":"target"}` in the connection probe. Use `"source"` for the opposite end.
 

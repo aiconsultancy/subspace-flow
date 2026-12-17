@@ -722,6 +722,36 @@ pub(crate) const ELBOW: gpui_flow::EdgeType = gpui_flow::EdgeType::Step { offset
 pub(crate) const BEND_OFFSET_PX: f32 = 24.;
 pub(crate) const ARROW_HEAD: gpui_flow::MarkerType = gpui_flow::MarkerType::ArrowClosed;
 
+pub(crate) const MARKER_CYCLE: [gpui_flow::MarkerType; 4] = [
+    gpui_flow::MarkerType::None,
+    gpui_flow::MarkerType::ArrowClosed,
+    gpui_flow::MarkerType::ArrowOpen,
+    gpui_flow::MarkerType::Diamond,
+];
+
+pub(crate) fn next_marker(current: gpui_flow::MarkerType) -> gpui_flow::MarkerType {
+    let index = MARKER_CYCLE.iter().position(|&m| m == current).unwrap_or(0);
+    MARKER_CYCLE[(index + 1) % MARKER_CYCLE.len()]
+}
+
+pub(crate) fn start_marker_label(marker: gpui_flow::MarkerType) -> &'static str {
+    match marker {
+        gpui_flow::MarkerType::None => "Start: None",
+        gpui_flow::MarkerType::ArrowClosed => "Start: Arrow",
+        gpui_flow::MarkerType::ArrowOpen => "Start: Open",
+        gpui_flow::MarkerType::Diamond => "Start: Diamond",
+    }
+}
+
+pub(crate) fn end_marker_label(marker: gpui_flow::MarkerType) -> &'static str {
+    match marker {
+        gpui_flow::MarkerType::None => "End: None",
+        gpui_flow::MarkerType::ArrowClosed => "End: Arrow",
+        gpui_flow::MarkerType::ArrowOpen => "End: Open",
+        gpui_flow::MarkerType::Diamond => "End: Diamond",
+    }
+}
+
 pub(crate) fn edge_actions(
     edge: &gpui_flow::FlowEdge,
     state: &Entity<FlowState>,
@@ -805,16 +835,25 @@ pub(crate) fn edge_actions(
             },
         ))
         .child(toolbar_divider(12., &tokens))
+        .child(toggle("route-dashed", "Dashed", edge.dashed, |e| {
+            e.dashed = !e.dashed;
+        }))
+        .child(toolbar_divider(12., &tokens))
         .child(toggle(
-            "route-arrow",
-            "Arrow",
+            "route-marker-start",
+            start_marker_label(edge.marker_start),
+            edge.marker_start != MarkerType::None,
+            |e| {
+                e.marker_start = next_marker(e.marker_start);
+            },
+        ))
+        .child(toolbar_divider(12., &tokens))
+        .child(toggle(
+            "route-marker-end",
+            end_marker_label(edge.marker_end),
             edge.marker_end != MarkerType::None,
             |e| {
-                e.marker_end = if e.marker_end == MarkerType::None {
-                    ARROW_HEAD
-                } else {
-                    MarkerType::None
-                };
+                e.marker_end = next_marker(e.marker_end);
             },
         ))
     } else {
@@ -1341,5 +1380,28 @@ mod tests {
         assert_eq!(&png[12..16], b"IHDR");
         assert!(png.windows(4).any(|w| w == b"IDAT"));
         assert!(png.windows(4).any(|w| w == b"IEND"));
+    }
+
+    #[test]
+    fn marker_cycle_visits_all_variants_and_wraps() {
+        use gpui_flow::MarkerType;
+        assert_eq!(
+            super::MARKER_CYCLE,
+            [
+                MarkerType::None,
+                MarkerType::ArrowClosed,
+                MarkerType::ArrowOpen,
+                MarkerType::Diamond,
+            ]
+        );
+        let mut current = MarkerType::None;
+        let mut seen = Vec::new();
+        for _ in 0..super::MARKER_CYCLE.len() {
+            seen.push(current);
+            current = super::next_marker(current);
+        }
+        assert_eq!(seen, super::MARKER_CYCLE);
+        assert_eq!(current, MarkerType::None);
+        assert_eq!(super::next_marker(MarkerType::Diamond), MarkerType::None);
     }
 }
