@@ -185,10 +185,14 @@ impl Server {
             + usize::from(erase.is_some())
             + usize::from(layout.recognize.is_some())
             + usize::from(layout.probe.is_some())
-            + usize::from(layout.pick_edge.is_some());
+            + usize::from(layout.pick_edge.is_some())
+            + usize::from(layout.drag_label.is_some());
         if probes > 1
             || (save && probes != 0)
-            || ((insert.is_some() || layout.recognize.is_some() || erase.is_some())
+            || ((insert.is_some()
+                || layout.recognize.is_some()
+                || erase.is_some()
+                || layout.drag_label.is_some())
                 && self.board != Board::Architecture)
         {
             return Err("Use one compatible probe per preview request".into());
@@ -199,6 +203,7 @@ impl Server {
         let probe = layout.probe.clone();
         let pick = layout.pick_edge;
         let focus = layout.focus_edge.clone();
+        let drag = layout.drag_label.clone();
         let removed: Vec<_> = diagram
             .state
             .edges
@@ -266,8 +271,15 @@ impl Server {
             let edge = hit["id"]
                 .as_str()
                 .and_then(|id| scene::highlight(&mut diagram, id));
-            return Ok(json_reply(200, json!({"edge":edge})));
+            return Ok(json_reply(
+                200,
+                json!({"edge":edge,"labelTarget":hit.get("labelTarget").cloned().unwrap_or(Value::Null)}),
+            ));
         }
+        let label_drag = match drag {
+            Some(drag_probe) => Some(diagram.preview_label_drag(drag_probe)?),
+            None => None,
+        };
         let arrow = probe.map(|p| diagram.preview_arrow(p)).transpose()?;
         let revision = if save {
             let mut history = self
@@ -300,10 +312,18 @@ impl Server {
         }
         let split = insert.and_then(|p| p.preview(&mut diagram.state));
         let connections = scene::connections(&diagram);
-        let highlight = focus
+        let highlight_id = label_drag
+            .as_ref()
+            .and_then(|value| value["edge"].as_str())
+            .map(str::to_owned)
+            .or(focus);
+        let highlight = highlight_id
             .as_deref()
             .and_then(|id| scene::highlight(&mut diagram, id));
         let mut response = json!({"revision":revision,"arrow":arrow,"split":split,"connections":connections,"highlight":highlight,"symbols":scene::symbols(&diagram,&painted),"bounds":bounds});
+        if let Some(label_drag) = label_drag {
+            response["labelDrag"] = label_drag;
+        }
         if has_visibility {
             response["visibility"] = scene::visibility(&diagram);
         }

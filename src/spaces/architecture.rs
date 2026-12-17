@@ -58,10 +58,16 @@ enum Pane {
     Packs,
     Source,
 }
-enum LabelTarget {
+pub(super) enum LabelTarget {
     Node(SharedString),
     Note(SharedString),
-    Edge(SharedString),
+    Edge {
+        id: SharedString,
+        target: gpui_flow::EdgeLabelTarget,
+        /// When `Some(t)`, submitting non-empty text appends a brand-new extra label at `t`
+        /// (cancelling or submitting empty discards without polluting undo!).
+        create_at_t: Option<f32>,
+    },
 }
 pub struct Architecture {
     file_input: Option<WeakEntity<InputState>>,
@@ -1859,6 +1865,7 @@ impl Dashboard for Architecture {
                 let state = state.clone();
                 let preview_state = state.clone();
                 let edge_owner = owner.clone();
+                let label_owner = owner.clone();
                 g.no_node_chrome()
                     .quiet_ports()
                     .viewport_portal(move |_, window, cx| {
@@ -1921,15 +1928,26 @@ impl Dashboard for Architecture {
                             e.sketch = sketch;
                         }
                     })
+                    .on_edge_label_double_click(move |edge_id, target, w, cx| {
+                        let _ = label_owner.update(cx, |s, cx| {
+                            s.begin_edge_label_target(edge_id.clone(), target.clone(), w, cx)
+                        });
+                    })
                     .edge_toolbar(move |e, state, _, cx| {
                         let owner = edge_owner.clone();
+                        let add_owner = edge_owner.clone();
                         let id = e.id.clone();
+                        let add_id = e.id.clone();
                         edge_actions(
                             e,
                             state,
                             Some(Box::new(move |w, cx| {
                                 let _ =
                                     owner.update(cx, |s, cx| s.begin_edge_label(id.clone(), w, cx));
+                            })),
+                            Some(Box::new(move |w, cx| {
+                                let _ = add_owner
+                                    .update(cx, |s, cx| s.begin_add_edge_label(add_id.clone(), w, cx));
                             })),
                             cx,
                         )

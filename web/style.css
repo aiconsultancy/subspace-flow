@@ -698,6 +698,41 @@ body[data-detail-tier="system"] .node.icon span {
 #bends button:active {
   cursor: grabbing;
 }
+#edge-labels {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+}
+#edge-labels button {
+  position: absolute;
+  pointer-events: auto;
+  transform: translate(-50%, -50%);
+  display: block;
+  box-sizing: border-box;
+  min-width: 34px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1.5px dashed rgba(0, 135, 124, 0.55);
+  background: rgba(255, 255, 255, 0.14);
+  color: transparent;
+  font-size: 0;
+  cursor: grab;
+  touch-action: none;
+}
+#edge-labels button:hover,
+#edge-labels button:focus-visible {
+  border: 1.5px solid #00877c;
+  background: rgba(0, 135, 124, 0.12);
+  box-shadow: 0 2px 8px rgba(0, 135, 124, 0.22);
+}
+#edge-labels button:active,
+#edge-labels button.dragging {
+  cursor: grabbing;
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.14);
+}
 #bend {
   min-width: 90px;
   justify-content: center;
@@ -705,9 +740,12 @@ body[data-detail-tier="system"] .node.icon span {
 }
 @media (max-width: 760px) {
   #route:not([hidden]) {
-    gap: 1px;
+    gap: 2px;
     flex-wrap: wrap;
     justify-content: center;
+    width: max-content;
+    max-width: calc(100% - 16px);
+    box-sizing: border-box;
   }
   #route button {
     padding-inline: 5px;

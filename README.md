@@ -34,7 +34,7 @@ Press **P** and draw a rectangle, diamond or ellipse. Close the loop and pause f
 
 In Select mode, drag across empty canvas to select several shapes. **Row** aligns their tops and spaces them evenly. Press **H** for the hand tool or hold **Space** to pan temporarily. **V** returns to Select.
 
-Drag a corner to resize both dimensions or a side grip to change one. Hold **Shift** to preserve proportions or **Option** to bypass alignment guides. Press **Escape** during a drag to cancel. Select a connector to edit its label, choose Straight, Elbow or Curve, toggle the arrowhead, or add a bend. Automatic Elbow routing detours cleanly around intermediate cards and collapsed boundaries as you move or resize shapes; manual bends always stay where you put them, and clearing bends or choosing Elbow restores automatic obstacle-aware routing.
+Drag a corner to resize both dimensions or a side grip to change one. Hold **Shift** to preserve proportions or **Option** to bypass alignment guides. Press **Escape** during a drag to cancel. Select a connector to edit its label, click **+ Label** to add up to five extra labels (such as endpoints, multiplicities or protocols), drag any label pill smoothly along or off the wire (within 10 units it snaps onto the route, and automatic collision avoidance keeps pills clear of cards, arrowheads and neighbouring labels), choose Straight, Elbow or Curve, toggle markers or dashes, or add a bend. Automatic Elbow routing detours cleanly around intermediate cards and collapsed boundaries as you move or resize shapes; manual bends always stay where you put them, and clearing bends or choosing Elbow restores automatic obstacle-aware routing.
 
 **Shapes** opens the C4, Visio and cloud libraries. Use the **Inspector** to change labels, colors, alignment and routing. **File → Export** offers SVG, Mermaid C4 and D2. The API board ID for Draw is `architecture`.
 
@@ -164,7 +164,7 @@ Drag either end ring on a selected Draw connector to another shape. The route pr
 
 Choose **+ Bend** to add a waypoint. Drag the orange handle, or focus it and use the arrow keys to nudge it by one drawing unit. Hold **Shift** to move ten units. **Escape** cancels a drag. One Undo reverses the whole drag. Moving a connected shape leaves the waypoint in place. **Clear bend** removes the waypoint and returns to the previous routing mode. On connectors with several waypoints, **Clear bends** removes them all.
 
-Press **Enter** on a selected connector, choose **Label** or double-click the connector to edit its text. Press **Enter** to apply, **Escape** to cancel, or clear the text and press **Enter** to remove the label.
+Press **Enter** on a selected connector, choose **Label** or double-click the connector or any label pill to edit its text. Choose **+ Label** to add up to five extra labels along the wire. Drag any label handle on a selected connector to reposition it along or off the path, or focus it and use the arrow keys (**Shift** for ten units) to nudge it; **Escape** cancels a drag, and one Undo reverses the whole move. Press **Enter** to apply text, **Escape** to cancel, or clear the text and press **Enter** to remove that label. Collision avoidance keeps labels off cards, markers and neighbouring pills in both desktop Draw and the browser.
 
 | HTTP request | Result |
 |---|---|
@@ -191,7 +191,7 @@ To preview a connection from a shape handle, include `"probe":{"source":"api","p
 
 When the target is in `add_nodes`, include `"direction":"right"` on the new edge to have Draw place the target beside the source and avoid overlapping neighbours. The other directions are `left`, `up` and `down`. Read the resulting position from `bounds`.
 
-To find a connector, send `"pick_edge":{"point":{"x":300,"y":120},"zoom":1.5}` to `/api/preview`. The response contains `edge` with its `id` and label `center` in drawing coordinates, or `null` for a miss. Send `"edge_labels":{"arrow-123":"Approved"}` to label an existing connector or one in `add_edges`. An empty string clears the label.
+To find a connector, send `"pick_edge":{"point":{"x":300,"y":120},"zoom":1.5}` to `/api/preview`. The response contains `edge` with its `id`, label `center` in drawing coordinates and optional `labelTarget` (`"primary"` or an extra label ID when a pill is hit), or `null` for a miss. Send `"edge_labels":{"arrow-123":"Approved"}` to label an existing connector or one in `add_edges`, or `"edge_label_layouts":{"arrow-123":{"label":"Approved","label_placement":{"t":0.5,"offset_x":0,"offset_y":-24},"extra_labels":[{"id":"lbl-1","text":"TLS 1.3","t":0.22}]}}` to update primary and extra labels and placements atomically (up to `maxExtraLabels` in `/api/scene`). Preview a label drag with `"drag_label":{"id":"arrow-123","target":"primary","point":{"x":280,"y":96}}` in `/api/preview`; the response includes the projected `labelDrag` placement and updated `highlight.labels`. An empty string clears the label.
 
 To reroute a connector, send `"edge_routes":{"arrow-123":{"edge_type":"SimpleBezier","waypoints":[]}}`. The scene's `routes` map lists the desktop presets. Keep the prior `edge_type` and `waypoints` together for undo. Include `focus_edge` with a connector ID to request a highlighted SVG and its label centre. Selection does not change the saved stroke.
 

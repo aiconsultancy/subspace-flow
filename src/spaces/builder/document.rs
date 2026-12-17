@@ -172,6 +172,23 @@ impl Document {
             if !valid {
                 return Err("Edge routing geometry is invalid".into());
             }
+            if let Some(placement) = &edge.label_placement
+                && !placement.is_valid()
+            {
+                return Err("Edge label placement is invalid".into());
+            }
+            if edge.extra_labels.len() > gpui_flow::MAX_EDGE_EXTRA_LABELS {
+                return Err(format!(
+                    "At most {} additional connector labels are allowed",
+                    gpui_flow::MAX_EDGE_EXTRA_LABELS
+                ));
+            }
+            let mut extra_ids = HashSet::new();
+            for extra in &edge.extra_labels {
+                if !extra.is_valid() || !extra_ids.insert(extra.id.clone()) {
+                    return Err("Edge labels must be valid with unique IDs".into());
+                }
+            }
         }
         if self.bookmarks.len() > gpui_flow::MAX_BOOKMARKS {
             return Err(format!(
@@ -365,5 +382,50 @@ mod tests {
         assert_ne!(third, first);
         assert_ne!(third, second);
         assert!(state.get_node(&third).is_none());
+    }
+
+    #[test]
+    fn connector_label_metadata_is_validated_and_round_trips() {
+        let nodes = vec![FlowNode::new("a", 0., 0.), FlowNode::new("b", 200., 0.)];
+        let document =
+            |edge: FlowEdge| Document::new(nodes.clone(), vec![edge], Viewport::default());
+        let mut edge = FlowEdge::new("e", "a", "b")
+            .label("Primary")
+            .label_placement(gpui_flow::EdgeLabelPlacement {
+                t: 0.4,
+                offset_x: 1.0,
+                offset_y: 2.0,
+            })
+            .extra_labels(vec![gpui_flow::EdgeLabel::new("lbl-1", "1:N", 0.7)]);
+        let bytes = document(edge.clone()).encode().unwrap();
+        let restored = Document::decode(&bytes).unwrap();
+        assert_eq!(restored.edges[0], edge);
+        edge.label_placement = Some(gpui_flow::EdgeLabelPlacement {
+            t: 1.5,
+            offset_x: 0.0,
+            offset_y: 0.0,
+        });
+        assert!(document(edge.clone()).encode().is_err());
+        edge.label_placement = Some(gpui_flow::EdgeLabelPlacement {
+            t: 0.5,
+            offset_x: 500.0,
+            offset_y: 0.0,
+        });
+        assert!(document(edge.clone()).encode().is_err());
+        edge.label_placement = None;
+        edge.extra_labels = vec![
+            gpui_flow::EdgeLabel::new("lbl-1", "A", 0.5);
+            gpui_flow::MAX_EDGE_EXTRA_LABELS + 1
+        ];
+        assert!(document(edge.clone()).encode().is_err());
+        edge.extra_labels = vec![
+            gpui_flow::EdgeLabel::new("lbl-1", "A", 0.5),
+            gpui_flow::EdgeLabel::new("lbl-1", "B", 0.8),
+        ];
+        assert!(document(edge.clone()).encode().is_err());
+        edge.extra_labels = vec![gpui_flow::EdgeLabel::new("", "A", 0.5)];
+        assert!(document(edge.clone()).encode().is_err());
+        edge.extra_labels = vec![gpui_flow::EdgeLabel::new("lbl-1", "A", 2.0)];
+        assert!(document(edge.clone()).encode().is_err());
     }
 }

@@ -535,8 +535,22 @@ pub(crate) fn query(state: &FlowState, lib: &Library, raw: &str) -> Vec<SearchMa
             None
         };
 
-        let label = edge.label.as_deref().map(str::trim).unwrap_or("");
-        let label_lower = label.to_lowercase();
+        let primary = edge
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| !label.is_empty());
+        let extras: Vec<&str> = edge
+            .extra_labels
+            .iter()
+            .map(|extra| extra.text.trim())
+            .filter(|text| !text.is_empty())
+            .collect();
+        let labels: Vec<String> = primary
+            .into_iter()
+            .chain(extras.iter().copied())
+            .map(str::to_lowercase)
+            .collect();
         let src_title = endpoint_title(state, edge.source.as_str());
         let tgt_title = endpoint_title(state, edge.target.as_str());
         let src_lower = src_title.to_lowercase();
@@ -574,7 +588,10 @@ pub(crate) fn query(state: &FlowState, lib: &Library, raw: &str) -> Vec<SearchMa
         let mut total = 0u32;
         let mut matched = true;
         for token in &tokens {
-            let mut best = edge_label_score(token, &label_lower);
+            let mut best = 0;
+            for label in &labels {
+                best = best.max(edge_label_score(token, label));
+            }
             if src_lower.contains(token.as_str()) || tgt_lower.contains(token.as_str()) {
                 best = best.max(42);
             }
@@ -597,18 +614,23 @@ pub(crate) fn query(state: &FlowState, lib: &Library, raw: &str) -> Vec<SearchMa
             continue;
         }
 
-        let title = if label.is_empty() {
-            format!("{src_title} → {tgt_title}")
-        } else {
+        let title = if let Some(label) = primary {
             label.to_owned()
+        } else if let Some(first) = extras.first() {
+            (*first).to_owned()
+        } else {
+            format!("{src_title} → {tgt_title}")
         };
         let badge = if edge.dashed { "Async link" } else { "Link" };
-        let subtitle = if !label.is_empty() {
-            if collapsed_proxy.is_some() {
-                format!("{src_title} → {tgt_title} · collapsed")
-            } else {
-                format!("{src_title} → {tgt_title}")
+        let subtitle = if primary.is_some() || !extras.is_empty() {
+            let mut parts = vec![format!("{src_title} → {tgt_title}")];
+            if primary.is_some() && !extras.is_empty() {
+                parts.push(extras.join(" · "));
             }
+            if collapsed_proxy.is_some() {
+                parts.push("collapsed".to_owned());
+            }
+            parts.join(" · ")
         } else if edge.dashed {
             "Dashed connector".to_owned()
         } else {
@@ -1269,5 +1291,47 @@ mod tests {
         let mut hidden = FlowState::new(vec![card("secret", "Hidden thing", "rectangle")], vec![]);
         hidden.nodes[0].hidden = true;
         assert!(query(&hidden, &lib, "hidden").is_empty());
+    }
+
+    #[test]
+    fn connector_search_matches_extra_labels_and_surfaces_them() {
+        let lib = Library::new();
+        let nodes = || {
+            vec![
+                card("a", "Orders API", "rectangle"),
+                card("b", "Payments", "rectangle"),
+            ]
+        };
+        let mut edge = FlowEdge::new("rel", "a", "b");
+        edge.extra_labels = vec![
+            gpui_flow::EdgeLabel::new("lbl-1", "1:N", 0.22),
+            gpui_flow::EdgeLabel::new("lbl-2", "HTTPS", 0.78),
+        ];
+        let state = FlowState::new(nodes(), vec![edge.clone()]);
+        let https = query(&state, &lib, "https");
+        assert_eq!(https.len(), 1);
+        assert_eq!(https[0].title, "1:N");
+        assert_eq!(https[0].subtitle, "Orders API → Payments");
+        assert_eq!(https[0].target, SearchTarget::Edge("rel".into()));
+        let cardinality = query(&state, &lib, "1:n");
+        assert_eq!(cardinality.len(), 1);
+        assert_eq!(cardinality[0].title, "1:N");
+        let combined = query(&state, &lib, "orders https");
+        assert_eq!(combined.len(), 1);
+        assert_eq!(combined[0].title, "1:N");
+
+        edge.label = Some("Charges".into());
+        let state = FlowState::new(nodes(), vec![edge]);
+        let charges = query(&state, &lib, "charges");
+        assert_eq!(charges.len(), 1);
+        assert_eq!(charges[0].title, "Charges");
+        assert_eq!(charges[0].subtitle, "Orders API → Payments · 1:N · HTTPS");
+        for term in ["1:n", "https", "orders https"] {
+            let hits = query(&state, &lib, term);
+            assert_eq!(hits.len(), 1, "expected one connector for {term}");
+            assert_eq!(hits[0].title, "Charges");
+            assert!(hits[0].subtitle.contains("1:N"));
+            assert!(hits[0].subtitle.contains("HTTPS"));
+        }
     }
 }
