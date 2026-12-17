@@ -391,6 +391,48 @@ mod tests {
         let (document, _) = Drawing::decode(bytes.as_bytes()).unwrap();
         assert_eq!(document.expanded_trunks, vec![trunk.id]);
     }
+
+    #[test]
+    fn layout_preview_does_not_dirty_session_until_applied() {
+        let mut a = card("a", "Receive", "rectangle").size(180., 90.);
+        a.position = gpui_flow::FlowPoint::new(0., 0.);
+        let mut b = card("b", "Send", "diamond").size(180., 90.);
+        b.position = gpui_flow::FlowPoint::new(640., 320.);
+        let mut state = FlowState::new(vec![a, b], vec![]);
+        let lib = Library::new();
+        let mut session = Session::default();
+        session.saved(
+            File {
+                path: "Layout review.json".into(),
+                revision: "saved".into(),
+            },
+            Drawing::snapshot(&state, &lib).graph,
+        );
+        session.refresh(&state);
+        assert!(!session.dirty);
+
+        let baseline = state.nodes.clone();
+        let plan = state.compute_layout(gpui_flow::LayoutPreset::Horizontal);
+        assert!(plan.moved_count > 0);
+        for (id, target) in &plan.positions {
+            if let Some(node) = state.get_node_mut(id)
+                && !node.locked
+            {
+                node.position = *target;
+            }
+        }
+        assert!(!session.is_dirty_with_nodes(&state, Some(&baseline)));
+        assert!(!session.dirty);
+
+        state.nodes = baseline;
+        state.rebuild_lookup();
+        assert!(!session.is_dirty_with_nodes(&state, None));
+        assert!(!session.dirty);
+
+        assert!(state.apply_layout_preset(gpui_flow::LayoutPreset::Horizontal));
+        assert!(session.is_dirty_with_nodes(&state, None));
+        assert!(session.dirty);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -424,31 +466,36 @@ impl Session {
     }
 
     pub(super) fn refresh(&mut self, state: &FlowState) {
+        self.refresh_with_nodes(state, None);
+    }
+
+    pub(super) fn refresh_with_nodes(
+        &mut self,
+        state: &FlowState,
+        preview_baseline: Option<&[gpui_flow::FlowNode]>,
+    ) {
+        let nodes = preview_baseline.unwrap_or(&state.nodes);
         // Selection, layout measurements and camera navigation are transient
         // and do not constitute a drawing edit. Layer order is explicit state.
         self.dirty = self.recovered
             || self.saved_paper != state.paper
             || self.saved_bookmarks != state.bookmarks
             || self.saved_expanded_trunks != state.expanded_trunks
-            || self.saved_nodes.len() != state.nodes.len()
+            || self.saved_nodes.len() != nodes.len()
             || self.saved_edges.len() != state.edges.len()
-            || self
-                .saved_nodes
-                .iter_mut()
-                .zip(&state.nodes)
-                .any(|(old, n)| {
-                    old.selected = n.selected;
-                    old.dragging = n.dragging;
-                    // JSON materialises measured sizes as explicit dimensions.
-                    if old.dimensions() != n.dimensions() {
-                        return true;
-                    }
-                    old.width = n.width;
-                    old.height = n.height;
-                    old.measured_width = n.measured_width;
-                    old.measured_height = n.measured_height;
-                    old != n
-                })
+            || self.saved_nodes.iter_mut().zip(nodes).any(|(old, n)| {
+                old.selected = n.selected;
+                old.dragging = n.dragging;
+                // JSON materialises measured sizes as explicit dimensions.
+                if old.dimensions() != n.dimensions() {
+                    return true;
+                }
+                old.width = n.width;
+                old.height = n.height;
+                old.measured_width = n.measured_width;
+                old.measured_height = n.measured_height;
+                old != n
+            })
             || self
                 .saved_edges
                 .iter_mut()
@@ -457,6 +504,15 @@ impl Session {
                     old.selected = e.selected;
                     old != e
                 });
+    }
+
+    pub(super) fn is_dirty_with_nodes(
+        &mut self,
+        state: &FlowState,
+        preview_baseline: Option<&[gpui_flow::FlowNode]>,
+    ) -> bool {
+        self.refresh_with_nodes(state, preview_baseline);
+        self.dirty
     }
 
     fn name(&self) -> String {
@@ -571,6 +627,9 @@ impl Architecture {
         if self.file.saving.is_some() {
             return;
         }
+        if self.layout_preview.is_some() || self.layout_open {
+            self.discard_layout_preview(cx);
+        }
         self.commit_label(cx);
         let state = self.core.state.read(cx);
         if state.drag_state.is_some()
@@ -642,6 +701,7 @@ impl Architecture {
         assets: Library,
         cx: &mut Context<Self>,
     ) {
+        self.discard_layout_preview(cx);
         self.clear_recovery(cx);
         self.request += 1;
         self.tool = "select";
@@ -690,6 +750,9 @@ impl Architecture {
     ) {
         if self.file.saving.is_some() || !self.core.state.read(cx).interactive {
             return;
+        }
+        if self.layout_preview.is_some() || self.layout_open {
+            self.discard_layout_preview(cx);
         }
         self.commit_label(cx);
         self.file.refresh(self.core.state.read(cx));

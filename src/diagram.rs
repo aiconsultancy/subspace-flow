@@ -63,6 +63,12 @@ pub struct Diagram {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct LayoutPreviewProbe {
+    pub preset: gpui_flow::LayoutPreset,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Layout {
     pub revision: String,
     pub positions: HashMap<String, FlowPoint>,
@@ -114,6 +120,8 @@ pub struct Layout {
     pub bookmarks: Option<Vec<gpui_flow::ViewportBookmark>>,
     #[serde(default)]
     pub expanded_trunks: Option<Vec<String>>,
+    #[serde(default)]
+    pub layout_preview: Option<LayoutPreviewProbe>,
     pub focus_edge: Option<String>,
     pub pick_edge: Option<EdgePick>,
     #[serde(default)]
@@ -122,6 +130,44 @@ pub struct Layout {
     pub(crate) insert: Option<crate::spaces::architecture::insertion::Probe>,
     pub(crate) recognize: Option<PencilProbe>,
     pub(crate) erase: Option<EraseProbe>,
+}
+
+impl Layout {
+    pub(crate) fn has_edits(&self) -> bool {
+        !self.positions.is_empty()
+            || !self.styles.is_empty()
+            || !self.labels.is_empty()
+            || !self.sizes.is_empty()
+            || !self.kinds.is_empty()
+            || !self.add_nodes.is_empty()
+            || !self.remove_nodes.is_empty()
+            || !self.add_edges.is_empty()
+            || !self.remove_edges.is_empty()
+            || !self.restore_edges.is_empty()
+            || !self.edge_labels.is_empty()
+            || !self.edge_label_layouts.is_empty()
+            || !self.edge_routes.is_empty()
+            || !self.end_markers.is_empty()
+            || !self.start_markers.is_empty()
+            || !self.dashes.is_empty()
+            || !self.endpoints.is_empty()
+            || !self.collapsed.is_empty()
+            || !self.user_hidden.is_empty()
+            || !self.locked.is_empty()
+            || !self.z_indices.is_empty()
+            || !self.parents.is_empty()
+            || self.paper.is_some()
+            || self.bookmarks.is_some()
+            || self.expanded_trunks.is_some()
+            || self.layout_preview.is_some()
+            || self.focus_edge.is_some()
+            || self.pick_edge.is_some()
+            || self.drag_label.is_some()
+            || self.probe.is_some()
+            || self.insert.is_some()
+            || self.recognize.is_some()
+            || self.erase.is_some()
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -1276,6 +1322,7 @@ impl Diagram {
         let mut changed = Vec::new();
         let mut positions = layout.positions;
         let mut updates = Vec::with_capacity(positions.len());
+        let mut moved_collapsed = Vec::new();
         for (index, node) in self.state.nodes.iter().enumerate() {
             let locked = locked_overrides
                 .get(node.id.as_str())
@@ -1302,17 +1349,26 @@ impl Diagram {
             }
             let label = labels.remove(node.id.as_ref());
             let size = if let Some([w, h]) = sizes.remove(node.id.as_ref()) {
-                if self.board != Board::Architecture
-                    || !notes::resizable(node)
-                    || !valid_size([w, h])
-                {
+                if self.board != Board::Architecture || !valid_size([w, h]) {
                     return Err(format!("Invalid resize for {}", node.id));
                 }
-                let origin = node.dimensions();
-                Some(
-                    node.resized_dimensions(origin, (w - origin.0, h - origin.1), None, false)
-                        .ok_or_else(|| format!("Invalid size limits for {}", node.id))?,
-                )
+                if kind(node) == "Boundary" {
+                    if locked || node.collapsed || !node.resizable {
+                        return Err(format!("Invalid resize for {}", node.id));
+                    }
+                    Some((
+                        w.max(node.min_width.unwrap_or(160.0)),
+                        h.max(node.min_height.unwrap_or(96.0)),
+                    ))
+                } else if notes::resizable(node) {
+                    let origin = node.dimensions();
+                    Some(
+                        node.resized_dimensions(origin, (w - origin.0, h - origin.1), None, false)
+                            .ok_or_else(|| format!("Invalid size limits for {}", node.id))?,
+                    )
+                } else {
+                    return Err(format!("Invalid resize for {}", node.id));
+                }
             } else {
                 None
             };
@@ -1342,6 +1398,9 @@ impl Diagram {
             if !node.draggable || !valid_position(point) {
                 return Err(format!("Invalid move for {}", node.id));
             }
+            if node.collapsed && node.position != point {
+                moved_collapsed.push((node.id.clone(), node.position, point));
+            }
             updates.push((index, point));
         }
         if !positions.is_empty()
@@ -1355,6 +1414,30 @@ impl Diagram {
         }
         for (index, point) in updates {
             self.state.nodes[index].position = point;
+        }
+        for (boundary_id, old, new) in moved_collapsed {
+            let (dx, dy) = (new.x - old.x, new.y - old.y);
+            if dx == 0. && dy == 0. {
+                continue;
+            }
+            let descendants: Vec<usize> = {
+                let state = &self.state;
+                state
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, node)| {
+                        node.id != boundary_id
+                            && node.hidden
+                            && state.is_ancestor(boundary_id.as_str(), node.id.as_str())
+                    })
+                    .map(|(index, _)| index)
+                    .collect()
+            };
+            for index in descendants {
+                self.state.nodes[index].position.x += dx;
+                self.state.nodes[index].position.y += dy;
+            }
         }
         Ok(changed
             .into_iter()
@@ -1681,6 +1764,88 @@ impl Diagram {
             }
         }
         Ok(changed)
+    }
+
+    pub fn preview_layout(
+        &mut self,
+        probe: LayoutPreviewProbe,
+    ) -> Result<(Vec<usize>, Value), String> {
+        if self.board != Board::Architecture {
+            return Err("Layouts are only supported in Draw".into());
+        }
+        let plan = self.state.compute_layout(probe.preset);
+        let mut moved_collapsed = Vec::new();
+        for node in &self.state.nodes {
+            if node.locked || !node.collapsed {
+                continue;
+            }
+            let Some(&target) = plan.positions.get(&node.id) else {
+                continue;
+            };
+            if node.position != target {
+                moved_collapsed.push((node.id.clone(), node.position, target));
+            }
+        }
+        for node in &mut self.state.nodes {
+            let Some(&target) = plan.positions.get(&node.id) else {
+                continue;
+            };
+            if !node.locked {
+                node.position = target;
+            }
+        }
+        let mut painted = Vec::new();
+        for (index, node) in self.state.nodes.iter_mut().enumerate() {
+            let Some(&(width, height)) = plan.sizes.get(&node.id) else {
+                continue;
+            };
+            if node.locked || node.collapsed {
+                continue;
+            }
+            let (current_width, current_height) = node.dimensions();
+            node.width = Some(width);
+            node.height = Some(height);
+            if (current_width - width).abs() > 0.5 || (current_height - height).abs() > 0.5 {
+                painted.push(index);
+            }
+        }
+        for (boundary_id, old, new) in moved_collapsed {
+            let (dx, dy) = (new.x - old.x, new.y - old.y);
+            if dx == 0. && dy == 0. {
+                continue;
+            }
+            let descendants: Vec<usize> = {
+                let state = &self.state;
+                state
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, node)| {
+                        node.id != boundary_id
+                            && node.hidden
+                            && state.is_ancestor(boundary_id.as_str(), node.id.as_str())
+                    })
+                    .map(|(index, _)| index)
+                    .collect()
+            };
+            for index in descendants {
+                self.state.nodes[index].position.x += dx;
+                self.state.nodes[index].position.y += dy;
+            }
+        }
+        self.state.sync_boundary_collapse();
+        let mut sizes_map = serde_json::Map::new();
+        for (id, &(width, height)) in &plan.sizes {
+            sizes_map.insert(id.to_string(), json!([width, height]));
+        }
+        let preview = json!({
+            "preset": probe.preset.id(),
+            "positions": plan.positions,
+            "sizes": sizes_map,
+            "movedCount": plan.moved_count,
+            "pinnedCount": plan.pinned_count,
+        });
+        Ok((painted, preview))
     }
 
     pub fn save(&self, path: &Path) -> Result<String, String> {
@@ -4655,5 +4820,232 @@ Handles orders",
         for pair in lane_ys.windows(2) {
             assert!((pair[1] - pair[0] - gpui_flow::TRUNK_LANE_GAP).abs() < 0.1);
         }
+    }
+
+    #[test]
+    fn layout_preview_is_deterministic_for_all_presets_and_keeps_locked_nodes_pinned() {
+        let mut group = card("group", "Storefront", "Boundary").size(120., 80.);
+        group.position = FlowPoint::new(0., 0.);
+        let mut a = card("a", "Web app", "rectangle");
+        a.parent_id = Some("group".into());
+        a.position = FlowPoint::new(12., 24.);
+        let mut b = card("b", "Orders API", "rectangle");
+        b.parent_id = Some("group".into());
+        b.position = FlowPoint::new(420., 260.);
+        let mut locked = card("locked", "Pinned", "rectangle");
+        locked.locked = true;
+        locked.position = FlowPoint::new(640., 90.);
+        let mut diagram = diagram_with(
+            vec![group, a, b, locked],
+            vec![gpui_flow::FlowEdge::new("link", "a", "b")],
+        );
+        let baseline = diagram.state.nodes.clone();
+        let locked_position = diagram.state.get_node(&"locked".into()).unwrap().position;
+        let baseline_symbol = scene::symbols(&diagram, &[0])["group"].clone();
+        for preset in gpui_flow::LayoutPreset::ALL {
+            diagram.state.nodes = baseline.clone();
+            diagram.state.rebuild_lookup();
+            diagram.state.sync_boundary_collapse();
+            let (painted, first) = diagram
+                .preview_layout(LayoutPreviewProbe { preset })
+                .unwrap();
+            assert_eq!(first["preset"], json!(preset.id()));
+            assert!(
+                first["movedCount"].as_u64().unwrap() > 0,
+                "{preset:?} should move nodes"
+            );
+            assert!(
+                painted.contains(&0),
+                "{preset:?} should repaint resized boundary"
+            );
+            let sizes = first["sizes"].as_object().unwrap();
+            assert!(sizes.contains_key("group"), "{preset:?}: {sizes:?}");
+            let (width, height) = diagram
+                .state
+                .get_node(&"group".into())
+                .unwrap()
+                .dimensions();
+            assert!(
+                width > 120. || height > 80.,
+                "{preset:?} did not resize boundary: {width}x{height}"
+            );
+            assert_eq!(sizes["group"], json!([width, height]));
+            assert!(
+                !first["positions"]
+                    .as_object()
+                    .unwrap()
+                    .contains_key("locked")
+            );
+            assert_eq!(
+                diagram.state.get_node(&"locked".into()).unwrap().position,
+                locked_position
+            );
+            let symbol = scene::symbols(&diagram, &painted)["group"].clone();
+            assert_ne!(
+                symbol, baseline_symbol,
+                "{preset:?} symbol should reflect resized boundary"
+            );
+            assert!(
+                symbol
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("{width} {height}"))
+            );
+
+            diagram.state.nodes = baseline.clone();
+            diagram.state.rebuild_lookup();
+            diagram.state.sync_boundary_collapse();
+            let (second_painted, second) = diagram
+                .preview_layout(LayoutPreviewProbe { preset })
+                .unwrap();
+            assert_eq!(second_painted, painted);
+            assert_eq!(first, second);
+        }
+        let mut builder = Diagram {
+            board: Board::Builder,
+            state: FlowState::new(vec![shape("x", 0., 0.)], vec![]),
+            assets: Library::new(),
+            revision: String::new(),
+        };
+        assert_eq!(
+            builder
+                .preview_layout(LayoutPreviewProbe {
+                    preset: gpui_flow::LayoutPreset::Grid,
+                })
+                .unwrap_err(),
+            "Layouts are only supported in Draw"
+        );
+    }
+
+    #[test]
+    fn layout_apply_batch_resizes_boundaries_round_trips_and_rejects_locked_or_collapsed() {
+        let mut group = card("group", "Storefront", "Boundary").size(120., 80.);
+        group.position = FlowPoint::new(0., 0.);
+        let mut a = card("a", "Web app", "rectangle");
+        a.parent_id = Some("group".into());
+        a.position = FlowPoint::new(20., 30.);
+        let mut b = card("b", "Orders API", "rectangle");
+        b.parent_id = Some("group".into());
+        b.position = FlowPoint::new(500., 320.);
+        let mut diagram = diagram_with(vec![group, a, b], vec![]);
+        let baseline = diagram.state.nodes.clone();
+        let (_, preview) = diagram
+            .preview_layout(LayoutPreviewProbe {
+                preset: gpui_flow::LayoutPreset::Horizontal,
+            })
+            .unwrap();
+        let group_size = preview["sizes"]["group"].as_array().unwrap().clone();
+        assert!(group_size.len() == 2);
+
+        diagram.state.nodes = baseline;
+        diagram.state.rebuild_lookup();
+        diagram.state.sync_boundary_collapse();
+        let layout: Layout = serde_json::from_value(json!({
+            "revision": "test",
+            "positions": preview["positions"],
+            "sizes": preview["sizes"],
+        }))
+        .unwrap();
+        let changed = diagram.apply_layout(layout).unwrap();
+        assert!(changed.contains(&0));
+        let group = diagram.state.get_node(&"group".into()).unwrap();
+        assert_eq!(
+            group.dimensions(),
+            (
+                group_size[0].as_f64().unwrap() as f32,
+                group_size[1].as_f64().unwrap() as f32
+            )
+        );
+        for (id, point) in preview["positions"].as_object().unwrap() {
+            let node = diagram.state.get_node(&id.as_str().into()).unwrap();
+            assert!((node.position.x - point["x"].as_f64().unwrap() as f32).abs() < 0.01);
+            assert!((node.position.y - point["y"].as_f64().unwrap() as f32).abs() < 0.01);
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layout.json");
+        let revision = diagram.save(&path).unwrap();
+        let reopened = Diagram::load(Board::Architecture, &path).unwrap();
+        assert_eq!(reopened.revision, revision);
+        let reopened_group = reopened.state.get_node(&"group".into()).unwrap();
+        assert_eq!(reopened_group.dimensions(), group.dimensions());
+        let reopened_layout: Layout = serde_json::from_value(json!({
+            "revision": reopened.revision,
+            "positions": {},
+            "sizes": {"group": [40., 10.]},
+        }))
+        .unwrap();
+        let mut clampable = reopened;
+        clampable.apply_layout(reopened_layout).unwrap();
+        assert_eq!(
+            clampable
+                .state
+                .get_node(&"group".into())
+                .unwrap()
+                .dimensions(),
+            (160., 96.)
+        );
+
+        let mut locked = card("locked", "Locked", "Boundary")
+            .locked(true)
+            .size(320., 180.);
+        locked.position = FlowPoint::new(0., 0.);
+        let mut locked_diagram = diagram_with(vec![locked], vec![]);
+        let error = locked_diagram
+            .apply_layout(
+                serde_json::from_value(json!({
+                    "revision": "test",
+                    "positions": {},
+                    "sizes": {"locked": [400., 260.]},
+                }))
+                .unwrap(),
+            )
+            .unwrap_err();
+        assert_eq!(error, "Layer locked is locked");
+
+        let mut collapsed = card("group", "Group", "Boundary").size(320., 180.);
+        collapsed.position = FlowPoint::new(0., 0.);
+        let mut collapsed_diagram = diagram_with(vec![collapsed], vec![]);
+        assert!(
+            collapsed_diagram
+                .state
+                .set_boundary_collapsed("group", true)
+        );
+        let error = collapsed_diagram
+            .apply_layout(
+                serde_json::from_value(json!({
+                    "revision": "test",
+                    "positions": {},
+                    "sizes": {"group": [400., 260.]},
+                }))
+                .unwrap(),
+            )
+            .unwrap_err();
+        assert_eq!(error, "Invalid resize for group");
+    }
+
+    #[test]
+    fn layout_patch_moves_hidden_descendants_with_collapsed_boundary() {
+        let mut group = card("group", "Group", "Boundary").size(480., 320.);
+        group.position = FlowPoint::new(0., 0.);
+        let mut child = card("child", "Child", "rectangle");
+        child.parent_id = Some("group".into());
+        child.position = FlowPoint::new(80., 100.);
+        let mut diagram = diagram_with(vec![group, child], vec![]);
+        assert!(diagram.state.set_boundary_collapsed("group", true));
+        assert!(diagram.state.get_node(&"child".into()).unwrap().hidden);
+        diagram
+            .apply_layout(
+                serde_json::from_value(json!({
+                    "revision": "test",
+                    "positions": {"group": {"x": 50., "y": 30.}},
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            diagram.state.get_node(&"child".into()).unwrap().position,
+            FlowPoint::new(130., 130.)
+        );
     }
 }

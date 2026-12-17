@@ -392,6 +392,9 @@ impl Architecture {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.layout_open || self.layout_preview.is_some() {
+            self.cancel_layout_preview(w, cx);
+        }
         self.tool = tool;
         self.slash = None;
         if tool != "select" {

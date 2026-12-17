@@ -186,7 +186,8 @@ impl Server {
             + usize::from(layout.recognize.is_some())
             + usize::from(layout.probe.is_some())
             + usize::from(layout.pick_edge.is_some())
-            + usize::from(layout.drag_label.is_some());
+            + usize::from(layout.drag_label.is_some())
+            + usize::from(layout.layout_preview.is_some());
         if probes > 1
             || (save && probes != 0)
             || ((insert.is_some()
@@ -237,7 +238,21 @@ impl Server {
             || !layout.locked.is_empty()
             || !layout.z_indices.is_empty()
             || !layout.parents.is_empty();
-        let painted = diagram.apply_layout(layout)?;
+        let layout_preview = layout.layout_preview.take();
+        let preview_only = layout_preview.is_some() && !layout.has_edits();
+        let mut painted = if preview_only {
+            Vec::new()
+        } else {
+            diagram.apply_layout(layout)?
+        };
+        let mut layout_preview_response = None;
+        if let Some(probe) = layout_preview {
+            let (preview_painted, preview_json) = diagram.preview_layout(probe)?;
+            painted.extend(preview_painted);
+            painted.sort_unstable();
+            painted.dedup();
+            layout_preview_response = Some(preview_json);
+        }
         if let Some(erase) = erase {
             let mut cuts = serde_json::Map::new();
             let sweep = erase.preview(&diagram.state)?;
@@ -325,6 +340,9 @@ impl Server {
         if let Some(label_drag) = label_drag {
             response["labelDrag"] = label_drag;
         }
+        if let Some(layout_preview) = layout_preview_response {
+            response["layoutPreview"] = layout_preview;
+        }
         if has_visibility {
             response["visibility"] = scene::visibility(&diagram);
         }
@@ -402,5 +420,95 @@ mod tests {
         external.save(&path).unwrap();
         assert!(save(restore).is_err());
         assert_eq!(load().state.edges, edges[1..2]);
+    }
+
+    #[test]
+    fn layout_preview_is_rejected_on_save_and_scene_lists_all_presets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("layout-presets.json");
+        let mut group = card("group", "Storefront", "Boundary").size(160., 100.);
+        group.position = FlowPoint::new(0., 0.);
+        let mut a = card("a", "Web app", "rectangle");
+        a.parent_id = Some("group".into());
+        let mut b = card("b", "Orders API", "rectangle");
+        b.parent_id = Some("group".into());
+        b.position = FlowPoint::new(360., 220.);
+        let state = FlowState::new(vec![group, a, b], vec![]);
+        let bytes = Drawing::snapshot(&state, &Library::new()).encode().unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let server = Server {
+            host: String::new(),
+            board: Board::Architecture,
+            path: path.clone(),
+            history: Default::default(),
+        };
+        let diagram = Diagram::load(Board::Architecture, &path).unwrap();
+        let layout: Layout = serde_json::from_value(json!({
+            "revision": diagram.revision,
+            "positions": {},
+            "layout_preview": {"preset": "radial"},
+        }))
+        .unwrap();
+        let error = server.clone().apply(Operation::Save(layout)).unwrap_err();
+        assert!(error.contains("Use one compatible probe"));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes.as_bytes());
+
+        let preview: Layout = serde_json::from_value(json!({
+            "revision": diagram.revision,
+            "positions": {},
+            "layout_preview": {"preset": "radial"},
+        }))
+        .unwrap();
+        let reply = server.clone().apply(Operation::Preview(preview)).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let body = runtime.block_on(async {
+            http_body_util::BodyExt::collect(reply.into_body())
+                .await
+                .unwrap()
+                .to_bytes()
+        });
+        let response: Value = serde_json::from_slice(&body).unwrap();
+        let layout_preview = &response["layoutPreview"];
+        assert_eq!(layout_preview["preset"], json!("radial"));
+        assert!(layout_preview["positions"].is_object());
+        let group_size = layout_preview["sizes"]["group"].as_array().unwrap();
+        assert_eq!(group_size.len(), 2);
+        assert_eq!(response["bounds"]["group"]["width"], group_size[0]);
+        assert_eq!(response["bounds"]["group"]["height"], group_size[1]);
+        let width = group_size[0].as_f64().unwrap() as f32;
+        let height = group_size[1].as_f64().unwrap() as f32;
+        assert!(
+            response["symbols"]["group"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("{width} {height}"))
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes.as_bytes());
+
+        let scene = crate::web::scene::describe(&diagram, "draw");
+        let presets = scene["layoutPresets"].as_array().unwrap();
+        assert_eq!(presets.len(), 7);
+        let ids: Vec<_> = presets
+            .iter()
+            .map(|preset| preset["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "hierarchical",
+                "horizontal",
+                "radial",
+                "grid",
+                "swimlane",
+                "dependency",
+                "organic"
+            ]
+        );
+        for preset in presets {
+            assert!(preset["label"].as_str().is_some());
+            assert!(preset["summary"].as_str().is_some());
+        }
     }
 }

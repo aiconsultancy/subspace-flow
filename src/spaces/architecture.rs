@@ -12,6 +12,7 @@ pub(crate) mod ink;
 pub(crate) mod insertion;
 mod inspector;
 pub(crate) mod layers;
+mod layout_picker;
 pub(crate) mod mcp;
 #[cfg(test)]
 mod mcp_evaluation;
@@ -111,6 +112,8 @@ pub struct Architecture {
     layers_clear_pending: bool,
     layers_input: Entity<InputState>,
     layers_selected: Option<SharedString>,
+    layout_open: bool,
+    layout_preview: Option<layout_picker::LayoutPreviewSession>,
     target: Option<(bool, SharedString, SharedString)>,
     search: Entity<InputState>,
     source: Entity<TextareaState>,
@@ -265,6 +268,9 @@ fn place(s: &mut FlowState, mut n: FlowNode) {
 }
 impl Architecture {
     fn set_focus(&mut self, on: bool, w: Option<&mut Window>, cx: &mut Context<Self>) {
+        if on && (self.layout_open || self.layout_preview.is_some()) {
+            self.discard_layout_preview(cx);
+        }
         if self.focus == on {
             return;
         }
@@ -326,6 +332,7 @@ impl Architecture {
         native: bool,
         cx: &mut Context<Self>,
     ) {
+        self.discard_layout_preview(cx);
         if !self.core.state.read(cx).interactive {
             self.toast = "Unlock the drawing to make changes.".into();
             return;
@@ -751,6 +758,7 @@ impl Architecture {
 }
 impl Architecture {
     fn open_slash(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.discard_layout_preview(cx);
         self.views_open = false;
         self.renaming_bookmark = None;
         let (ox, oy) = self.core.flow.read(cx).canvas_origin();
@@ -1179,6 +1187,9 @@ impl Render for Architecture {
             MouseButton::Left,
             cx.listener(|s, e: &MouseDownEvent, w, cx| {
                 s.pointer = Some(e.position);
+                if s.layout_preview.is_some() || s.layout_open {
+                    s.cancel_layout_preview(w, cx);
+                }
                 if s.slash.is_some() {
                     s.slash = None;
                     cx.notify();
@@ -1316,6 +1327,22 @@ impl Render for Architecture {
                     this.step_find(if key.modifiers.shift { -1 } else { 1 }, cx);
                 }
                 return;
+            }
+            if this.layout_open || this.layout_preview.is_some() {
+                if key.key == "escape" {
+                    this.cancel_layout_preview(w, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if key.key == "enter"
+                    && this.layout_preview.is_some()
+                    && this.editing.is_none()
+                    && !this.find_open
+                {
+                    this.apply_layout_preview(w, cx);
+                    cx.stop_propagation();
+                    return;
+                }
             }
             if this.branch.is_some() {
                 if key.key == "escape" {
@@ -1475,6 +1502,21 @@ impl Render for Architecture {
                 if !event.is_held {
                     this.set_focus(!this.focus, Some(w), cx);
                 }
+                return;
+            }
+            if !key.modifiers.platform
+                && !key.modifiers.control
+                && !key.modifiers.alt
+                && key.modifiers.shift
+                && key.key.eq_ignore_ascii_case("a")
+                && !event.is_held
+                && this.editing.is_none()
+                && this.slash.is_none()
+                && this.file_input.is_none()
+                && !this.focus
+            {
+                cx.stop_propagation();
+                this.toggle_layout_menu(w, cx);
                 return;
             }
             if !key.modifiers.platform
@@ -2029,7 +2071,14 @@ impl Dashboard for Architecture {
         })
         .detach();
         cx.observe(&core.state, |s, state, cx| {
-            s.file.refresh(state.read(cx));
+            {
+                let state = state.read(cx);
+                let preview = s
+                    .layout_preview
+                    .as_ref()
+                    .map(|session| session.baseline_nodes.as_slice());
+                s.file.refresh_with_nodes(state, preview);
+            }
             s.queue_recovery(cx);
             cx.notify();
         })
@@ -2075,6 +2124,8 @@ impl Dashboard for Architecture {
             layers_clear_pending: false,
             layers_input,
             layers_selected: None,
+            layout_open: false,
+            layout_preview: None,
             search,
             page: 0,
             label: cx.new(|cx| TextareaState::new(window, cx).rows(3)),
@@ -2239,6 +2290,7 @@ impl Dashboard for Architecture {
                 KeyHelp::new("Z", "Cycle semantic zoom"),
                 KeyHelp::new("C", "Collapse or expand boundary"),
                 KeyHelp::new("⇧L", "Toggle layers panel"),
+                KeyHelp::new("⇧A", "Preview and apply layouts"),
                 KeyHelp::new("F / ⌘\\", "Toggle focus mode"),
                 KeyHelp::new("⌘F", "Find in diagram"),
                 KeyHelp::new("[ / ]", "Cycle the selected basic shape backward / forward"),
