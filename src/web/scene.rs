@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 pub fn connections(diagram: &Diagram) -> String {
     diagram
         .state
-        .export_svg_with_nodes(false, |_| Some(String::new()))
+        .export_svg_transparent(false, |_| Some(String::new()))
 }
 
 pub fn highlight(diagram: &mut Diagram, id: &str) -> Option<Value> {
@@ -59,6 +59,26 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
         graph["markers"] = json!(crate::flow_space::MARKER_CYCLE);
         graph["routes"] = json!({"Straight":gpui_flow::EdgeType::Straight,"Elbow":crate::flow_space::ELBOW,"Curve":gpui_flow::EdgeType::SimpleBezier});
         graph["palette"] = palette::browser_palette(state);
+        graph["gridBase"] = json!(gpui_flow::GRID_BASE_WORLD);
+        let (canvas_bg, canvas_grid) = (0xf8fafc, 0xcbd5e1);
+        let mut tones = serde_json::Map::new();
+        for tone in gpui_flow::PaperTone::ALL {
+            let key = match tone {
+                gpui_flow::PaperTone::Theme => "theme",
+                gpui_flow::PaperTone::Warm => "warm",
+                gpui_flow::PaperTone::Cool => "cool",
+            };
+            let (bg, major, minor) = gpui_flow::Paper {
+                tone,
+                ..Default::default()
+            }
+            .resolve_colors(canvas_bg, canvas_grid);
+            tones.insert(
+                key.into(),
+                json!({"bg": bg, "major": major, "minor": minor}),
+            );
+        }
+        graph["paperPalette"] = Value::Object(tones);
         let sketch = state.nodes.is_empty() || crate::sketch::active(state);
         for &(kind, _) in BASIC {
             let n = card(kind, "", kind).size(160., 88.).sketch(sketch);

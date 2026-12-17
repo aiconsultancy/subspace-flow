@@ -303,6 +303,7 @@ impl Architecture {
             s.push_document_undo();
             s.set_nodes(graph.nodes);
             s.set_edges(graph.edges);
+            s.paper = graph.paper.unwrap_or_default();
             if native {
                 s.viewport = graph.viewport;
             } else {
@@ -315,6 +316,15 @@ impl Architecture {
             "Converted to editable objects. Layout and styling may differ. Undo to restore."
         }
         .into();
+    }
+    fn set_paper(&mut self, next: gpui_flow::Paper, cx: &mut Context<Self>) {
+        if self.core.state.read(cx).paper == next {
+            return;
+        }
+        self.edit(cx, |s| {
+            s.push_undo();
+            s.paper = next;
+        });
     }
     fn apply_label(&mut self, cx: &mut Context<Self>) {
         let Some((node, id, previous)) = self.target.clone() else {
@@ -1349,7 +1359,9 @@ impl Dashboard for Architecture {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let sketch = self.sketch_on(cx);
-        let compact = window.viewport_size().width.as_f32() < 1100.;
+        let width = window.viewport_size().width.as_f32();
+        let compact = width < 1100.;
+        let paper_label = width >= 1360.;
         let bar = h_flex()
             .items_center()
             .gap_1()
@@ -1393,7 +1405,8 @@ impl Dashboard for Architecture {
                     }
                 },
                 cx,
-            ));
+            ))
+            .child(self.paper_menu(paper_label, cx));
         Some(
             bar.child(tb(
                 "properties",

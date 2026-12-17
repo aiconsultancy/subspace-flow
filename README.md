@@ -42,6 +42,8 @@ In Mind Map, right-click a topic to edit its branches. **Tidy** lays out the tre
 
 **Sketch** switches between precise and hand-drawn outlines and connectors. It keeps text and service artwork sharp. JSON preserves the style and SVG includes the pen strokes.
 
+Use the **Paper** grid menu beside Sketch to choose **Dots**, **Lines** or **Plain** and switch between **Theme paper**, **Warm paper** and **Cool paper**. The grid adapts as you zoom so major intervals stay readable with subtle half-step subdivisions. Paper changes undo with **⌘Z** and save with the drawing JSON and SVG export.
+
 In Draw, **⌘S** saves the current JSON drawing. Choose a location the first time. **⇧⌘S** or **File → Save As** saves a separate copy and makes it the current drawing. The toolbar shows the filename and whether you have unsaved changes. Hover over the name for the full path.
 
 If the file changes on disk, Draw stops the save so you can keep your edits with **Save As**. Opening an SVG, D2 or C4 file creates an untitled drawing. Use **File → Export** to write those formats.
@@ -89,6 +91,8 @@ Open the printed URL (default `http://127.0.0.1:7332/`). The server exposes one 
 Drag a box, drag a boundary header to move its contents, or focus a box and press the arrow keys (Shift moves ten units). Drag the background to pan and use the wheel to zoom. **Save** writes positions, labels and style edits back to the same file. Reopen it in the desktop editor to see the changes. Pan and zoom are local to the browser.
 
 Press **F** (or **⌘\** / **Ctrl+\**, or click **Focus**) for focus mode. The header, footer and floating tool dock hide while keeping the drawing in place. Move the pointer to the top edge to reveal the tool dock, use **⌘S** / **⌘Z** as usual, and click **Exit focus** (or press **F**, **⌘\**, or **Escape** when idle) to restore the chrome.
+
+Click **Paper** in Draw to pick **Dots**, **Lines** or **Plain** and switch between **Theme**, **Warm** and **Cool** paper. The grid uses the same zoom-adaptive spacing as desktop Draw, keeps connector labels crisp over the paper, participates in Undo/Redo and saves with the file.
 
 In Draw, choose **Rectangle (R)**, **Diamond (D)**, **Ellipse (O)** or **Triangle (Y)**. Click to place a shape or drag to size it. Hold **Shift** for equal sides. The tool returns to Select after placement. Press **V** to switch back or **Escape** to cancel a drag.
 
@@ -170,6 +174,8 @@ To preview insertion, include `"insert":{"node":"web-step","zoom":1}` with the p
 To change an existing basic shape, send `"kinds":{"web-123":"diamond"}`. The `shapeCycle` array in `/api/scene` lists the supported kinds in keyboard order.
 
 For Draw, include an optional `styles` object keyed by target ID. Use a source node’s `resolved` value from `/api/scene` to copy its visible colours, or its `appearance` to preserve automatic colours. Send `positions: {}` for a style-only edit.
+
+To change canvas paper and grid on Draw, send `"paper":{"pattern":"lines","tone":"warm"}` with `positions: {}` (or alongside other edits). Supported patterns are `dots`, `lines` and `plain`; supported tones are `theme`, `warm` and `cool`. `/api/scene` returns the active `paper`, `gridBase` and resolved `paperPalette`.
 
 Both writes and previews take `Content-Type: application/json` with a body like `{"revision":"<revision from GET>","positions":{"api":{"x":40,"y":80}}}`. Positions are absolute top-left coordinates in diagram units. Include each moved child explicitly. A stale revision returns `409`; fetch the current graph before reapplying changes. Unknown IDs and invalid moves reject the entire batch with `422`.
 

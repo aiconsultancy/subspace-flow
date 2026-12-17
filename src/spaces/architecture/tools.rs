@@ -499,6 +499,64 @@ impl Architecture {
         )
         .into_any_element()
     }
+    pub(super) fn paper_menu(&self, show_label: bool, cx: &mut Context<Self>) -> AnyElement {
+        use gpui_flow::{PaperPattern, PaperTone};
+        let paper = self.core.state.read(cx).paper;
+        let interactive = self.core.state.read(cx).interactive;
+        let owner = cx.weak_entity();
+        let mut trigger = action::toolbar_button(
+            "draw-paper",
+            IconName::LayoutGrid,
+            "Canvas grid and paper",
+            (action::Intent::Neutral, false),
+            cx,
+        )
+        .latched(!paper.is_default())
+        .dropdown_caret(true);
+        if show_label {
+            trigger = trigger.label("Paper");
+        }
+        anchored::dropdown_menu(trigger, move |menu, _, _| {
+            let pattern_item = |label: &'static str, pattern: PaperPattern| {
+                let owner = owner.clone();
+                PopupMenuItem::new(label)
+                    .checked(paper.pattern == pattern)
+                    .disabled(!interactive)
+                    .on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, |s, cx| {
+                            let next = gpui_flow::Paper {
+                                pattern,
+                                ..s.core.state.read(cx).paper
+                            };
+                            s.set_paper(next, cx);
+                        });
+                    })
+            };
+            let tone_item = |label: &'static str, tone: PaperTone| {
+                let owner = owner.clone();
+                PopupMenuItem::new(label)
+                    .checked(paper.tone == tone)
+                    .disabled(!interactive)
+                    .on_click(move |_, _, cx| {
+                        let _ = owner.update(cx, |s, cx| {
+                            let next = gpui_flow::Paper {
+                                tone,
+                                ..s.core.state.read(cx).paper
+                            };
+                            s.set_paper(next, cx);
+                        });
+                    })
+            };
+            menu.item(pattern_item("Dots", PaperPattern::Dots))
+                .item(pattern_item("Lines", PaperPattern::Lines))
+                .item(pattern_item("Plain", PaperPattern::Plain))
+                .separator()
+                .item(tone_item("Theme paper", PaperTone::Theme))
+                .item(tone_item("Warm paper", PaperTone::Warm))
+                .item(tone_item("Cool paper", PaperTone::Cool))
+        })
+        .into_any_element()
+    }
     pub(super) fn sketch_on(&self, cx: &App) -> bool {
         let s = self.core.state.read(cx);
         if s.nodes.is_empty() {

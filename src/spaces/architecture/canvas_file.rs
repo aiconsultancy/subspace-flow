@@ -89,6 +89,44 @@ mod tests {
         assert!(!path.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn paper_changes_mark_dirty_undo_clears_dirty_and_saving_resets_saved_paper() {
+        let mut state = FlowState::new(vec![card("a", "Review", "rectangle")], vec![]);
+        let lib = Library::new();
+        let mut session = Session::default();
+        let file = || File {
+            path: "Paper review.json".into(),
+            revision: "saved".into(),
+        };
+        session.saved(file(), Drawing::snapshot(&state, &lib).graph);
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert_eq!(session.saved_paper, gpui_flow::Paper::default());
+
+        let warm_lines = gpui_flow::Paper {
+            pattern: gpui_flow::PaperPattern::Lines,
+            tone: gpui_flow::PaperTone::Warm,
+        };
+        state.push_undo();
+        state.paper = warm_lines;
+        session.refresh(&state);
+        assert!(session.dirty);
+        assert_eq!(session.saved_paper, gpui_flow::Paper::default());
+
+        assert!(state.undo());
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert_eq!(state.paper, gpui_flow::Paper::default());
+
+        state.push_undo();
+        state.paper = warm_lines;
+        let saved = Drawing::snapshot(&state, &lib);
+        session.saved(file(), saved.graph);
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert_eq!(session.saved_paper, warm_lines);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -102,6 +140,7 @@ pub(super) struct Session {
     current: Option<File>,
     saved_nodes: Vec<FlowNode>,
     saved_edges: Vec<FlowEdge>,
+    saved_paper: gpui_flow::Paper,
     pub(super) dirty: bool,
     pub(super) recovered: bool,
     saving: Option<u64>,
@@ -122,6 +161,7 @@ impl Session {
         // Selection raises a node for hit testing. Neither that transient order,
         // layout measurements nor camera navigation constitutes a drawing edit.
         self.dirty = self.recovered
+            || self.saved_paper != state.paper
             || self.saved_nodes.len() != state.nodes.len()
             || self.saved_edges.len() != state.edges.len()
             || self
@@ -169,6 +209,7 @@ impl Session {
         self.recovered = false;
         self.saved_nodes = graph.nodes;
         self.saved_edges = graph.edges;
+        self.saved_paper = graph.paper.unwrap_or_default();
         self.dirty = false;
         self.error = None;
         self.save_failed = false;
@@ -343,14 +384,17 @@ impl Architecture {
         self.library.borrow_mut().extend(assets);
         self.filter(cx);
         self.file = Session::default();
+        let paper = graph.paper.unwrap_or_default();
         self.edit(cx, |st| {
-            st.open_document(graph.nodes, graph.edges, graph.viewport)
+            st.open_document(graph.nodes, graph.edges, graph.viewport);
+            st.paper = paper;
         });
         let st = self.core.state.read(cx);
         if let Some(file) = file {
             self.file.saved(
                 file,
-                document::Document::new(st.nodes.clone(), st.edges.clone(), st.viewport),
+                document::Document::new(st.nodes.clone(), st.edges.clone(), st.viewport)
+                    .with_paper(st.paper),
             );
         }
         self.pending_source = Some(formats::source(st, false));

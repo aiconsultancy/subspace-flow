@@ -38,6 +38,8 @@ pub(crate) struct Document {
     pub nodes: Vec<FlowNode>,
     pub edges: Vec<FlowEdge>,
     pub viewport: Viewport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper: Option<gpui_flow::Paper>,
 }
 
 impl Document {
@@ -52,7 +54,13 @@ impl Document {
             nodes,
             edges,
             viewport,
+            paper: None,
         }
+    }
+
+    pub fn with_paper(mut self, paper: gpui_flow::Paper) -> Self {
+        self.paper = (!paper.is_default()).then_some(paper);
+        self
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, String> {

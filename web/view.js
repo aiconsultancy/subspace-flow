@@ -81,6 +81,7 @@ function syncFocusChrome() {
 }
 function setFocus(on) {
   if (!graph || focus.on === on) return;
+  if (on) setPaperMenu(false);
   const topBefore = canvas.getBoundingClientRect().top;
   focus.on = on;
   focus.revealed = false;
@@ -103,8 +104,12 @@ let copied,
 let editor, selectedEdge, picking, plainLines;
 let tool = "select";
 const tools = Array.from($("tools").querySelectorAll("button"));
+const paperMenu = $("paper-menu");
+const paperButtons = Array.from(paperMenu.querySelectorAll("button"));
 const undo = [],
   redo = [];
+let savedPaper = { pattern: "dots", tone: "theme" };
+let paperOpen = false;
 let graph,
   original,
   savedEdges,
@@ -129,6 +134,134 @@ const strokeLabels = {
   arrow: "Loose arrow",
   line: "Loose line",
 };
+const defaultPaperPalette = {
+  theme: { bg: 0xf8fafc, major: 0xcbd5e1, minor: 0xe2e8f0 },
+  warm: { bg: 0xf6ecd8, major: 0xd0bfa3, minor: 0xe5dac4 },
+  cool: { bg: 0xecf3fb, major: 0xb6cce4, minor: 0xd4e2f2 },
+};
+function blendRgb(a, b, t) {
+  const k = Math.max(0, Math.min(1, t));
+  const mix = (shift) => {
+    const from = (a >> shift) & 0xff;
+    const to = (b >> shift) & 0xff;
+    return Math.max(0, Math.min(255, Math.round(from + (to - from) * k)));
+  };
+  return (mix(16) << 16) | (mix(8) << 8) | mix(0);
+}
+function adaptiveGridStep(z) {
+  const base = graph?.gridBase ?? 20;
+  const clamped =
+    Number.isFinite(z) && z > 0 ? Math.min(1000, Math.max(0.001, z)) : 1;
+  const level = Math.ceil(-Math.log2(clamped));
+  const worldMajor = base * 2 ** level;
+  const screenMajor = worldMajor * clamped;
+  const screenMinor = screenMajor * 0.5;
+  const minorAlpha = Math.max(0, Math.min(1, (screenMajor - 22) / 18)) * 0.55;
+  return { worldMajor, screenMajor, screenMinor, minorAlpha };
+}
+function paperColors(tone) {
+  return (
+    graph?.paperPalette?.[tone] ??
+    defaultPaperPalette[tone] ??
+    defaultPaperPalette.theme
+  );
+}
+function applyGrid() {
+  const paper = graph?.paper ?? { pattern: "dots", tone: "theme" };
+  const { bg, major } = paperColors(paper.tone);
+  canvas.style.backgroundColor = rgb(bg);
+  canvas.dataset.paperPattern = paper.pattern;
+  canvas.dataset.paperTone = paper.tone;
+  if (paper.pattern === "plain") {
+    canvas.style.backgroundImage = "none";
+    canvas.style.backgroundSize = "";
+    canvas.style.backgroundPosition = "";
+    return;
+  }
+  const step = adaptiveGridStep(zoom);
+  const s = step.screenMajor;
+  const m = step.screenMinor;
+  const ox = ((tx % s) + s) % s;
+  const oy = ((ty % s) + s) % s;
+  const majorHex = rgb(major);
+  const drawMinor = step.minorAlpha > 0.01;
+  const minorHex = rgb(blendRgb(bg, major, step.minorAlpha));
+  let images;
+  let sizes;
+  let positions;
+  if (paper.pattern === "dots") {
+    images = [
+      `radial-gradient(circle, ${majorHex} 1.15px, transparent 1.25px)`,
+    ];
+    sizes = [`${s}px ${s}px`];
+    positions = [`${ox - s / 2}px ${oy - s / 2}px`];
+    if (drawMinor) {
+      images.push(
+        `radial-gradient(circle, ${minorHex} 0.85px, transparent 0.95px)`,
+      );
+      sizes.push(`${m}px ${m}px`);
+      positions.push(`${ox - m / 2}px ${oy - m / 2}px`);
+    }
+  } else {
+    images = [
+      `linear-gradient(to right, ${majorHex} 1px, transparent 1px)`,
+      `linear-gradient(to bottom, ${majorHex} 1px, transparent 1px)`,
+    ];
+    sizes = [`${s}px ${s}px`, `${s}px ${s}px`];
+    positions = [`${ox}px ${oy}px`, `${ox}px ${oy}px`];
+    if (drawMinor) {
+      images.push(
+        `linear-gradient(to right, ${minorHex} 1px, transparent 1px)`,
+        `linear-gradient(to bottom, ${minorHex} 1px, transparent 1px)`,
+      );
+      sizes.push(`${m}px ${m}px`, `${m}px ${m}px`);
+      positions.push(`${ox}px ${oy}px`, `${ox}px ${oy}px`);
+    }
+  }
+  canvas.style.backgroundImage = images.join(", ");
+  canvas.style.backgroundSize = sizes.join(", ");
+  canvas.style.backgroundPosition = positions.join(", ");
+}
+function setPaperMenu(open) {
+  paperOpen = open;
+  paperMenu.hidden = !paperOpen;
+  $("paper").setAttribute("aria-expanded", String(paperOpen));
+}
+function syncPaperControls() {
+  $("paper-wrap").hidden = !graph?.shapes;
+  if (!graph?.shapes) {
+    setPaperMenu(false);
+    return;
+  }
+  const paper = graph.paper;
+  $("paper").classList.toggle(
+    "active",
+    paper.pattern !== "dots" || paper.tone !== "theme",
+  );
+  const locked = saving || conflict || Boolean(drag);
+  $("paper").disabled = locked;
+  for (const b of paperButtons) b.disabled = locked;
+  if (locked) setPaperMenu(false);
+  for (const b of paperMenu.querySelectorAll("[data-paper-pattern]"))
+    b.setAttribute(
+      "aria-pressed",
+      String(b.dataset.paperPattern === paper.pattern),
+    );
+  for (const b of paperMenu.querySelectorAll("[data-paper-tone]"))
+    b.setAttribute("aria-pressed", String(b.dataset.paperTone === paper.tone));
+}
+function setPaper(patch) {
+  if (!graph?.shapes || saving || drag || conflict) return;
+  const next = { ...graph.paper, ...patch };
+  if (next.pattern === graph.paper.pattern && next.tone === graph.paper.tone)
+    return;
+  undo.push({ paper: { ...graph.paper } });
+  redo.length = 0;
+  graph.paper = next;
+  applyGrid();
+  controls();
+  preview();
+}
 
 async function request(path, method = "GET", edits, signal) {
   const options = { method, signal };
@@ -263,6 +396,7 @@ function place(n) {
 }
 
 function view() {
+  applyGrid();
   showGrips();
   showBends();
   world.style.transform = `translate(${tx}px,${ty}px) scale(${zoom})`;
@@ -415,7 +549,14 @@ function changes() {
       edge_routes[id] = route;
   }
   const remove_edges = Array.from(removed, (e) => e.id);
+  const paper =
+    graph.paper &&
+    (graph.paper.pattern !== savedPaper.pattern ||
+      graph.paper.tone !== savedPaper.tone)
+      ? { paper: { ...graph.paper } }
+      : {};
   return {
+    ...paper,
     positions,
     kinds,
     sizes,
@@ -483,7 +624,9 @@ function nodeDraft(n) {
 }
 
 function dirty(edits) {
-  return Object.values(edits).some((group) => Object.keys(group).length);
+  return Object.values(edits).some(
+    (group) => group && Object.keys(group).length,
+  );
 }
 
 function editableText(n) {
@@ -1653,6 +1796,7 @@ function controls(message) {
     tool !== "select";
   showStyle();
   showGrips();
+  syncPaperControls();
   $("copy").disabled = $("brush").disabled = saving || selection.size !== 1;
   $("paste").disabled = saving || !copied || conflict;
   $("brush").setAttribute("aria-pressed", String(brushing));
@@ -1821,6 +1965,14 @@ function restore(from, to) {
   picking?.abort();
   picking = null;
   const group = from.pop();
+  if (group.paper) {
+    to.push({ paper: { ...graph.paper } });
+    graph.paper = { ...group.paper };
+    applyGrid();
+    preview();
+    controls();
+    return;
+  }
   if (group.sweep) {
     clearEdge();
     to.push(group);
@@ -1908,6 +2060,7 @@ async function save() {
     for (const [edge, baseline] of savedEdges)
       if (!current.has(edge)) removedEdges.set(edge, baseline);
     savedEdges = current;
+    savedPaper = { ...graph.paper };
     message = "Saved";
   } catch (e) {
     message = e.message;
@@ -2531,6 +2684,11 @@ document.onkeydown = (e) => {
     return;
   }
   if (e.key === "Escape") {
+    if (paperOpen) {
+      setPaperMenu(false);
+      canvas.focus({ preventScroll: true });
+      return;
+    }
     if (tool !== "select") chooseTool("select");
     else if (brushing) brushing = false;
     else if (selection.size || selectedEdge) {
@@ -2543,7 +2701,15 @@ document.onkeydown = (e) => {
     controls();
     return;
   }
+  if (
+    paperOpen &&
+    e.target.closest?.("#paper-menu") &&
+    (e.key === "Enter" || e.key === " ")
+  )
+    return;
   if (e.metaKey || e.ctrlKey) {
+    if (paperOpen && e.key !== "Meta" && e.key !== "Control")
+      setPaperMenu(false);
     if (
       !e.shiftKey &&
       !e.altKey &&
@@ -2589,19 +2755,24 @@ document.onkeydown = (e) => {
     !e.repeat
   ) {
     e.preventDefault();
+    setPaperMenu(false);
     setFocus(!focus.on);
     return;
   }
   if (graph.shapes && !e.altKey && !e.shiftKey && !conflict) {
     if (e.key === "[" || e.key === "]") {
       e.preventDefault();
-      if (!e.repeat) cycleShape(e.key === "[");
+      if (!e.repeat) {
+        if (paperOpen) setPaperMenu(false);
+        cycleShape(e.key === "[");
+      }
       return;
     }
     const b = tools.find((b) => b.textContent.trim() === e.key.toUpperCase());
     if (b || (Object.hasOwn(graph.shapes, tool) && e.key === "Enter")) {
       e.preventDefault();
       if (!e.repeat) {
+        if (paperOpen) setPaperMenu(false);
         if (b) chooseTool(b.dataset.tool);
         else keyboardShape();
       }
@@ -2644,6 +2815,14 @@ $("brush").onclick = () => {
 };
 $("redo").onclick = () => restore(redo, undo);
 $("save").onclick = save;
+$("paper").onclick = () => setPaperMenu(!paperOpen);
+for (const b of paperMenu.querySelectorAll("[data-paper-pattern]"))
+  b.onclick = () => setPaper({ pattern: b.dataset.paperPattern });
+for (const b of paperMenu.querySelectorAll("[data-paper-tone]"))
+  b.onclick = () => setPaper({ tone: b.dataset.paperTone });
+document.addEventListener("pointerdown", (e) => {
+  if (paperOpen && !e.target.closest?.("#paper-wrap")) setPaperMenu(false);
+});
 $("focus").onclick = () => setFocus(!focus.on);
 $("exit-focus").onclick = () => setFocus(false);
 $("fit").onclick = fit;
@@ -2658,6 +2837,11 @@ window.onbeforeunload = (e) => {
 };
 try {
   graph = await request("/api/scene");
+  graph.paper = {
+    pattern: graph.paper?.pattern ?? "dots",
+    tone: graph.paper?.tone ?? "theme",
+  };
+  savedPaper = { ...graph.paper };
   savedEdges = rememberEdges();
   syncFocusChrome();
   $("board").textContent = {

@@ -21,6 +21,67 @@
     <strong>Subspace Diagrams</strong>
     <span id="board"></span>
     <h1 id="name">Opening…</h1>
+    <div id="paper-wrap" hidden>
+      <button
+        id="paper"
+        type="button"
+        title="Canvas grid and paper"
+        aria-haspopup="true"
+        aria-expanded="false"
+        aria-controls="paper-menu"
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <rect x="3" y="3" width="7" height="7" rx="1" />
+          <rect x="14" y="3" width="7" height="7" rx="1" />
+          <rect x="3" y="14" width="7" height="7" rx="1" />
+          <rect x="14" y="14" width="7" height="7" rx="1" />
+        </svg>
+        <span>Paper</span>
+      </button>
+      <div
+        id="paper-menu"
+        hidden
+        role="dialog"
+        aria-label="Canvas paper and grid"
+      >
+        <div class="paper-group" role="group" aria-label="Grid pattern">
+          <span class="paper-heading">Grid</span>
+          <div class="paper-row">
+            <button type="button" data-paper-pattern="dots" aria-pressed="true">
+              Dots
+            </button>
+            <button
+              type="button"
+              data-paper-pattern="lines"
+              aria-pressed="false"
+            >
+              Lines
+            </button>
+            <button
+              type="button"
+              data-paper-pattern="plain"
+              aria-pressed="false"
+            >
+              Plain
+            </button>
+          </div>
+        </div>
+        <div class="paper-group" role="group" aria-label="Paper tone">
+          <span class="paper-heading">Paper</span>
+          <div class="paper-row">
+            <button type="button" data-paper-tone="theme" aria-pressed="true">
+              <span class="tone-dot" data-tone="theme"></span>Theme
+            </button>
+            <button type="button" data-paper-tone="warm" aria-pressed="false">
+              <span class="tone-dot" data-tone="warm"></span>Warm
+            </button>
+            <button type="button" data-paper-tone="cool" aria-pressed="false">
+              <span class="tone-dot" data-tone="cool"></span>Cool
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
     <button id="focus" title="Focus mode · F" aria-pressed="false">
       <svg aria-hidden="true" viewBox="0 0 24 24">
         <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
