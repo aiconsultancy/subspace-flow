@@ -119,7 +119,8 @@ impl Drawing {
         Self {
             graph: Document::new(state.nodes.clone(), state.edges.clone(), state.viewport)
                 .with_paper(state.paper)
-                .with_bookmarks(state.bookmarks.clone()),
+                .with_bookmarks(state.bookmarks.clone())
+                .with_expanded_trunks(state.expanded_trunks.clone()),
             assets,
         }
     }

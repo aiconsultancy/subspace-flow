@@ -312,6 +312,7 @@ impl Server {
         }
         let split = insert.and_then(|p| p.preview(&mut diagram.state));
         let connections = scene::connections(&diagram);
+        let trunks = scene::trunks(&diagram);
         let highlight_id = label_drag
             .as_ref()
             .and_then(|value| value["edge"].as_str())
@@ -320,7 +321,7 @@ impl Server {
         let highlight = highlight_id
             .as_deref()
             .and_then(|id| scene::highlight(&mut diagram, id));
-        let mut response = json!({"revision":revision,"arrow":arrow,"split":split,"connections":connections,"highlight":highlight,"symbols":scene::symbols(&diagram,&painted),"bounds":bounds});
+        let mut response = json!({"revision":revision,"arrow":arrow,"split":split,"connections":connections,"trunks":trunks,"highlight":highlight,"symbols":scene::symbols(&diagram,&painted),"bounds":bounds});
         if let Some(label_drag) = label_drag {
             response["labelDrag"] = label_drag;
         }

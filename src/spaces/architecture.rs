@@ -343,6 +343,7 @@ impl Architecture {
             s.set_nodes(graph.nodes);
             s.set_edges(graph.edges);
             s.paper = graph.paper.unwrap_or_default();
+            s.set_expanded_trunks(graph.expanded_trunks);
             if native {
                 s.viewport = graph.viewport;
             } else {

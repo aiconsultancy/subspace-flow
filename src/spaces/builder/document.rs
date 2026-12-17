@@ -42,6 +42,8 @@ pub(crate) struct Document {
     pub paper: Option<gpui_flow::Paper>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bookmarks: Vec<gpui_flow::ViewportBookmark>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expanded_trunks: Vec<String>,
 }
 
 impl Document {
@@ -58,6 +60,7 @@ impl Document {
             viewport,
             paper: None,
             bookmarks: Vec::new(),
+            expanded_trunks: Vec::new(),
         }
     }
 
@@ -68,6 +71,15 @@ impl Document {
 
     pub fn with_bookmarks(mut self, bookmarks: Vec<gpui_flow::ViewportBookmark>) -> Self {
         self.bookmarks = bookmarks;
+        self
+    }
+
+    pub fn with_expanded_trunks(mut self, mut trunks: Vec<String>) -> Self {
+        trunks.retain(|id| gpui_flow::is_valid_trunk_id(id));
+        trunks.sort();
+        trunks.dedup();
+        trunks.truncate(gpui_flow::MAX_EXPANDED_TRUNKS);
+        self.expanded_trunks = trunks;
         self
     }
 
@@ -203,6 +215,21 @@ impl Document {
             }
             if !bookmark_ids.insert(bookmark.id.as_str()) {
                 return Err("Viewport bookmark IDs must be unique".into());
+            }
+        }
+        if self.expanded_trunks.len() > gpui_flow::MAX_EXPANDED_TRUNKS {
+            return Err(format!(
+                "At most {} expanded trunks are allowed",
+                gpui_flow::MAX_EXPANDED_TRUNKS
+            ));
+        }
+        let mut trunk_ids = HashSet::new();
+        for id in &self.expanded_trunks {
+            if !gpui_flow::is_valid_trunk_id(id) {
+                return Err("Shared trunk ID is invalid".into());
+            }
+            if !trunk_ids.insert(id.as_str()) {
+                return Err("Shared trunk IDs must be unique".into());
             }
         }
         Ok(())
@@ -427,5 +454,44 @@ mod tests {
         assert!(document(edge.clone()).encode().is_err());
         edge.extra_labels = vec![gpui_flow::EdgeLabel::new("lbl-1", "A", 2.0)];
         assert!(document(edge.clone()).encode().is_err());
+    }
+
+    #[test]
+    fn expanded_trunks_round_trip_omit_when_empty_and_validate_entries() {
+        let nodes = vec![FlowNode::new("a", 0., 0.), FlowNode::new("b", 200., 0.)];
+        let default = Document::new(nodes.clone(), vec![], Viewport::default());
+        let default_json = default.encode().unwrap();
+        assert!(
+            !String::from_utf8(default_json)
+                .unwrap()
+                .contains("expanded_trunks")
+        );
+
+        let document = Document::new(nodes.clone(), vec![], Viewport::default())
+            .with_expanded_trunks(vec![
+                "trunk::b".into(),
+                "trunk::a".into(),
+                "trunk::a".into(),
+                "".into(),
+                "bad\nid".into(),
+            ]);
+        assert_eq!(document.expanded_trunks, vec!["trunk::a", "trunk::b"]);
+        let bytes = document.encode().unwrap();
+        let restored = Document::decode(&bytes).unwrap();
+        assert_eq!(restored.expanded_trunks, vec!["trunk::a", "trunk::b"]);
+
+        let invalid = |trunks: Vec<String>| {
+            let mut document = Document::new(nodes.clone(), vec![], Viewport::default());
+            document.expanded_trunks = trunks;
+            document.encode()
+        };
+        assert!(invalid(vec!["".into()]).is_err());
+        assert!(invalid(vec!["trunk\tid".into()]).is_err());
+        assert!(invalid(vec!["x".repeat(gpui_flow::MAX_TRUNK_ID_LEN + 1)]).is_err());
+        assert!(invalid(vec!["trunk::a".into(), "trunk::a".into()]).is_err());
+        let too_many: Vec<String> = (0..=gpui_flow::MAX_EXPANDED_TRUNKS)
+            .map(|i| format!("trunk::{i}"))
+            .collect();
+        assert!(invalid(too_many).is_err());
     }
 }

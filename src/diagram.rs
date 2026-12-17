@@ -112,6 +112,8 @@ pub struct Layout {
     pub paper: Option<gpui_flow::Paper>,
     #[serde(default)]
     pub bookmarks: Option<Vec<gpui_flow::ViewportBookmark>>,
+    #[serde(default)]
+    pub expanded_trunks: Option<Vec<String>>,
     pub focus_edge: Option<String>,
     pub pick_edge: Option<EdgePick>,
     #[serde(default)]
@@ -387,6 +389,42 @@ fn validate_bookmarks(list: &[gpui_flow::ViewportBookmark]) -> Result<(), String
     Ok(())
 }
 
+fn validate_trunks(list: &[String]) -> Result<(), String> {
+    if list.len() > gpui_flow::MAX_EXPANDED_TRUNKS {
+        return Err(format!(
+            "At most {} expanded trunks are allowed",
+            gpui_flow::MAX_EXPANDED_TRUNKS
+        ));
+    }
+    let mut ids = HashSet::new();
+    for id in list {
+        if !gpui_flow::is_valid_trunk_id(id) {
+            return Err("Shared trunk ID is invalid".into());
+        }
+        if !ids.insert(id.as_str()) {
+            return Err("Shared trunk IDs must be unique".into());
+        }
+    }
+    Ok(())
+}
+
+pub fn trunks_json(state: &gpui_flow::FlowState) -> Vec<Value> {
+    gpui_flow::edges::detect_trunks(state)
+        .into_iter()
+        .map(|trunk| {
+            let count = trunk.edge_ids.len();
+            json!({
+                "id": trunk.id,
+                "edgeIds": trunk.edge_ids,
+                "expanded": trunk.expanded,
+                "count": count,
+                "badge": {"x": trunk.badge_center.x, "y": trunk.badge_center.y},
+                "bidirectional": trunk.bidirectional,
+            })
+        })
+        .collect()
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LabelEdit {
@@ -394,6 +432,10 @@ struct LabelEdit {
 }
 
 impl Diagram {
+    pub fn trunks_json(state: &gpui_flow::FlowState) -> Vec<Value> {
+        trunks_json(state)
+    }
+
     pub fn load(board: Board, path: &Path) -> Result<Self, String> {
         let bytes = read(path)?.ok_or("Document not found")?;
         Self::decode(board, &bytes)
@@ -409,6 +451,7 @@ impl Diagram {
         state.viewport = doc.viewport;
         state.paper = doc.paper.unwrap_or_default();
         state.bookmarks = doc.bookmarks;
+        state.set_expanded_trunks(doc.expanded_trunks);
         Ok(Self {
             board,
             state,
@@ -445,6 +488,8 @@ impl Diagram {
         json!({"name":name,"board":self.board,"revision":self.revision,"nodes":nodes,
             "edges":self.state.edges,"assets":artwork,"viewport":self.state.viewport,
             "paper":self.state.paper,"bookmarks":self.state.bookmarks,
+            "expanded_trunks":self.state.expanded_trunks,
+            "trunks":Self::trunks_json(&self.state),
             "collaborators":self.state.collaborators})
     }
 
@@ -648,6 +693,7 @@ impl Diagram {
     pub fn apply_layout(&mut self, mut layout: Layout) -> Result<Vec<usize>, String> {
         let paper = layout.paper.take();
         let bookmarks = layout.bookmarks.take();
+        let expanded_trunks = layout.expanded_trunks.take();
         let collapsed = std::mem::take(&mut layout.collapsed);
         let user_hidden = std::mem::take(&mut layout.user_hidden);
         let locked = std::mem::take(&mut layout.locked);
@@ -665,6 +711,12 @@ impl Diagram {
                 return Err("Viewport bookmarks require a Draw document".into());
             }
             validate_bookmarks(list)?;
+        }
+        if let Some(ref list) = expanded_trunks {
+            if self.board != Board::Architecture {
+                return Err("Expanded trunks require a Draw document".into());
+            }
+            validate_trunks(list)?;
         }
         if !collapsed.is_empty() && self.board != Board::Architecture {
             return Err("Boundary collapse requires a Draw document".into());
@@ -701,12 +753,16 @@ impl Diagram {
             || layout.drag_label.is_some()
             || !collapsed.is_empty()
             || has_layers;
-        if !has_other_edits && (paper.is_some() || bookmarks.is_some()) {
+        if !has_other_edits && (paper.is_some() || bookmarks.is_some() || expanded_trunks.is_some())
+        {
             if let Some(paper) = paper {
                 self.state.paper = paper;
             }
             if let Some(bookmarks) = bookmarks {
                 self.state.bookmarks = bookmarks;
+            }
+            if let Some(trunks) = expanded_trunks {
+                self.state.set_expanded_trunks(trunks);
             }
             return Ok(Vec::new());
         }
@@ -964,7 +1020,12 @@ impl Diagram {
             || !layout.labels.is_empty()
         {
             self.apply_properties(layout, &locked)
-        } else if collapsed.is_empty() && !has_layers && paper.is_none() && bookmarks.is_none() {
+        } else if collapsed.is_empty()
+            && !has_layers
+            && paper.is_none()
+            && bookmarks.is_none()
+            && expanded_trunks.is_none()
+        {
             return Err("Supply edits keyed by existing node IDs".into());
         } else {
             Ok(Vec::new())
@@ -995,6 +1056,9 @@ impl Diagram {
             }
             if let Some(bookmarks) = bookmarks {
                 self.state.bookmarks = bookmarks;
+            }
+            if let Some(trunks) = expanded_trunks {
+                self.state.set_expanded_trunks(trunks);
             }
         }
         result
@@ -4389,6 +4453,207 @@ Handles orders",
                     "labels {i} and {j} overlap"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn expanded_trunks_round_trip_through_layout_save_and_reject_invalid_atomically() {
+        let edges = vec![
+            gpui_flow::FlowEdge::new("e1", "a", "b").edge_type(gpui_flow::EdgeType::Straight),
+            gpui_flow::FlowEdge::new("e2", "a", "b").edge_type(gpui_flow::EdgeType::Straight),
+        ];
+        let mut diagram = diagram_with(vec![shape("a", 0., 0.), shape("b", 500., 0.)], edges);
+        let trunk_id = gpui_flow::edges::detect_trunks(&diagram.state).remove(0).id;
+        assert_eq!(trunk_id, "trunk::a::b::right::left");
+        let default = diagram.describe("default");
+        assert_eq!(default["expanded_trunks"], json!([]));
+        assert_eq!(default["trunks"][0]["id"], json!(trunk_id));
+        assert_eq!(default["trunks"][0]["edgeIds"], json!(["e1", "e2"]));
+        assert_eq!(default["trunks"][0]["expanded"], json!(false));
+        assert_eq!(default["trunks"][0]["count"], json!(2));
+        assert_eq!(default["trunks"][0]["bidirectional"], json!(false));
+        assert!(default["trunks"][0]["badge"]["x"].is_number());
+        assert!(default["trunks"][0]["badge"]["y"].is_number());
+
+        let layout = |trunks: Value| -> Layout {
+            serde_json::from_value(json!({
+                "revision": "test",
+                "positions": {},
+                "expanded_trunks": trunks
+            }))
+            .unwrap()
+        };
+        assert!(
+            diagram
+                .apply_layout(layout(json!([trunk_id.clone()])))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(diagram.state.is_trunk_expanded(&trunk_id));
+        let expanded = diagram.describe("expanded");
+        assert_eq!(expanded["expanded_trunks"], json!([trunk_id]));
+        assert_eq!(expanded["trunks"][0]["expanded"], json!(true));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("trunks.json");
+        diagram.save(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("\"expanded_trunks\""));
+        let reopened = Diagram::load(Board::Architecture, &path).unwrap();
+        assert_eq!(reopened.state.expanded_trunks, vec![trunk_id.clone()]);
+        assert!(reopened.state.is_trunk_expanded(&trunk_id));
+
+        let mut builder = Diagram {
+            board: Board::Builder,
+            state: FlowState::new(vec![], vec![]),
+            assets: Library::new(),
+            revision: String::new(),
+        };
+        assert_eq!(
+            builder
+                .apply_layout(layout(json!(["trunk::a::b::right::left"])))
+                .unwrap_err(),
+            "Expanded trunks require a Draw document"
+        );
+        assert!(builder.state.expanded_trunks.is_empty());
+
+        let before = diagram.state.expanded_trunks.clone();
+        let too_many: Vec<String> = (0..=gpui_flow::MAX_EXPANDED_TRUNKS)
+            .map(|i| format!("trunk::{i}"))
+            .collect();
+        for invalid in [
+            json!([""]),
+            json!(["trunk\nid"]),
+            json!(["x".repeat(gpui_flow::MAX_TRUNK_ID_LEN + 1)]),
+            json!([trunk_id.clone(), trunk_id.clone()]),
+            json!(too_many),
+        ] {
+            assert!(diagram.apply_layout(layout(invalid)).is_err());
+            assert_eq!(diagram.state.expanded_trunks, before);
+        }
+
+        let conflicting: Layout = serde_json::from_value(json!({
+            "revision": "test",
+            "positions": {"missing": {"x": 12., "y": 24.}},
+            "expanded_trunks": [trunk_id.clone()]
+        }))
+        .unwrap();
+        assert!(diagram.apply_layout(conflicting).is_err());
+        assert_eq!(diagram.state.expanded_trunks, before);
+
+        let collapse_conflict: Layout = serde_json::from_value(json!({
+            "revision": "test",
+            "positions": {"missing": {"x": 12., "y": 24.}},
+            "expanded_trunks": []
+        }))
+        .unwrap();
+        assert!(diagram.apply_layout(collapse_conflict).is_err());
+        assert_eq!(diagram.state.expanded_trunks, before);
+        assert!(diagram.state.is_trunk_expanded(&trunk_id));
+
+        assert!(diagram.apply_layout(layout(json!([]))).unwrap().is_empty());
+        assert!(diagram.state.expanded_trunks.is_empty());
+    }
+
+    #[test]
+    fn scene_trunks_and_bridges_follow_expanded_layout_and_highlight_lanes() {
+        let straight = |id: &str, source: &str, target: &str| {
+            gpui_flow::FlowEdge::new(id, source, target)
+                .edge_type(gpui_flow::EdgeType::Straight)
+                .floating(true)
+        };
+        let mut diagram = diagram_with(
+            vec![
+                shape("a", 0., 0.),
+                shape("b", 500., 0.),
+                shape("c1", 290., -200.),
+                shape("c2", 290., 250.),
+            ],
+            vec![
+                straight("t1", "a", "b"),
+                straight("t2", "a", "b"),
+                straight("t3", "a", "b"),
+                straight("cross", "c1", "c2"),
+            ],
+        );
+        let described = scene::describe(&diagram, "trunks");
+        assert_eq!(described["expanded_trunks"], json!([]));
+        let payload = scene::trunks(&diagram);
+        assert_eq!(payload.len(), 1);
+        assert_eq!(payload[0]["id"], json!("trunk::a::b::right::left"));
+        assert_eq!(payload[0]["edgeIds"], json!(["t1", "t2", "t3"]));
+        assert_eq!(payload[0]["expanded"], json!(false));
+        assert_eq!(payload[0]["count"], json!(3));
+        assert_eq!(payload[0]["bidirectional"], json!(false));
+        assert_eq!(described["trunks"], json!(payload));
+
+        let collapsed = scene::connections(&diagram);
+        assert_eq!(collapsed.matches("data-trunk-id=").count(), 1);
+        assert_eq!(collapsed.matches(r#"data-bridges="1""#).count(), 1);
+        assert!(collapsed.contains(r#"data-trunk-id="trunk::a::b::right::left""#));
+        assert!(collapsed.contains(r#"data-trunk-count="3""#));
+        assert!(collapsed.contains(r#"data-trunk-expanded="0""#));
+        assert!(collapsed.contains("data-trunk-badge"));
+
+        let collapsed_highlight = scene::highlight(&mut diagram, "t2").unwrap();
+        assert!(collapsed_highlight["center"]["x"].is_number());
+        assert!(collapsed_highlight["endpoints"]["source"]["x"].is_number());
+        assert!(collapsed_highlight["svg"].as_str().is_some());
+
+        let layout: Layout = serde_json::from_value(json!({
+            "revision": "test",
+            "positions": {},
+            "expanded_trunks": ["trunk::a::b::right::left"]
+        }))
+        .unwrap();
+        diagram.apply_layout(layout).unwrap();
+        assert!(diagram.state.is_trunk_expanded("trunk::a::b::right::left"));
+        let expanded_payload = scene::trunks(&diagram);
+        assert_eq!(expanded_payload[0]["expanded"], json!(true));
+        assert_eq!(
+            scene::describe(&diagram, "expanded")["expanded_trunks"],
+            json!(["trunk::a::b::right::left"])
+        );
+
+        let expanded = scene::connections(&diagram);
+        assert!(!expanded.contains("data-trunk-id"));
+        assert!(!expanded.contains("data-trunk-badge"));
+        assert_eq!(expanded.matches(r#"<g data-edge-id=""#).count(), 4);
+        assert_eq!(expanded.matches(r#"data-bridges="1""#).count(), 3);
+        for id in ["t1", "t2", "t3"] {
+            assert!(
+                expanded.contains(&format!(r#"<g data-edge-id="{id}" data-bridges="1">"#)),
+                "missing bridged lane for {id}: {expanded}"
+            );
+        }
+
+        let mut lane_ys = Vec::new();
+        for index in 0..diagram.state.edges.len() {
+            let edge = diagram.state.edges[index].clone();
+            if !edge.id.as_ref().starts_with('t') {
+                continue;
+            }
+            let ((sx, sy), _, (tx, ty), _) =
+                gpui_flow::edges::resolved_edge_endpoints(&diagram.state, &edge).unwrap();
+            let source = diagram.state.viewport.screen_to_flow(sx, sy);
+            let target = diagram.state.viewport.screen_to_flow(tx, ty);
+            lane_ys.push(source.y);
+            let point = gpui_flow::FlowPoint::new((source.x + target.x) * 0.5, source.y);
+            let hit = diagram.pick_edge(EdgePick { point, zoom: 1. }).unwrap();
+            assert_eq!(hit["id"], json!(edge.id));
+
+            let highlighted = scene::highlight(&mut diagram, edge.id.as_ref()).unwrap();
+            let got_source = &highlighted["endpoints"]["source"];
+            let got_target = &highlighted["endpoints"]["target"];
+            assert!((got_source["x"].as_f64().unwrap() - f64::from(source.x)).abs() < 0.01);
+            assert!((got_source["y"].as_f64().unwrap() - f64::from(source.y)).abs() < 0.01);
+            assert!((got_target["x"].as_f64().unwrap() - f64::from(target.x)).abs() < 0.01);
+            assert!((got_target["y"].as_f64().unwrap() - f64::from(target.y)).abs() < 0.01);
+        }
+        lane_ys.sort_by(|a, b| a.total_cmp(b));
+        assert_eq!(lane_ys.len(), 3);
+        for pair in lane_ys.windows(2) {
+            assert!((pair[1] - pair[0] - gpui_flow::TRUNK_LANE_GAP).abs() < 0.1);
         }
     }
 }

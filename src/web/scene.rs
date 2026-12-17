@@ -19,6 +19,23 @@ pub fn connections(diagram: &Diagram) -> String {
         .export_svg_transparent(false, |_| Some(String::new()))
 }
 
+pub(crate) fn trunks(diagram: &Diagram) -> Vec<Value> {
+    gpui_flow::edges::detect_trunks(&diagram.state)
+        .into_iter()
+        .map(|trunk| {
+            let count = trunk.edge_ids.len();
+            json!({
+                "id": trunk.id,
+                "edgeIds": trunk.edge_ids,
+                "expanded": trunk.expanded,
+                "count": count,
+                "badge": {"x": trunk.badge_center.x, "y": trunk.badge_center.y},
+                "bidirectional": trunk.bidirectional,
+            })
+        })
+        .collect()
+}
+
 pub fn highlight(diagram: &mut Diagram, id: &str) -> Option<Value> {
     let state = &mut diagram.state;
     let index = state
@@ -29,7 +46,7 @@ pub fn highlight(diagram: &mut Diagram, id: &str) -> Option<Value> {
     let center = state.viewport.screen_to_flow(x, y);
     let edge = &state.edges[index];
     let endpoints = if !state.is_edge_proxied(edge) && crate::diagram::reconnectable(edge) {
-        let ((sx, sy), _, (tx, ty), _) = gpui_flow::edges::edge_endpoints(state, edge)?;
+        let ((sx, sy), _, (tx, ty), _) = gpui_flow::edges::resolved_edge_endpoints(state, edge)?;
         Some(
             json!({"source":state.viewport.screen_to_flow(sx,sy),"target":state.viewport.screen_to_flow(tx,ty)}),
         )
@@ -183,6 +200,8 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
         node["symbol"] = json!(symbol(n, fragment));
     }
     graph["connections"] = json!(connections(diagram));
+    graph["trunks"] = json!(trunks(diagram));
+    graph["expanded_trunks"] = json!(state.expanded_trunks);
     graph
 }
 
