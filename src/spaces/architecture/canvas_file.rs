@@ -127,6 +127,80 @@ mod tests {
         assert!(!session.dirty);
         assert_eq!(session.saved_paper, warm_lines);
     }
+
+    #[test]
+    fn bookmark_changes_mark_dirty_undo_clears_dirty_and_saving_resets_saved_bookmarks() {
+        let mut state = FlowState::new(vec![card("a", "Review", "rectangle")], vec![]);
+        let lib = Library::new();
+        let mut session = Session::default();
+        let file = || File {
+            path: "Bookmark review.json".into(),
+            revision: "saved".into(),
+        };
+        let bookmark = |id: &str, name: &str| gpui_flow::ViewportBookmark {
+            id: id.into(),
+            name: name.into(),
+            viewport: gpui_flow::Viewport {
+                x: 12.,
+                y: -8.,
+                zoom: 1.5,
+            },
+        };
+        session.saved(file(), Drawing::snapshot(&state, &lib).graph);
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert!(session.saved_bookmarks.is_empty());
+
+        state.push_undo();
+        state.bookmarks.push(bookmark("view-1", "Overview"));
+        session.refresh(&state);
+        assert!(session.dirty);
+        assert!(session.saved_bookmarks.is_empty());
+
+        assert!(state.undo());
+        session.refresh(&state);
+        assert!(state.bookmarks.is_empty());
+        assert!(!session.dirty);
+
+        state.push_undo();
+        state.bookmarks.push(bookmark("view-1", "Overview"));
+        session.saved(file(), Drawing::snapshot(&state, &lib).graph);
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert_eq!(
+            session.saved_bookmarks,
+            vec![bookmark("view-1", "Overview")]
+        );
+
+        state.push_undo();
+        state.bookmarks[0].name = "Detail".into();
+        session.refresh(&state);
+        assert!(session.dirty);
+
+        state.push_undo();
+        state.bookmarks.retain(|b| b.id != "view-1");
+        session.refresh(&state);
+        assert!(session.dirty);
+        assert!(session.saved_bookmarks.len() == 1);
+
+        assert!(state.undo());
+        session.refresh(&state);
+        assert_eq!(state.bookmarks[0].name, "Detail");
+        assert!(session.dirty);
+
+        assert!(state.undo());
+        session.refresh(&state);
+        assert_eq!(state.bookmarks[0].name, "Overview");
+        assert!(!session.dirty);
+
+        state.push_undo();
+        state.bookmarks[0].name = "Detail".into();
+        let saved = Drawing::snapshot(&state, &lib);
+        session.saved(file(), saved.graph);
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert_eq!(session.saved_bookmarks, vec![bookmark("view-1", "Detail")]);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -141,6 +215,7 @@ pub(super) struct Session {
     saved_nodes: Vec<FlowNode>,
     saved_edges: Vec<FlowEdge>,
     saved_paper: gpui_flow::Paper,
+    saved_bookmarks: Vec<gpui_flow::ViewportBookmark>,
     pub(super) dirty: bool,
     pub(super) recovered: bool,
     saving: Option<u64>,
@@ -162,6 +237,7 @@ impl Session {
         // layout measurements nor camera navigation constitutes a drawing edit.
         self.dirty = self.recovered
             || self.saved_paper != state.paper
+            || self.saved_bookmarks != state.bookmarks
             || self.saved_nodes.len() != state.nodes.len()
             || self.saved_edges.len() != state.edges.len()
             || self
@@ -210,6 +286,7 @@ impl Session {
         self.saved_nodes = graph.nodes;
         self.saved_edges = graph.edges;
         self.saved_paper = graph.paper.unwrap_or_default();
+        self.saved_bookmarks = graph.bookmarks;
         self.dirty = false;
         self.error = None;
         self.save_failed = false;
@@ -382,20 +459,25 @@ impl Architecture {
         self.drag = None;
         self.editing = None;
         self.draft_text = None;
+        self.views_open = false;
+        self.renaming_bookmark = None;
         self.library.borrow_mut().extend(assets);
         self.filter(cx);
         self.file = Session::default();
         let paper = graph.paper.unwrap_or_default();
+        let bookmarks = graph.bookmarks;
         self.edit(cx, |st| {
             st.open_document(graph.nodes, graph.edges, graph.viewport);
             st.paper = paper;
+            st.bookmarks = bookmarks;
         });
         let st = self.core.state.read(cx);
         if let Some(file) = file {
             self.file.saved(
                 file,
                 document::Document::new(st.nodes.clone(), st.edges.clone(), st.viewport)
-                    .with_paper(st.paper),
+                    .with_paper(st.paper)
+                    .with_bookmarks(st.bookmarks.clone()),
             );
         }
         self.pending_source = Some(formats::source(st, false));

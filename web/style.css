@@ -204,6 +204,203 @@ button:disabled {
   background: #ecf3fb;
   border-color: #9eb9d6;
 }
+#views-wrap {
+  position: relative;
+}
+#views-wrap[hidden] {
+  display: none;
+}
+#views {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+}
+#views svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#views-count {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  background: #d7f4ed;
+  border-radius: 999px;
+  padding: 1px 6px;
+}
+#views-count[hidden] {
+  display: none;
+}
+#views:enabled:hover {
+  background: #e9f2f4;
+}
+#views.has-items,
+#views[aria-expanded="true"] {
+  background: #d7f4ed;
+  color: var(--accent);
+  border-color: #93cfc3;
+}
+#views.has-items:enabled:hover,
+#views[aria-expanded="true"]:enabled:hover {
+  background: #c6ede4;
+  border-color: #7cc4b5;
+}
+#views.has-items #views-count,
+#views[aria-expanded="true"] #views-count {
+  background: #fff;
+}
+#views-menu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 40;
+  width: 284px;
+  max-width: calc(100vw - 16px);
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px;
+  box-shadow: 0 12px 32px #21344b24;
+  display: grid;
+  gap: 8px;
+  cursor: default;
+}
+#views-menu[hidden] {
+  display: none;
+}
+.views-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #172c47;
+}
+.views-header kbd {
+  font: 600 10px/1 system-ui;
+  color: #526479;
+  background: #eef3f7;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 2px 5px;
+}
+.views-form {
+  display: flex;
+  gap: 6px;
+}
+#view-name {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 6px 8px;
+  font-size: 13px;
+  color: #21344b;
+}
+#view-name:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+#view-name:disabled {
+  background: #f8fafc;
+  color: #586b81;
+}
+#view-add {
+  background: var(--accent);
+  color: #fff;
+  padding: 6px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+#view-add:disabled {
+  opacity: 0.45;
+}
+#views-list {
+  display: grid;
+  gap: 3px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.views-empty {
+  display: block;
+  font-size: 12px;
+  color: #586b81;
+  padding: 8px 4px;
+  text-align: center;
+}
+.view-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 8px;
+  padding: 2px;
+}
+.view-jump {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  padding: 5px 7px;
+  border-radius: 6px;
+}
+.view-key {
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  background: #eef3f7;
+  color: #526479;
+  font: 600 10px/1 system-ui;
+  flex-shrink: 0;
+}
+.view-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  color: #172c47;
+}
+.view-zoom {
+  font-size: 11px;
+  color: #586b81;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.view-act {
+  padding: 4px 6px;
+  font-size: 11px;
+  color: #526479;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+.view-rename-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  padding: 4px 6px;
+  font-size: 13px;
+}
+.views-hint {
+  display: block;
+  font-size: 11px;
+  color: #586b81;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -1068,10 +1265,24 @@ body.focus > footer {
   #focus span {
     display: none;
   }
+  #views span:not(#views-count) {
+    display: none;
+  }
+  #views {
+    padding: 5px 7px;
+  }
   #paper-menu {
     position: fixed;
     top: 48px;
     right: 8px;
+  }
+  #views-menu {
+    position: fixed;
+    bottom: 52px;
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-width: none;
   }
   #exit-focus {
     padding: 5px 9px;

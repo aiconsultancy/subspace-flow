@@ -83,6 +83,7 @@ function setFocus(on) {
   if (!graph || focus.on === on) return;
   if (on) {
     setPaperMenu(false);
+    setViewsMenu(false);
     closeSlash(false);
   }
   const topBefore = canvas.getBoundingClientRect().top;
@@ -109,6 +110,12 @@ let tool = "select";
 const tools = Array.from($("tools").querySelectorAll("button"));
 const paperMenu = $("paper-menu");
 const paperButtons = Array.from(paperMenu.querySelectorAll("button"));
+const viewsWrap = $("views-wrap"),
+  viewsMenu = $("views-menu"),
+  viewsList = $("views-list"),
+  viewNameInput = $("view-name"),
+  viewAddBtn = $("view-add"),
+  viewForm = $("view-form");
 const slashPalette = $("slash-palette"),
   slashInput = $("slash-input"),
   slashList = $("slash-list"),
@@ -166,6 +173,11 @@ const undo = [],
   redo = [];
 let savedPaper = { pattern: "dots", tone: "theme" };
 let paperOpen = false;
+let savedBookmarks = [];
+let viewsOpen = false;
+let renamingBookmarkId = null;
+let cameraAnim = null;
+let reducedMotionOverride = null;
 let graph,
   original,
   savedEdges,
@@ -318,6 +330,204 @@ function setPaper(patch) {
   controls();
   preview();
 }
+function cloneBookmarks(list) {
+  return (list ?? []).map((b) => ({
+    id: b.id,
+    name: b.name,
+    viewport: { ...b.viewport },
+  }));
+}
+function setViewsMenu(open) {
+  viewsOpen = open;
+  viewsMenu.hidden = !viewsOpen;
+  $("views").setAttribute("aria-expanded", String(viewsOpen));
+  if (viewsOpen) {
+    setPaperMenu(false);
+    closeSlash(false);
+    renamingBookmarkId = null;
+    renderViews();
+    if (!viewNameInput.disabled) viewNameInput.focus({ preventScroll: true });
+  } else {
+    renamingBookmarkId = null;
+  }
+}
+function renderViews() {
+  viewsWrap.hidden = !graph?.shapes;
+  if (!graph?.shapes) {
+    if (viewsOpen) setViewsMenu(false);
+    else viewsMenu.hidden = true;
+    return;
+  }
+  const list = graph.bookmarks ?? [];
+  const count = $("views-count");
+  count.textContent = String(list.length);
+  count.hidden = list.length === 0;
+  $("views").classList.toggle("has-items", list.length > 0);
+  const editLocked = saving || conflict || Boolean(drag);
+  const max = graph.maxBookmarks ?? 24;
+  const limit = list.length >= max;
+  viewNameInput.disabled = editLocked || limit;
+  viewAddBtn.disabled = editLocked || limit;
+  viewNameInput.placeholder = limit ? "View limit reached" : "Name this view…";
+  const focusedRename =
+    document.activeElement?.classList.contains("view-rename-input");
+  viewsList.replaceChildren();
+  if (!list.length) {
+    const empty = document.createElement("div");
+    empty.className = "views-empty";
+    empty.textContent = "Save the current camera as a view.";
+    viewsList.append(empty);
+    return;
+  }
+  list.forEach((b, i) => {
+    const row = document.createElement("div");
+    row.className = "view-row";
+    row.setAttribute("role", "listitem");
+    if (renamingBookmarkId === b.id) {
+      const input = document.createElement("input");
+      input.className = "view-rename-input";
+      input.type = "text";
+      input.maxLength = 64;
+      input.value = b.name;
+      input.setAttribute("aria-label", "Rename " + b.name);
+      input.onkeydown = (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") {
+          e.preventDefault();
+          renameBookmark(b.id, input.value);
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          renamingBookmarkId = null;
+          renderViews();
+        }
+      };
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.className = "view-act";
+      saveBtn.textContent = "Save";
+      saveBtn.disabled = editLocked;
+      saveBtn.onclick = () => renameBookmark(b.id, input.value);
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "view-act";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.onclick = () => {
+        renamingBookmarkId = null;
+        renderViews();
+      };
+      row.append(input, saveBtn, cancelBtn);
+      viewsList.append(row);
+      if (focusedRename) {
+        input.focus({ preventScroll: true });
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
+      return;
+    }
+    const jump = document.createElement("button");
+    jump.type = "button";
+    jump.className = "view-jump";
+    jump.title = "Jump to " + b.name;
+    const key = document.createElement("span");
+    key.className = "view-key";
+    key.textContent = i < 9 ? String(i + 1) : "•";
+    const label = document.createElement("span");
+    label.className = "view-label";
+    label.textContent = b.name;
+    const z = document.createElement("span");
+    z.className = "view-zoom";
+    z.textContent = Math.round(b.viewport.zoom * 100) + "%";
+    jump.append(key, label, z);
+    jump.onclick = () => jumpToBookmark(i);
+    const rename = document.createElement("button");
+    rename.type = "button";
+    rename.className = "view-act";
+    rename.textContent = "Edit";
+    rename.title = "Rename " + b.name;
+    rename.disabled = editLocked;
+    rename.onclick = () => {
+      renamingBookmarkId = b.id;
+      renderViews();
+      const input = viewsList.querySelector(".view-rename-input");
+      if (input) {
+        input.focus({ preventScroll: true });
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
+    };
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "view-act";
+    del.textContent = "×";
+    del.title = "Delete " + b.name;
+    del.setAttribute("aria-label", "Delete " + b.name);
+    del.disabled = editLocked;
+    del.onclick = () => deleteBookmark(b.id);
+    row.append(jump, rename, del);
+    viewsList.append(row);
+  });
+}
+function commitBookmarks(next, statusMsg) {
+  if (!graph?.shapes || saving || drag || conflict) return false;
+  undo.push({ bookmarks: cloneBookmarks(graph.bookmarks) });
+  redo.length = 0;
+  graph.bookmarks = cloneBookmarks(next);
+  renderViews();
+  controls(statusMsg);
+  preview();
+  return true;
+}
+function addBookmark(rawName) {
+  if (!graph?.shapes || saving || drag || conflict) return;
+  const list = graph.bookmarks ?? [];
+  if (list.length >= (graph.maxBookmarks ?? 24)) return;
+  const name = rawName.trim() || "View " + (list.length + 1);
+  const id =
+    "view-" +
+    (crypto.randomUUID?.() ??
+      Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10));
+  const next = [
+    ...cloneBookmarks(list),
+    {
+      id,
+      name: name.slice(0, 64),
+      viewport: { x: tx, y: ty, zoom },
+    },
+  ];
+  if (commitBookmarks(next, 'Saved view "' + name.slice(0, 64) + '"'))
+    viewNameInput.value = "";
+}
+function renameBookmark(id, rawName) {
+  const name = rawName.trim();
+  if (!name) return;
+  const list = graph?.bookmarks ?? [];
+  const index = list.findIndex((b) => b.id === id);
+  if (index < 0) {
+    renamingBookmarkId = null;
+    renderViews();
+    return;
+  }
+  const next = cloneBookmarks(list);
+  next[index].name = name.slice(0, 64);
+  renamingBookmarkId = null;
+  if (next[index].name === list[index].name) renderViews();
+  else if (!commitBookmarks(next)) renderViews();
+}
+function deleteBookmark(id) {
+  const list = graph?.bookmarks ?? [];
+  if (!list.some((b) => b.id === id)) return;
+  if (renamingBookmarkId === id) renamingBookmarkId = null;
+  commitBookmarks(
+    list.filter((b) => b.id !== id),
+    'Deleted view "' + (list.find((b) => b.id === id)?.name ?? "") + '"',
+  );
+}
+function jumpToBookmark(index) {
+  const b = graph?.bookmarks?.[index];
+  if (!b) return false;
+  setViewsMenu(false);
+  animateViewportTo(b.viewport);
+  controls("Jumped to " + b.name);
+  return true;
+}
 
 async function request(path, method = "GET", edits, signal) {
   const options = { method, signal };
@@ -459,7 +669,56 @@ function view() {
   $("scale").textContent = `${Math.round(zoom * 100)}%`;
 }
 
+function prefersReducedMotion() {
+  return (
+    reducedMotionOverride ??
+    Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)
+  );
+}
+function cancelCamera() {
+  if (!cameraAnim) return false;
+  cancelAnimationFrame(cameraAnim.raf);
+  cameraAnim = null;
+  return true;
+}
+function animateViewportTo(
+  target,
+  duration = graph?.cameraTransitionMs ?? 240,
+) {
+  cancelCamera();
+  const toZoom = Math.max(0.02, Math.min(5, target.zoom));
+  if (prefersReducedMotion() || duration <= 0) {
+    tx = target.x;
+    ty = target.y;
+    zoom = toZoom;
+    view();
+    return;
+  }
+  const from = { x: tx, y: ty, zoom };
+  const to = { x: target.x, y: target.y, zoom: toZoom };
+  const start = performance.now();
+  const anim = { raf: 0, from, to, start, duration };
+  cameraAnim = anim;
+  const step = (now) => {
+    if (cameraAnim !== anim) return;
+    const t = Math.max(0, Math.min(1, (now - start) / duration));
+    const eased = 1 - (1 - t) ** 3;
+    tx = from.x + (to.x - from.x) * eased;
+    ty = from.y + (to.y - from.y) * eased;
+    zoom = from.zoom + (to.zoom - from.zoom) * eased;
+    if (t >= 1) {
+      tx = to.x;
+      ty = to.y;
+      zoom = to.zoom;
+      cameraAnim = null;
+    }
+    view();
+    if (cameraAnim === anim) anim.raf = requestAnimationFrame(step);
+  };
+  anim.raf = requestAnimationFrame(step);
+}
 function fit() {
+  cancelCamera();
   if (!graph) return;
   const nodes = graph.nodes.filter((n) => !n.hidden);
   if (!nodes.length) {
@@ -502,6 +761,7 @@ function scale(
   x = canvas.clientWidth / 2,
   y = canvas.clientHeight / 2,
 ) {
+  cancelCamera();
   const next = Math.max(0.02, Math.min(5, zoom * factor));
   tx = x - ((x - tx) * next) / zoom;
   ty = y - ((y - ty) * next) / zoom;
@@ -611,8 +871,13 @@ function changes() {
       graph.paper.tone !== savedPaper.tone)
       ? { paper: { ...graph.paper } }
       : {};
+  const bookmarks =
+    JSON.stringify(graph.bookmarks ?? []) !== JSON.stringify(savedBookmarks)
+      ? { bookmarks: cloneBookmarks(graph.bookmarks ?? []) }
+      : {};
   return {
     ...paper,
+    ...bookmarks,
     positions,
     kinds,
     sizes,
@@ -680,8 +945,12 @@ function nodeDraft(n) {
 }
 
 function dirty(edits) {
-  return Object.values(edits).some(
-    (group) => group && Object.keys(group).length,
+  return (
+    Object.values(edits).some((group) =>
+      Array.isArray(group)
+        ? group.length > 0
+        : Boolean(group && Object.keys(group).length),
+    ) || Object.prototype.hasOwnProperty.call(edits, "bookmarks")
   );
 }
 
@@ -799,6 +1068,7 @@ function openSlash() {
   if (!graph?.shapes || saving || conflict || drag || editor || brushing)
     return;
   setPaperMenu(false);
+  setViewsMenu(false);
   if (tool !== "select") chooseTool("select");
   clearEdge();
   controls();
@@ -2101,6 +2371,7 @@ function controls(message) {
   showStyle();
   showGrips();
   syncPaperControls();
+  renderViews();
   $("copy").disabled = $("brush").disabled = saving || selection.size !== 1;
   $("paste").disabled = saving || !copied || conflict;
   $("brush").setAttribute("aria-pressed", String(brushing));
@@ -2270,6 +2541,15 @@ function restore(from, to) {
   picking?.abort();
   picking = null;
   const group = from.pop();
+  if (group.bookmarks) {
+    to.push({ bookmarks: cloneBookmarks(graph.bookmarks) });
+    graph.bookmarks = cloneBookmarks(group.bookmarks);
+    renamingBookmarkId = null;
+    renderViews();
+    preview();
+    controls();
+    return;
+  }
   if (group.paper) {
     to.push({ paper: { ...graph.paper } });
     graph.paper = { ...group.paper };
@@ -2393,6 +2673,7 @@ async function save() {
       if (!current.has(edge)) removedEdges.set(edge, baseline);
     savedEdges = current;
     savedPaper = { ...graph.paper };
+    savedBookmarks = cloneBookmarks(graph.bookmarks);
     message = "Saved";
   } catch (e) {
     message = e.message;
@@ -2564,6 +2845,7 @@ function endArrow() {
 }
 
 canvas.onpointerdown = (e) => {
+  cancelCamera();
   if (!graph || saving || drag || e.button !== 0) return;
   if (e.target === editor) return;
   editor?.blur();
@@ -3012,6 +3294,14 @@ canvas.addEventListener("pointerleave", () => {
   lastPointer = null;
 });
 document.onkeydown = (e) => {
+  if (e.target.closest?.("#views-menu")) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setViewsMenu(false);
+      canvas.focus({ preventScroll: true });
+    }
+    return;
+  }
   if (slashState) {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -3030,11 +3320,17 @@ document.onkeydown = (e) => {
     return;
   }
   if (e.key === "Escape") {
+    if (viewsOpen) {
+      setViewsMenu(false);
+      canvas.focus({ preventScroll: true });
+      return;
+    }
     if (paperOpen) {
       setPaperMenu(false);
       canvas.focus({ preventScroll: true });
       return;
     }
+    if (cancelCamera()) return;
     if (tool !== "select") chooseTool("select");
     else if (brushing) brushing = false;
     else if (selection.size || selectedEdge) {
@@ -3053,6 +3349,49 @@ document.onkeydown = (e) => {
     (e.key === "Enter" || e.key === " ")
   )
     return;
+  const typing = Boolean(
+    e.target.closest?.("input, textarea, [contenteditable]"),
+  );
+  if (
+    e.shiftKey &&
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    !e.repeat &&
+    !editor &&
+    !typing &&
+    (e.code === "KeyM" || e.key.toLowerCase() === "m")
+  ) {
+    e.preventDefault();
+    reducedMotionOverride = !prefersReducedMotion();
+    controls(
+      reducedMotionOverride ? "Reduced motion on" : "Reduced motion off",
+    );
+    return;
+  }
+  if (
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    !e.shiftKey &&
+    !e.repeat &&
+    !editor &&
+    !drag &&
+    !typing &&
+    graph.shapes
+  ) {
+    if ((e.key === "b" || e.key === "B") && !focus.on) {
+      e.preventDefault();
+      setViewsMenu(!viewsOpen);
+      return;
+    }
+    if (/^[1-9]$/.test(e.key)) {
+      if (jumpToBookmark(Number(e.key) - 1)) {
+        e.preventDefault();
+        return;
+      }
+    }
+  }
   if (e.metaKey || e.ctrlKey) {
     if (paperOpen && e.key !== "Meta" && e.key !== "Control")
       setPaperMenu(false);
@@ -3179,6 +3518,19 @@ $("brush").onclick = () => {
 };
 $("redo").onclick = () => restore(redo, undo);
 $("save").onclick = save;
+$("views").onclick = () => setViewsMenu(!viewsOpen);
+viewForm.onsubmit = (e) => {
+  e.preventDefault();
+  addBookmark(viewNameInput.value);
+};
+viewNameInput.onkeydown = (e) => {
+  e.stopPropagation();
+  if (e.key === "Escape") {
+    e.preventDefault();
+    setViewsMenu(false);
+    canvas.focus({ preventScroll: true });
+  }
+};
 $("paper").onclick = () => setPaperMenu(!paperOpen);
 for (const b of paperMenu.querySelectorAll("[data-paper-pattern]"))
   b.onclick = () => setPaper({ pattern: b.dataset.paperPattern });
@@ -3186,6 +3538,7 @@ for (const b of paperMenu.querySelectorAll("[data-paper-tone]"))
   b.onclick = () => setPaper({ tone: b.dataset.paperTone });
 document.addEventListener("pointerdown", (e) => {
   if (paperOpen && !e.target.closest?.("#paper-wrap")) setPaperMenu(false);
+  if (viewsOpen && !e.target.closest?.("#views-wrap")) setViewsMenu(false);
   if (slashState && !e.target.closest?.("#slash-palette")) closeSlash(false);
 });
 $("focus").onclick = () => setFocus(!focus.on);
@@ -3207,6 +3560,8 @@ try {
     tone: graph.paper?.tone ?? "theme",
   };
   savedPaper = { ...graph.paper };
+  graph.bookmarks = cloneBookmarks(graph.bookmarks ?? []);
+  savedBookmarks = cloneBookmarks(graph.bookmarks);
   savedEdges = rememberEdges();
   syncFocusChrome();
   $("board").textContent = {

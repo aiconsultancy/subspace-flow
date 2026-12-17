@@ -40,6 +40,8 @@ pub(crate) struct Document {
     pub viewport: Viewport,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paper: Option<gpui_flow::Paper>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bookmarks: Vec<gpui_flow::ViewportBookmark>,
 }
 
 impl Document {
@@ -55,11 +57,17 @@ impl Document {
             edges,
             viewport,
             paper: None,
+            bookmarks: Vec::new(),
         }
     }
 
     pub fn with_paper(mut self, paper: gpui_flow::Paper) -> Self {
         self.paper = (!paper.is_default()).then_some(paper);
+        self
+    }
+
+    pub fn with_bookmarks(mut self, bookmarks: Vec<gpui_flow::ViewportBookmark>) -> Self {
+        self.bookmarks = bookmarks;
         self
     }
 
@@ -163,6 +171,21 @@ impl Document {
             };
             if !valid {
                 return Err("Edge routing geometry is invalid".into());
+            }
+        }
+        if self.bookmarks.len() > gpui_flow::MAX_BOOKMARKS {
+            return Err(format!(
+                "At most {} viewport bookmarks are allowed",
+                gpui_flow::MAX_BOOKMARKS
+            ));
+        }
+        let mut bookmark_ids = HashSet::new();
+        for bookmark in &self.bookmarks {
+            if !bookmark.is_valid() {
+                return Err("Viewport bookmark has an invalid name, ID or viewport".into());
+            }
+            if !bookmark_ids.insert(bookmark.id.as_str()) {
+                return Err("Viewport bookmark IDs must be unique".into());
             }
         }
         Ok(())

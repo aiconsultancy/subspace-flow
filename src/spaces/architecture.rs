@@ -1,3 +1,4 @@
+mod bookmarks;
 mod branches;
 pub(crate) mod brush;
 mod canvas_file;
@@ -88,6 +89,9 @@ pub struct Architecture {
     pointer: Option<Point<Pixels>>,
     slash: Option<slash::SlashState>,
     slash_input: Entity<InputState>,
+    views_open: bool,
+    bookmark_input: Entity<InputState>,
+    renaming_bookmark: Option<String>,
     target: Option<(bool, SharedString, SharedString)>,
     search: Entity<InputState>,
     source: Entity<TextareaState>,
@@ -246,6 +250,8 @@ impl Architecture {
             return;
         }
         if on {
+            self.views_open = false;
+            self.renaming_bookmark = None;
             self.focus_panels = Some((self.show_library, self.properties));
             self.focus = true;
             self.dock_revealed = false;
@@ -301,6 +307,8 @@ impl Architecture {
             return;
         }
         self.slash = None;
+        self.views_open = false;
+        self.renaming_bookmark = None;
         self.library.borrow_mut().extend(assets);
         self.filter(cx);
         let focus = self.focus;
@@ -714,6 +722,8 @@ impl Architecture {
 }
 impl Architecture {
     fn open_slash(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.views_open = false;
+        self.renaming_bookmark = None;
         let (ox, oy) = self.core.flow.read(cx).canvas_origin();
         let (anchor, screen) = {
             let state = self.core.state.read(cx);
@@ -1126,6 +1136,11 @@ impl Render for Architecture {
                     s.slash = None;
                     cx.notify();
                 }
+                if s.views_open {
+                    s.views_open = false;
+                    s.renaming_bookmark = None;
+                    cx.notify();
+                }
                 // Only a press on empty graph space starts a marquee.
                 if e.click_count == 2
                     && e.modifiers == Modifiers::default()
@@ -1261,6 +1276,27 @@ impl Render for Architecture {
                 }
                 return;
             }
+            if this.views_open {
+                match key.key.as_str() {
+                    "escape" => {
+                        if this.renaming_bookmark.is_some() {
+                            this.renaming_bookmark = None;
+                            this.bookmark_input
+                                .update(cx, |input, cx| input.set_value("", w, cx));
+                            cx.notify();
+                        } else {
+                            this.close_views(w, cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                    "enter" => {
+                        this.save_or_rename_bookmark(w, cx);
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+                return;
+            }
             if key.modifiers.platform
                 && !key.modifiers.alt
                 && !key.modifiers.control
@@ -1338,6 +1374,29 @@ impl Render for Architecture {
                 this.open_slash(w, cx);
                 cx.stop_propagation();
                 return;
+            }
+            if key.key == "b"
+                && !event.is_held
+                && this.drag.is_none()
+                && !this.space_pan
+                && this.file_input.is_none()
+            {
+                this.toggle_views(w, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if key.key.len() == 1
+                && matches!(key.key.as_bytes()[0], b'1'..=b'9')
+                && !event.is_held
+                && this.drag.is_none()
+                && !this.space_pan
+                && this.file_input.is_none()
+            {
+                let index = (key.key.as_bytes()[0] - b'1') as usize;
+                if this.jump_bookmark(index, w, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
             }
             if matches!(key.key.as_str(), "[" | "]")
                 && !event.is_held
@@ -1435,6 +1494,7 @@ impl Render for Architecture {
         }))
         .when_some(self.inline_editor(cx), |el, editor| el.child(editor))
         .when_some(self.slash_palette(cx), |el, palette| el.child(palette))
+        .when_some(self.views_hud(cx), |el, hud| el.child(hud))
         .when(
             self.editing.is_none() && !self.space_pan && self.tool == "select",
             |el| {
@@ -1667,6 +1727,8 @@ impl Dashboard for Architecture {
             }
         })
         .detach();
+        let bookmark_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Name this view…"));
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search AWS, Azure, SQL…"));
         cx.subscribe(&search, |s, _, event: &InputEvent, cx| {
@@ -1709,6 +1771,9 @@ impl Dashboard for Architecture {
             pointer: None,
             slash: None,
             slash_input,
+            views_open: false,
+            bookmark_input,
+            renaming_bookmark: None,
             search,
             page: 0,
             label: cx.new(|cx| TextareaState::new(window, cx).rows(3)),
@@ -1858,6 +1923,7 @@ impl Dashboard for Architecture {
                 KeyHelp::new("Shape key, Enter", "Place a shape and type its label"),
                 KeyHelp::new("⌘S / ⇧⌘S", "Save drawing / Save As"),
                 KeyHelp::new("/", "Open slash palette at pointer"),
+                KeyHelp::new("B / 1–9", "Saved views / jump to bookmark 1–9"),
                 KeyHelp::new("F / ⌘\\", "Toggle focus mode"),
                 KeyHelp::new("[ / ]", "Cycle the selected basic shape backward / forward"),
                 KeyHelp::new(
