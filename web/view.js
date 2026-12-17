@@ -2,6 +2,8 @@
 const $ = (id) => document.getElementById(id);
 const canvas = document.querySelector("main");
 const world = $("world");
+const trunksLayer = $("trunks"),
+  trunkToggleButton = $("trunk-toggle");
 const buttons = new Map();
 const selection = new Set();
 const focus = { on: false, revealed: false };
@@ -195,6 +197,9 @@ const undo = [],
 let savedPaper = { pattern: "dots", tone: "theme" };
 let paperOpen = false;
 let savedBookmarks = [];
+let expandedTrunks = [];
+let savedExpandedTrunks = [];
+let trunks = [];
 let viewsOpen = false;
 const layersState = {
   open: false,
@@ -2213,6 +2218,7 @@ function connections(svg, highlight) {
   }
   drawLines(svg, keepLabels);
   showLabels();
+  showTrunks();
 }
 
 function drawLines(svg, keepLabels = false) {
@@ -2221,6 +2227,8 @@ function drawLines(svg, keepLabels = false) {
     svg,
     "image/svg+xml",
   ).documentElement;
+  const staticBadges = root.querySelectorAll("[data-trunk-badge]");
+  for (const badge of staticBadges) badge.remove();
   const [x, y, w, h] = root.getAttribute("viewBox").split(" ").map(Number);
   const lines = $("lines");
   Object.assign(lines.style, {
@@ -2231,7 +2239,7 @@ function drawLines(svg, keepLabels = false) {
   });
   // The exported halo and foreground share an anchor. Centre both on the
   // route and leave enough clearance for the two strokes of a sketch arrow.
-  let changed = false;
+  let changed = staticBadges.length > 0;
   const labels = root.querySelectorAll("text");
   if (graph.board === "architecture" && labels.length) {
     for (const label of labels) {
@@ -2483,6 +2491,7 @@ function view() {
   showGrips();
   showBends();
   showLabels();
+  showTrunks();
   world.style.transform = `translate(${tx}px,${ty}px) scale(${zoom})`;
   $("scale").textContent = `${Math.round(zoom * 100)}%`;
   renderMinimap();
@@ -2811,9 +2820,13 @@ function changes() {
     JSON.stringify(graph.bookmarks ?? []) !== JSON.stringify(savedBookmarks)
       ? { bookmarks: cloneBookmarks(graph.bookmarks ?? []) }
       : {};
+  const trunkEdits = !trunksEqual(expandedTrunks, savedExpandedTrunks)
+    ? { expanded_trunks: [...expandedTrunks] }
+    : {};
   return {
     ...paper,
     ...bookmarks,
+    ...trunkEdits,
     ...(Object.keys(collapsed).length ? { collapsed } : {}),
     ...(Object.keys(user_hidden).length ? { user_hidden } : {}),
     ...(Object.keys(lockedEdits).length ? { locked: lockedEdits } : {}),
@@ -2956,7 +2969,9 @@ function dirty(edits) {
       Array.isArray(group)
         ? group.length > 0
         : Boolean(group && Object.keys(group).length),
-    ) || Object.prototype.hasOwnProperty.call(edits, "bookmarks")
+    ) ||
+    Object.prototype.hasOwnProperty.call(edits, "bookmarks") ||
+    !trunksEqual(expandedTrunks, savedExpandedTrunks)
   );
 }
 
@@ -3858,6 +3873,7 @@ async function branch(direction, kind) {
     graph.nodes.push(n);
     graph.edges.push(edge);
     mount(n);
+    applyTrunksResult(result);
     connections(result.connections);
     renderNodes(result);
     undo.push({ created: n, edge });
@@ -3888,7 +3904,7 @@ async function pickAt(e, edit = false) {
   const controller = new AbortController();
   picking = controller;
   try {
-    const { edge, labelTarget } = await request(
+    const result = await request(
       "/api/preview",
       "POST",
       { ...changes(), pick_edge: { point, zoom } },
@@ -3896,6 +3912,8 @@ async function pickAt(e, edit = false) {
     );
     if (picking !== controller) return;
     picking = null;
+    applyTrunksResult(result);
+    const { edge, labelTarget } = result;
     if (!edge) return edit && newNote(point);
     const link = graph.edges.find((item) => item.id === edge.id);
     selectedEdge = {
@@ -4304,8 +4322,163 @@ function applyLabelPlacement(link, target, placement) {
   return found;
 }
 
+function normalizeTrunks(list) {
+  if (!Array.isArray(list)) return [];
+  return [
+    ...new Set(list.filter((id) => typeof id === "string" && id.length > 0)),
+  ].sort();
+}
+
+function trunksEqual(a, b) {
+  const left = normalizeTrunks(a);
+  const right = normalizeTrunks(b);
+  return (
+    left.length === right.length &&
+    left.every((id, index) => id === right[index])
+  );
+}
+
+function trunkForEdge(edgeId) {
+  if (!edgeId) return null;
+  return (
+    trunks.find(
+      (trunk) =>
+        trunk && Array.isArray(trunk.edgeIds) && trunk.edgeIds.includes(edgeId),
+    ) ?? null
+  );
+}
+
+function cloneTrunks(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((trunk) => trunk && trunk.id != null)
+    .map((trunk) => ({
+      ...trunk,
+      edgeIds: Array.isArray(trunk.edgeIds) ? [...trunk.edgeIds] : [],
+      badge: trunk.badge
+        ? { x: trunk.badge.x, y: trunk.badge.y }
+        : { x: 0, y: 0 },
+    }));
+}
+
+function applyExpandedTrunks(next) {
+  expandedTrunks = normalizeTrunks(next);
+  for (const trunk of trunks) {
+    if (!trunk || trunk.id == null) continue;
+    trunk.expanded = expandedTrunks.includes(String(trunk.id));
+  }
+  if (selectedEdge) {
+    const trunk = trunkForEdge(selectedEdge.link.id);
+    if (trunk && !trunk.expanded) clearEdge();
+  }
+}
+
+function showTrunks() {
+  if (!trunks.length) {
+    trunksLayer.hidden = true;
+    if (trunksLayer.childElementCount) trunksLayer.replaceChildren();
+    return;
+  }
+  trunksLayer.hidden = false;
+  const editing = Boolean(editingBlocked());
+  const searching = Boolean(
+    searchState.open && searchState.query.trim() && searchHighlight.active,
+  );
+  const existing = new Map();
+  for (const child of trunksLayer.children)
+    existing.set(child.dataset.trunkId, child);
+  const wanted = new Set();
+  for (const trunk of trunks) {
+    if (!trunk || trunk.id == null) continue;
+    const id = String(trunk.id);
+    wanted.add(id);
+    let button = existing.get(id);
+    if (!button) {
+      button = document.createElement("button");
+      button.type = "button";
+      button.className = "trunk-pill";
+      button.dataset.trunkId = id;
+      button.addEventListener("pointerdown", (e) => e.stopPropagation());
+      button.addEventListener("click", (e) => {
+        e.stopPropagation();
+        toggleTrunk(id);
+      });
+      trunksLayer.append(button);
+    }
+    const expanded = Boolean(trunk.expanded);
+    const badge = trunk.badge ?? { x: 0, y: 0 };
+    button.style.left = `${tx + badge.x * zoom}px`;
+    button.style.top = `${ty + badge.y * zoom}px`;
+    button.textContent = `${trunk.count} links ${expanded ? "▾" : "▸"}`;
+    button.classList.toggle("expanded", expanded);
+    button.classList.remove("search-dim", "search-match", "search-active");
+    if (searching && !expanded) {
+      const edgeIds = Array.isArray(trunk.edgeIds) ? trunk.edgeIds : [];
+      const activeEdgeId = searchHighlight.activeEdgeId;
+      const matched = searchHighlight.matchedEdgeIds;
+      if (activeEdgeId && edgeIds.includes(activeEdgeId))
+        button.classList.add("search-active");
+      else if (edgeIds.some((edgeId) => matched.has(edgeId)))
+        button.classList.add("search-match");
+      else button.classList.add("search-dim");
+    }
+    button.setAttribute("aria-expanded", expanded ? "true" : "false");
+    button.setAttribute(
+      "aria-label",
+      `${expanded ? "Collapse" : "Expand"} ${trunk.count} shared links`,
+    );
+    button.title = expanded ? "Collapse shared trunk" : "Expand shared trunk";
+    button.disabled = editing;
+  }
+  for (const [id, child] of existing) if (!wanted.has(id)) child.remove();
+}
+
+function toggleTrunk(trunkId) {
+  if (editingBlocked()) return;
+  const id = String(trunkId);
+  const previous = [...expandedTrunks];
+  const next = normalizeTrunks(
+    previous.includes(id)
+      ? previous.filter((value) => value !== id)
+      : [...previous, id],
+  );
+  if (trunksEqual(previous, next)) return;
+  undo.push({ trunks: previous });
+  redo.length = 0;
+  applyExpandedTrunks(next);
+  showTrunks();
+  showRoute();
+  controls();
+  preview();
+}
+
+function applyTrunksResult(result) {
+  if (!Array.isArray(result?.trunks)) return false;
+  trunks = cloneTrunks(result.trunks);
+  showTrunks();
+  showRoute();
+  return true;
+}
+
 function showRoute() {
   showBends();
+  const trunk = selectedEdge ? trunkForEdge(selectedEdge.link.id) : null;
+  if (trunk) {
+    trunkToggleButton.hidden = false;
+    trunkToggleButton.textContent = trunk.expanded
+      ? "Collapse trunk"
+      : `Expand (${trunk.count})`;
+    trunkToggleButton.setAttribute(
+      "aria-expanded",
+      trunk.expanded ? "true" : "false",
+    );
+    trunkToggleButton.onclick = () => toggleTrunk(trunk.id);
+    trunkToggleButton.disabled = saving || conflict;
+  } else {
+    trunkToggleButton.hidden = true;
+    trunkToggleButton.onclick = null;
+    trunkToggleButton.disabled = false;
+  }
   $("route").hidden = !selectedEdge || !!editor;
   if ($("route").hidden) return;
   const { edge_type, waypoints } = routeOf(selectedEdge.link);
@@ -5454,6 +5627,7 @@ function applySearchHighlight() {
     }
   }
   applySearchLines();
+  showTrunks();
   renderMinimap();
 }
 
@@ -5809,6 +5983,7 @@ function controls(message) {
   const lockedSelected = Boolean(selectedShape?.locked);
   if (lockedSelected && brushing) brushing = false;
   const changed = dirty(changes());
+  showTrunks();
   showRoute();
   $("format").hidden =
     !!editor ||
@@ -5900,6 +6075,7 @@ async function preview() {
       if (result.labelDrag && drag?.edgeLabel != null) {
         drag.latestPlacement = result.labelDrag.placement;
       }
+      applyTrunksResult(result);
       if (
         !saving &&
         (!(edits.probe || edits.insert) || version === generation)
@@ -6105,6 +6281,16 @@ function restore(from, to) {
     syncSearchAfterChange();
     return;
   }
+  if (Array.isArray(group.trunks)) {
+    const previous = [...expandedTrunks];
+    to.push({ trunks: previous });
+    applyExpandedTrunks(group.trunks);
+    showTrunks();
+    showRoute();
+    preview();
+    controls();
+    return;
+  }
   if (group.bookmarks) {
     to.push({ bookmarks: cloneBookmarks(graph.bookmarks) });
     graph.bookmarks = cloneBookmarks(group.bookmarks);
@@ -6242,6 +6428,12 @@ async function save() {
     savedEdges = current;
     savedPaper = { ...graph.paper };
     savedBookmarks = cloneBookmarks(graph.bookmarks);
+    savedExpandedTrunks = [...expandedTrunks];
+    graph.expanded_trunks = [...expandedTrunks];
+    if (Array.isArray(result.trunks)) trunks = cloneTrunks(result.trunks);
+    graph.trunks = cloneTrunks(trunks);
+    showTrunks();
+    showRoute();
     message = "Saved";
   } catch (e) {
     message = e.message;
@@ -6452,6 +6644,7 @@ canvas.onpointerdown = (e) => {
     }
   }
   if (e.target.closest?.("#edge-labels")) return;
+  if (e.target.closest?.("#trunks")) return;
   if (e.target.dataset.bend != null && selectedEdge && !conflict) {
     const { link } = selectedEdge;
     drag = {
@@ -7491,6 +7684,10 @@ try {
     ? graph.collaborators
     : [];
   savedBookmarks = cloneBookmarks(graph.bookmarks);
+  expandedTrunks = normalizeTrunks(graph.expanded_trunks ?? []);
+  savedExpandedTrunks = [...expandedTrunks];
+  graph.trunks = cloneTrunks(graph.trunks);
+  trunks = cloneTrunks(graph.trunks);
   savedEdges = rememberEdges();
   syncFocusChrome();
   $("board").textContent = {
@@ -7501,6 +7698,7 @@ try {
   $("name").textContent = graph.name;
   document.title = `${graph.name} · Subspace Diagrams`;
   connections(graph.connections);
+  showTrunks();
   original = snapshot(graph.nodes);
   for (const node of graph.nodes) if (!node.hidden) mount(node);
   fit();

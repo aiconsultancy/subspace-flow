@@ -3,7 +3,7 @@ use gpui_flow::{EdgeType, FlowEdge, MarkerType, SearchHighlight};
 use gpui_kit::component::{Colorize as _, Icon, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder as _;
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SearchTarget {
@@ -519,10 +519,25 @@ pub(crate) fn query(state: &FlowState, lib: &Library, raw: &str) -> Vec<SearchMa
         });
     }
 
+    let collapsed_trunks: HashMap<gpui_flow::EdgeId, String> =
+        gpui_flow::edges::detect_trunks(state)
+            .into_iter()
+            .filter(|trunk| !trunk.expanded)
+            .flat_map(|trunk| {
+                trunk
+                    .edge_ids
+                    .into_iter()
+                    .map(move |edge_id| (edge_id, trunk.id.clone()))
+            })
+            .collect();
+
     for edge in &state.edges {
         if edge.temporary {
             continue;
         }
+        let collapsed_trunk = (!edge.hidden)
+            .then(|| collapsed_trunks.get(&edge.id).cloned())
+            .flatten();
         let collapsed_proxy = if edge.hidden {
             if !state.has_collapsed_boundary_ancestor(edge.source.as_str()) {
                 continue;
@@ -532,7 +547,9 @@ pub(crate) fn query(state: &FlowState, lib: &Library, raw: &str) -> Vec<SearchMa
                 .first()
                 .cloned()
         } else {
-            None
+            collapsed_trunk
+                .as_ref()
+                .map(|id| SharedString::from(id.clone()))
         };
 
         let primary = edge
@@ -621,20 +638,35 @@ pub(crate) fn query(state: &FlowState, lib: &Library, raw: &str) -> Vec<SearchMa
         } else {
             format!("{src_title} → {tgt_title}")
         };
-        let badge = if edge.dashed { "Async link" } else { "Link" };
+        let badge = if collapsed_trunk.is_some() {
+            "Bundled"
+        } else if edge.dashed {
+            "Async link"
+        } else {
+            "Link"
+        };
         let subtitle = if primary.is_some() || !extras.is_empty() {
             let mut parts = vec![format!("{src_title} → {tgt_title}")];
             if primary.is_some() && !extras.is_empty() {
                 parts.push(extras.join(" · "));
             }
-            if collapsed_proxy.is_some() {
+            if collapsed_trunk.is_some() {
+                parts.push("In collapsed trunk".to_owned());
+            } else if collapsed_proxy.is_some() {
                 parts.push("collapsed".to_owned());
             }
             parts.join(" · ")
-        } else if edge.dashed {
-            "Dashed connector".to_owned()
         } else {
-            "Connector".to_owned()
+            let base = if edge.dashed {
+                "Dashed connector"
+            } else {
+                "Connector"
+            };
+            if collapsed_trunk.is_some() {
+                format!("{base} · In collapsed trunk")
+            } else {
+                base.to_owned()
+            }
         };
         let (sort_y, sort_x) = edge_sort_point(state, edge);
 
@@ -884,8 +916,39 @@ impl Architecture {
             }
         };
         self.find_active = index;
+        let trunk_edge = match &item.target {
+            SearchTarget::Edge(id) => Some(id.clone()),
+            SearchTarget::Node(_) => None,
+        };
         self.edit(cx, |state| {
-            state.expand_collapsed_ancestors(target_node.as_str());
+            let needs_trunk = trunk_edge.as_ref().is_some_and(|id| {
+                gpui_flow::edges::trunk_for_edge(state, id).is_some_and(|trunk| !trunk.expanded)
+            });
+            if needs_trunk {
+                let ancestors = state.collapsed_boundary_ancestors(target_node.as_str());
+                if ancestors.is_empty() {
+                    if let Some(id) = &trunk_edge {
+                        state.expand_trunk_for_edge(id);
+                    }
+                } else {
+                    state.push_undo();
+                    if let Some(id) = &trunk_edge
+                        && let Some(trunk) = gpui_flow::edges::trunk_for_edge(state, id)
+                    {
+                        state.expanded_trunks.push(trunk.id);
+                        state.expanded_trunks.sort();
+                        state.expanded_trunks.dedup();
+                        state
+                            .expanded_trunks
+                            .truncate(gpui_flow::MAX_EXPANDED_TRUNKS);
+                    }
+                    for ancestor in ancestors {
+                        state.set_boundary_collapsed(ancestor.as_str(), false);
+                    }
+                }
+            } else {
+                state.expand_collapsed_ancestors(target_node.as_str());
+            }
         });
         self.update_find_results(false, cx);
         let next = self
@@ -1085,7 +1148,7 @@ impl Architecture {
                             div()
                                 .id(("find-reveal", index))
                                 .role(Role::Button)
-                                .aria_label("Reveal in collapsed boundary")
+                                .aria_label("Reveal match")
                                 .flex_shrink_0()
                                 .rounded_md()
                                 .border_1()
@@ -1333,5 +1396,42 @@ mod tests {
             assert!(hits[0].subtitle.contains("1:N"));
             assert!(hits[0].subtitle.contains("HTTPS"));
         }
+    }
+
+    #[test]
+    fn collapsed_trunk_edges_search_as_bundled_and_reveal_through_the_trunk() {
+        let lib = Library::new();
+        let mut target = card("b", "Payments", "rectangle");
+        target.position = FlowPoint::new(500., 0.);
+        let state = FlowState::new(
+            vec![card("a", "Orders API", "rectangle"), target],
+            vec![
+                FlowEdge::new("e1", "a", "b").label("Charges"),
+                FlowEdge::new("e2", "a", "b").label("Refund"),
+            ],
+        );
+        let trunk_id = gpui_flow::edges::detect_trunks(&state).remove(0).id;
+        let bundled = query(&state, &lib, "refund");
+        let hit = bundled
+            .iter()
+            .find(|item| item.title == "Refund")
+            .expect("collapsed trunk member should match");
+        assert_eq!(hit.badge, "Bundled");
+        assert_eq!(hit.subtitle, "Orders API → Payments · In collapsed trunk");
+        assert_eq!(
+            hit.collapsed_proxy.as_ref().map(|id| id.as_str()),
+            Some(trunk_id.as_str())
+        );
+
+        let mut expanded = state;
+        assert!(expanded.toggle_trunk(trunk_id));
+        let normal = query(&expanded, &lib, "refund");
+        let hit = normal
+            .iter()
+            .find(|item| item.title == "Refund")
+            .expect("expanded trunk member should match");
+        assert_eq!(hit.badge, "Link");
+        assert_eq!(hit.subtitle, "Orders API → Payments");
+        assert!(hit.collapsed_proxy.is_none());
     }
 }

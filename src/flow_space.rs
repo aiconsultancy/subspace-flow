@@ -583,7 +583,7 @@ pub fn render_node_toolbar(node: &FlowNode, state: &Entity<FlowState>, cx: &mut 
     floating_toolbar(4.0, &tokens)
         .child(ReleaseActionButton {
             id: "node-tb-duplicate",
-            label: "Duplicate",
+            label: "Duplicate".into(),
             ink: tokens.fg_strong,
             on_activate: Box::new(move |_, cx| {
                 state_dup.update(cx, |s, cx| {
@@ -617,7 +617,7 @@ pub fn render_node_toolbar(node: &FlowNode, state: &Entity<FlowState>, cx: &mut 
             let bypass_id = node.id.clone();
             ReleaseActionButton {
                 id: "node-tb-bypass",
-                label: "Bypass",
+                label: "Bypass".into(),
                 ink: tokens.fg_strong,
                 on_activate: Box::new(move |_, cx| {
                     state_bypass.update(cx, |s, cx| {
@@ -631,7 +631,7 @@ pub fn render_node_toolbar(node: &FlowNode, state: &Entity<FlowState>, cx: &mut 
         .children(node.deletable.then(|| toolbar_divider(14.0, &tokens)))
         .children(node.deletable.then(|| ReleaseActionButton {
             id: "node-tb-delete",
-            label: "Delete",
+            label: "Delete".into(),
             ink: tokens.fg_strong,
             on_activate: Box::new(move |_, cx| {
                 state_del.update(cx, |s, cx| {
@@ -652,7 +652,7 @@ struct ToolbarPress {
 #[derive(gpui_kit::IntoElement)]
 struct ReleaseActionButton {
     id: &'static str,
-    label: &'static str,
+    label: SharedString,
     ink: Hsla,
     on_activate: Box<dyn Fn(&mut gpui_kit::Window, &mut App)>,
 }
@@ -670,7 +670,7 @@ impl gpui_kit::RenderOnce for ReleaseActionButton {
         div()
             .id(self.id)
             .role(gpui_kit::Role::Button)
-            .aria_label(self.label)
+            .aria_label(self.label.clone())
             .track_focus(&focus)
             .tab_stop(true)
             .cursor_pointer()
@@ -767,7 +767,8 @@ pub(crate) fn edge_actions(
     }
     let edge_id_del = edge.id.clone();
     let state_del = state.clone();
-    let toggle = |id, label, active, edit: fn(&mut gpui_flow::FlowEdge)| {
+    let trunk = gpui_flow::edges::trunk_for_edge(state.read(cx), &edge.id);
+    let toggle = |id, label: &'static str, active, edit: fn(&mut gpui_flow::FlowEdge)| {
         let state = state.clone();
         let edge_id = edge.id.clone();
         div()
@@ -779,7 +780,7 @@ pub(crate) fn edge_actions(
             })
             .child(ReleaseActionButton {
                 id,
-                label,
+                label: label.into(),
                 ink: tokens.fg,
                 on_activate: Box::new(move |_, cx| {
                     state.update(cx, |s, cx| {
@@ -796,7 +797,7 @@ pub(crate) fn edge_actions(
         let direct = edge.waypoints.is_empty();
         let bar = bar.child(ReleaseActionButton {
             id: "edge-label",
-            label: "Label",
+            label: "Label".into(),
             ink: tokens.fg,
             on_activate,
         });
@@ -804,7 +805,7 @@ pub(crate) fn edge_actions(
             if let Some(on_add) = on_add_label {
                 bar.child(ReleaseActionButton {
                     id: "edge-add-label",
-                    label: "+ Label",
+                    label: "+ Label".into(),
                     ink: tokens.fg,
                     on_activate: on_add,
                 })
@@ -887,7 +888,7 @@ pub(crate) fn edge_actions(
             let has_wp = !edge.waypoints.is_empty();
             ReleaseActionButton {
                 id: "edge-tb-waypoint",
-                label: if has_wp { "Clear Bend" } else { "+ Bend" },
+                label: if has_wp { "Clear Bend" } else { "+ Bend" }.into(),
                 ink: tokens.fg,
                 on_activate: Box::new(move |_, cx| {
                     state_wp.update(cx, |s, cx| {
@@ -908,9 +909,29 @@ pub(crate) fn edge_actions(
                 }),
             }
         })
+        .children(trunk.map(|trunk| {
+            let state_trunk = state.clone();
+            let trunk_id = trunk.id.clone();
+            let label: SharedString = if trunk.expanded {
+                "Collapse trunk".into()
+            } else {
+                format!("Expand ({})", trunk.edge_ids.len()).into()
+            };
+            ReleaseActionButton {
+                id: "edge-trunk-toggle",
+                label,
+                ink: tokens.fg,
+                on_activate: Box::new(move |_, cx| {
+                    state_trunk.update(cx, |s, cx| {
+                        s.toggle_trunk(trunk_id.clone());
+                        cx.notify();
+                    });
+                }),
+            }
+        }))
         .children(edge.deletable.then(|| ReleaseActionButton {
             id: "edge-tb-delete",
-            label: "Delete",
+            label: "Delete".into(),
             ink: tokens.fg,
             on_activate: Box::new(move |_, cx| {
                 state_del.update(cx, |s, cx| {
