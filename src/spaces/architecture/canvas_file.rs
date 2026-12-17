@@ -530,6 +530,7 @@ impl Architecture {
         self.draft_text = None;
         self.views_open = false;
         self.renaming_bookmark = None;
+        self.clear_find_state(cx);
         self.library.borrow_mut().extend(assets);
         self.filter(cx);
         self.file = Session::default();

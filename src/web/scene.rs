@@ -64,6 +64,7 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
         graph["routes"] = json!({"Straight":gpui_flow::EdgeType::Straight,"Elbow":crate::flow_space::ELBOW,"Curve":gpui_flow::EdgeType::SimpleBezier});
         graph["palette"] = palette::browser_palette(state);
         graph["slash"] = crate::spaces::architecture::slash::browser_catalog();
+        graph["search"] = crate::spaces::architecture::search::browser_taxonomy();
         graph["gridBase"] = json!(gpui_flow::GRID_BASE_WORLD);
         graph["cameraTransitionMs"] = json!(gpui_flow::CAMERA_TRANSITION_MS);
         graph["maxBookmarks"] = json!(gpui_flow::MAX_BOOKMARKS);

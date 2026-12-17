@@ -2601,6 +2601,42 @@ mod tests {
     }
 
     #[test]
+    fn scene_exposes_search_taxonomy_and_edge_ids_in_connections() {
+        let nodes = vec![
+            card("db", "Orders\nPostgreSQL", "ContainerDb"),
+            card("pay", "Payments", "System_Ext"),
+            card("group", "Storefront", "Boundary"),
+            card("check", "Valid?", "diamond"),
+        ];
+        let edge = gpui_flow::FlowEdge::new("rel-1", "db", "pay");
+        let diagram = diagram_with(nodes, vec![edge]);
+        let scene = scene::describe(&diagram, "search-taxonomy");
+        let kinds = &scene["search"]["kinds"];
+        for (kind, badge) in [
+            ("ContainerDb", "Database"),
+            ("System_Ext", "External"),
+            ("Boundary", "Boundary"),
+            ("diamond", "Decision"),
+        ] {
+            assert_eq!(kinds[kind]["badge"], json!(badge), "{kind}");
+            assert!(
+                kinds[kind]["terms"]
+                    .as_array()
+                    .is_some_and(|terms| !terms.is_empty()),
+                "{kind} terms"
+            );
+        }
+        let edge_terms = scene["search"]["edgeTerms"].as_array().unwrap();
+        assert!(edge_terms.iter().any(|term| term == "connector"));
+        assert!(edge_terms.iter().any(|term| term == "edge"));
+        let connections = scene["connections"].as_str().unwrap();
+        assert!(
+            connections.contains("data-edge-id=\"rel-1\""),
+            "connections should expose edge ids: {connections}"
+        );
+    }
+
+    #[test]
     fn bookmark_empty_defaults_omit_field_and_saved_bookmarks_round_trip() {
         let lib = Library::new();
         let state = FlowState::new(vec![shape("a", 0., 0.)], vec![]);
