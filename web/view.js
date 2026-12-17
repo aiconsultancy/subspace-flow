@@ -107,7 +107,7 @@ function setRevealed(on) {
 }
 let copied,
   brushing = false;
-let editor, selectedEdge, picking, plainLines, linesVariants;
+let editor, selectedEdge, picking, plainLines, linesVariants, linesRaw;
 let tool = "select";
 const tools = Array.from($("tools").querySelectorAll("button"));
 const paperMenu = $("paper-menu");
@@ -213,6 +213,17 @@ let generation = 0,
   previewing = false,
   pending;
 let collapseStatus = null;
+const searchState = { open: false, query: "", matches: [], active: -1 };
+let searchHighlight = {
+  active: false,
+  matchedNodeIds: new Set(),
+  matchedEdgeIds: new Set(),
+  activeNodeId: null,
+  activeEdgeId: null,
+  matchedKey: "",
+};
+let searchLinesCache = null;
+let searchRevealTarget = null;
 const status = (message) => ($("status").textContent = message);
 const image = (svg) =>
   `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
@@ -600,9 +611,9 @@ function collaboratorInitials(name) {
 function isRegionNode(node) {
   return Boolean(
     node &&
-      !node.hidden &&
-      (node.kind === "Boundary" ||
-        graph.nodes.some((child) => !child.hidden && child.parent === node.id)),
+    !node.hidden &&
+    (node.kind === "Boundary" ||
+      graph.nodes.some((child) => !child.hidden && child.parent === node.id)),
   );
 }
 function resolvedEndpointId(nodeId) {
@@ -875,6 +886,7 @@ function renderMinimap() {
   const blocks = nodes
     .filter((node) => !regionSet.has(node))
     .sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
+  const searching = Boolean(searchHighlight?.active);
 
   // 1. Named regions
   const regionLayouts = [];
@@ -905,7 +917,27 @@ function renderMinimap() {
       attrs.fill = tintHex;
       attrs["fill-opacity"] = 0.12;
     } else attrs.fill = "rgba(100,116,139,0.10)";
-    if (selection.has(node)) attrs.stroke = "#2563eb";
+    if (searching) {
+      if (searchHighlight.activeNodeId === node.id) {
+        attrs.stroke = "#2563eb";
+        attrs["stroke-width"] = 2;
+        attrs.opacity = 1;
+        if (tintHex) {
+          attrs.fill = "#2563eb";
+          attrs["fill-opacity"] = 0.16;
+        } else attrs.fill = "rgba(37,99,235,0.14)";
+      } else if (searchHighlight.matchedNodeIds.has(node.id)) {
+        attrs.stroke = "#f59e0b";
+        attrs["stroke-width"] = 1.6;
+        attrs.opacity = 1;
+        if (tintHex) {
+          attrs.fill = "#f59e0b";
+          attrs["fill-opacity"] = 0.16;
+        } else attrs.fill = "rgba(245,158,11,0.14)";
+      } else {
+        attrs.opacity = 0.22;
+      }
+    } else if (selection.has(node)) attrs.stroke = "#2563eb";
     else if (outlineHex) {
       attrs.stroke = outlineHex;
       attrs["stroke-opacity"] = 0.65;
@@ -931,17 +963,29 @@ function renderMinimap() {
       target.y + target.height / 2,
     );
     const active = selection.has(source) || selection.has(target);
-    minimapSvg.append(
-      svgEl("line", {
-        x1: a.x,
-        y1: a.y,
-        x2: b.x,
-        y2: b.y,
-        stroke: active ? "rgba(37,99,235,0.55)" : "rgba(100,116,139,0.28)",
-        "stroke-width": 1,
-        "stroke-linecap": "round",
-      }),
-    );
+    const edgeAttrs = {
+      x1: a.x,
+      y1: a.y,
+      x2: b.x,
+      y2: b.y,
+      stroke: active ? "rgba(37,99,235,0.55)" : "rgba(100,116,139,0.28)",
+      "stroke-width": 1,
+      "stroke-linecap": "round",
+    };
+    if (searching) {
+      if (searchHighlight.activeEdgeId === edge.id) {
+        edgeAttrs.stroke = "#2563eb";
+        edgeAttrs["stroke-width"] = 2;
+        edgeAttrs.opacity = 1;
+      } else if (searchHighlight.matchedEdgeIds.has(edge.id)) {
+        edgeAttrs.stroke = "#d97706";
+        edgeAttrs["stroke-width"] = 1.5;
+        edgeAttrs.opacity = 1;
+      } else {
+        edgeAttrs.opacity = 0.22;
+      }
+    }
+    minimapSvg.append(svgEl("line", edgeAttrs));
   }
 
   // 3. Non-region nodes
@@ -951,7 +995,26 @@ function renderMinimap() {
       height = Math.max(2.5, node.height * scale);
     const selected = selection.has(node);
     const attrs = { x: p.x, y: p.y, width, height, rx: 2 };
-    if (selected) {
+    if (searching) {
+      if (searchHighlight.activeNodeId === node.id) {
+        Object.assign(attrs, {
+          fill: "#2563eb",
+          stroke: "#1d4ed8",
+          "stroke-width": 2,
+          opacity: 1,
+        });
+      } else if (searchHighlight.matchedNodeIds.has(node.id)) {
+        Object.assign(attrs, {
+          fill: "#f59e0b",
+          stroke: "#b45309",
+          "stroke-width": 1.2,
+          opacity: 1,
+        });
+      } else {
+        attrs.fill = nodeFillColor(node) ?? "#94a3b8";
+        attrs.opacity = 0.22;
+      }
+    } else if (selected) {
       Object.assign(attrs, {
         fill: "#2563eb",
         stroke: "#93c5fd",
@@ -1066,6 +1129,14 @@ function renderMinimap() {
     button.textContent = label;
     button.title = `Focus ${label}`;
     button.setAttribute("aria-label", `Focus region: ${label}`);
+    if (searching) {
+      const active = searchHighlight.activeNodeId === node.id;
+      const matched = searchHighlight.matchedNodeIds.has(node.id);
+      if (active || matched) {
+        button.style.borderColor = active ? "#2563eb" : "#f59e0b";
+        button.style.color = active ? "#1d4ed8" : "#92400e";
+      } else button.style.opacity = "0.35";
+    }
     button.style.left = `${(chip.x / MINIMAP_W) * 100}%`;
     button.style.top = `${(chip.y / MINIMAP_H) * 100}%`;
     button.onclick = (e) => {
@@ -1333,12 +1404,7 @@ function syncDetailTier(force = false) {
       const next = variants[tier] ?? variants.detail;
       if (img.getAttribute("src") !== next) img.src = next;
     }
-    if (linesVariants) {
-      const lines = $("lines");
-      const next =
-        tier === "system" ? linesVariants.system : linesVariants.full;
-      if (lines.getAttribute("src") !== next) lines.src = next;
-    }
+    if (linesRaw) applySearchLines();
   }
 }
 
@@ -1412,8 +1478,9 @@ function drawLines(svg, keepLabels = false) {
   }
   const systemSvg = new XMLSerializer().serializeToString(systemRoot);
   linesVariants = { full: image(fullSvg), system: image(systemSvg) };
-  lines.src =
-    currentDetailTier === "system" ? linesVariants.system : linesVariants.full;
+  linesRaw = { full: fullSvg, system: systemSvg };
+  searchLinesCache = null;
+  applySearchLines(true);
 }
 
 function artwork(button, src) {
@@ -1562,6 +1629,7 @@ function applyVisibility(result) {
       syncFrameToggle(node, buttons.get(id));
     }
   }
+  syncSearchAfterChange();
   return true;
 }
 
@@ -1835,7 +1903,7 @@ function changes() {
       ? Boolean(before.dashed)
       : Boolean(
           edge.inherit &&
-            graph.edges.find((e) => e.id === edge.inherit)?.dashed,
+          graph.edges.find((e) => e.id === edge.inherit)?.dashed,
         );
     const dashed = Boolean(edge.dashed);
     if (dashed !== baseDashed) dashes[id] = dashed;
@@ -3353,6 +3421,1036 @@ for (const key of ["fill", "stroke"])
   };
 $("reset-colour").onclick = () => setColour(null);
 
+// Meaning-based find: matches visible nodes and connectors by title, subtitle,
+// kind, technology, role, boundary context and connector traits, entirely client-side.
+const defaultSearchKinds = {
+  Person: {
+    badge: "Person",
+    terms: ["person", "user", "actor", "customer", "human", "role"],
+  },
+  Person_Ext: {
+    badge: "External person",
+    terms: [
+      "external person",
+      "person",
+      "user",
+      "actor",
+      "customer",
+      "human",
+      "external",
+    ],
+  },
+  System: {
+    badge: "System",
+    terms: ["system", "software system", "application", "app", "service"],
+  },
+  SystemDb: {
+    badge: "Database",
+    terms: [
+      "system database",
+      "database",
+      "db",
+      "datastore",
+      "data store",
+      "storage",
+      "store",
+      "sql",
+      "persistence",
+    ],
+  },
+  SystemQueue: {
+    badge: "Queue",
+    terms: [
+      "system queue",
+      "queue",
+      "message queue",
+      "broker",
+      "events",
+      "stream",
+    ],
+  },
+  System_Ext: {
+    badge: "External",
+    terms: [
+      "external system",
+      "external",
+      "third-party",
+      "vendor",
+      "integration",
+      "service",
+    ],
+  },
+  Container: {
+    badge: "Container",
+    terms: ["container", "service", "application", "app", "component"],
+  },
+  ContainerDb: {
+    badge: "Database",
+    terms: [
+      "database",
+      "db",
+      "datastore",
+      "data store",
+      "storage",
+      "store",
+      "sql",
+      "persistence",
+      "container",
+    ],
+  },
+  ContainerQueue: {
+    badge: "Queue",
+    terms: [
+      "message queue",
+      "queue",
+      "broker",
+      "events",
+      "stream",
+      "container",
+    ],
+  },
+  Container_Ext: {
+    badge: "External",
+    terms: [
+      "external container",
+      "external",
+      "third-party",
+      "vendor",
+      "integration",
+      "container",
+    ],
+  },
+  ContainerDb_Ext: {
+    badge: "External database",
+    terms: [
+      "external database",
+      "database",
+      "db",
+      "storage",
+      "external",
+      "vendor",
+    ],
+  },
+  ContainerQueue_Ext: {
+    badge: "External queue",
+    terms: ["external queue", "queue", "message queue", "external", "broker"],
+  },
+  Component: {
+    badge: "Component",
+    terms: ["component", "module", "service", "part"],
+  },
+  ComponentDb: {
+    badge: "Component database",
+    terms: ["component database", "database", "db", "datastore", "storage"],
+  },
+  ComponentQueue: {
+    badge: "Component queue",
+    terms: ["component queue", "queue", "message queue", "broker"],
+  },
+  Component_Ext: {
+    badge: "External component",
+    terms: ["external component", "external", "third-party", "component"],
+  },
+  Boundary: {
+    badge: "Boundary",
+    terms: ["boundary", "group", "region", "zone", "frame", "scope", "cluster"],
+  },
+  rectangle: {
+    badge: "Process",
+    terms: ["rectangle", "box", "process", "step", "shape"],
+  },
+  diamond: {
+    badge: "Decision",
+    terms: ["diamond", "decision", "condition", "branch", "shape"],
+  },
+  ellipse: {
+    badge: "Ellipse",
+    terms: ["ellipse", "oval", "start", "end", "terminator", "shape"],
+  },
+  oval: {
+    badge: "Start / end",
+    terms: ["oval", "ellipse", "start", "end", "terminator", "shape"],
+  },
+  triangle: {
+    badge: "Triangle",
+    terms: ["triangle", "warning", "alert", "shape"],
+  },
+  cylinder: {
+    badge: "Data store",
+    terms: ["cylinder", "data store", "database", "db", "storage", "shape"],
+  },
+  parallelogram: {
+    badge: "Input / output",
+    terms: ["parallelogram", "input", "output", "data", "shape"],
+  },
+  document: {
+    badge: "Document",
+    terms: ["document", "file", "report", "shape"],
+  },
+  cloud: {
+    badge: "Cloud",
+    terms: ["cloud", "hosting", "internet", "shape"],
+  },
+  hexagon: {
+    badge: "Preparation",
+    terms: ["hexagon", "preparation", "setup", "shape"],
+  },
+  text: {
+    badge: "Note",
+    terms: ["note", "text", "annotation", "comment", "label"],
+  },
+  pencil: {
+    badge: "Ink",
+    terms: ["ink", "pencil", "stroke", "drawing"],
+  },
+  arrow: {
+    badge: "Loose arrow",
+    terms: ["arrow", "ink", "stroke", "connector"],
+  },
+  line: {
+    badge: "Loose line",
+    terms: ["line", "ink", "stroke", "connector"],
+  },
+};
+const defaultSearchEdgeTerms = [
+  "connector",
+  "edge",
+  "link",
+  "relationship",
+  "flow",
+  "connection",
+];
+
+function searchKindInfo(kind) {
+  const info = graph?.search?.kinds?.[kind] ?? defaultSearchKinds[kind];
+  if (info) {
+    return {
+      badge: info.badge || kind || "Node",
+      terms: Array.isArray(info.terms) ? info.terms : [],
+    };
+  }
+  return {
+    badge: kind || "Node",
+    terms: kind ? [String(kind).toLowerCase()] : [],
+  };
+}
+
+function nodeTitle(node) {
+  if (!node) return "";
+  const lines = String(node.label ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length) return lines[0];
+  const kind = node.kind || "System";
+  return searchKindInfo(kind)?.badge || kind || String(node.id ?? "");
+}
+
+function ancestorBoundaries(node, byId) {
+  const index =
+    byId ?? new Map((graph?.nodes ?? []).map((item) => [item.id, item]));
+  const chain = [];
+  const seen = new Set();
+  if (node?.id != null) seen.add(node.id);
+  let parentId = node?.parent;
+  while (parentId && !seen.has(parentId)) {
+    seen.add(parentId);
+    const parent = index.get(parentId);
+    if (!parent) break;
+    chain.push({
+      id: parent.id,
+      title: nodeTitle(parent),
+      collapsed: Boolean(parent.collapsed),
+    });
+    parentId = parent.parent;
+  }
+  return chain.reverse();
+}
+
+function outermostCollapsedProxy(node, byId) {
+  return (
+    ancestorBoundaries(node, byId).find((item) => item.collapsed)?.id ?? null
+  );
+}
+
+function wordPrefix(text, token) {
+  return text
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+    .some((word) => word.startsWith(token));
+}
+
+function scoreNodeToken(token, fields) {
+  if (fields.title === token) return 120;
+  if (fields.title.startsWith(token)) return 95;
+  if (wordPrefix(fields.title, token)) return 80;
+  if (fields.title.includes(token)) return 65;
+  if (fields.tech && fields.tech.startsWith(token)) return 60;
+  if (fields.body && fields.body.startsWith(token)) return 60;
+  if (fields.tech && fields.tech.includes(token)) return 50;
+  if (fields.body && fields.body.includes(token)) return 50;
+  if (fields.terms.includes(token)) return 48;
+  if (fields.kindAll.includes(token)) return 40;
+  if (fields.parents.includes(token)) return 32;
+  if (fields.id.includes(token)) return 24;
+  return 0;
+}
+
+function scoreEdgeToken(token, fields) {
+  if (fields.label === token) return 115;
+  if (fields.label.startsWith(token)) return 90;
+  if (wordPrefix(fields.label, token)) return 75;
+  if (fields.label.includes(token)) return 62;
+  if (fields.endpoints.some((item) => item.includes(token))) return 42;
+  if (fields.traits.some((item) => item.includes(token))) return 36;
+  if (fields.id.includes(token)) return 22;
+  return 0;
+}
+
+function edgeRouteTrait(edge) {
+  const route = edge?.edge_type;
+  const name =
+    typeof route === "string"
+      ? route
+      : route && typeof route === "object"
+        ? (Object.keys(route)[0] ?? "")
+        : "";
+  if (name === "Straight" || name === "straight") return "straight";
+  if (
+    name === "SmoothStep" ||
+    name === "Step" ||
+    name === "Elbow" ||
+    name === "elbow"
+  )
+    return "elbow";
+  if (name === "SimpleBezier" || name === "Bezier" || name === "Curve")
+    return "curve";
+  return "";
+}
+
+function nodeCenter(node) {
+  if (!node) return null;
+  return {
+    x:
+      (Number.isFinite(node.x) ? node.x : 0) +
+      (Number.isFinite(node.width) ? node.width : 0) / 2,
+    y:
+      (Number.isFinite(node.y) ? node.y : 0) +
+      (Number.isFinite(node.height) ? node.height : 0) / 2,
+  };
+}
+
+function runSearchQuery(raw) {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return [];
+  const tokens = trimmed.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return [];
+  const byId = new Map((graph?.nodes ?? []).map((node) => [node.id, node]));
+  const matches = [];
+
+  for (const node of graph?.nodes ?? []) {
+    const ancestors = ancestorBoundaries(node, byId);
+    const collapsedAncestor = ancestors.find((item) => item.collapsed) ?? null;
+    const collapsedProxy = collapsedAncestor?.id ?? null;
+    if (node.hidden && !collapsedProxy) continue;
+    const kind = node.kind || "System";
+    const info = searchKindInfo(kind);
+    const badge = info.badge || kind;
+    const lines = String(node.label ?? "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const title = lines[0] || badge || String(node.id ?? "");
+    const tech = lines[1] || "";
+    const body = lines.slice(2).join(" ");
+    const nearestParent = ancestors[ancestors.length - 1] ?? null;
+    const parentPart = collapsedAncestor
+      ? `in ${collapsedAncestor.title} (collapsed)`
+      : nearestParent
+        ? `in ${nearestParent.title}`
+        : "";
+    const extraTerms = [];
+    if (node.collapsed) extraTerms.push("collapsed");
+    else if (kind === "Boundary") extraTerms.push("expanded");
+    const terms = [...info.terms, kind, badge, ...extraTerms]
+      .map((term) => String(term).toLowerCase())
+      .filter(Boolean);
+    const uniqueTerms = [...new Set(terms)];
+    const fields = {
+      title: title.toLowerCase(),
+      tech: tech.toLowerCase(),
+      body: body.toLowerCase(),
+      kindRaw: kind.toLowerCase(),
+      badge: badge.toLowerCase(),
+      terms: uniqueTerms,
+      kindAll: uniqueTerms.join(" "),
+      parents: ancestors.map((item) => item.title.toLowerCase()).join(" "),
+      id: String(node.id ?? "").toLowerCase(),
+    };
+    let score = 0;
+    let matched = true;
+    for (const token of tokens) {
+      const value = scoreNodeToken(token, fields);
+      if (!value) {
+        matched = false;
+        break;
+      }
+      score += value;
+    }
+    if (!matched) continue;
+    const subtitle =
+      [tech, parentPart].filter(Boolean).join(" · ") ||
+      info.badge ||
+      kind ||
+      "Node";
+    matches.push({
+      kind: "node",
+      id: node.id,
+      title,
+      badge,
+      subtitle,
+      collapsedProxy,
+      score,
+      sortY: Number.isFinite(node.y) ? node.y : 0,
+      sortX: Number.isFinite(node.x) ? node.x : 0,
+    });
+  }
+
+  const configuredEdgeTerms = graph?.search?.edgeTerms;
+  const edgeTerms = (
+    Array.isArray(configuredEdgeTerms) && configuredEdgeTerms.length
+      ? configuredEdgeTerms
+      : defaultSearchEdgeTerms
+  ).map((term) => String(term).toLowerCase());
+
+  for (const edge of graph?.edges ?? []) {
+    if (edge.temporary) continue;
+    const sourceNode = byId.get(edge.source) ?? null;
+    const targetNode = byId.get(edge.target) ?? null;
+    const sourceProxy = sourceNode
+      ? outermostCollapsedProxy(sourceNode, byId)
+      : null;
+    const targetProxy = targetNode
+      ? outermostCollapsedProxy(targetNode, byId)
+      : null;
+    const collapsedProxy = sourceProxy || targetProxy || null;
+    if (edge.hidden && !collapsedProxy) continue;
+    const sourceResolvedId = resolvedEndpointId(edge.source);
+    const targetResolvedId = resolvedEndpointId(edge.target);
+    const isProxied =
+      !edge.hidden &&
+      Boolean(sourceResolvedId && targetResolvedId) &&
+      (sourceResolvedId !== edge.source || targetResolvedId !== edge.target);
+    const sourceTitle = sourceNode
+      ? nodeTitle(sourceNode)
+      : String(edge.source ?? "");
+    const targetTitle = targetNode
+      ? nodeTitle(targetNode)
+      : String(edge.target ?? "");
+    const label = String(edge.label ?? "").trim();
+    const startMarker = edge.marker_start ?? "None";
+    const endMarker = edge.marker_end ?? graph?.arrowHead ?? "ArrowClosed";
+    const traits = [...edgeTerms];
+    const route = edgeRouteTrait(edge);
+    if (route) traits.push(route);
+    if (edge.dashed) traits.push("dashed", "async", "asynchronous", "event");
+    if (startMarker !== "None" && endMarker !== "None")
+      traits.push("bidirectional", "two-way");
+    if (startMarker === "Diamond" || endMarker === "Diamond")
+      traits.push("diamond");
+    else if (startMarker === "None" && endMarker === "None")
+      traits.push("line");
+    else traits.push("arrow");
+    if (isProxied) traits.push("proxied");
+    const traitList = traits
+      .map((term) => String(term).toLowerCase())
+      .filter(Boolean);
+    const sourceLower = sourceTitle.toLowerCase();
+    const targetLower = targetTitle.toLowerCase();
+    const fields = {
+      label: label.toLowerCase(),
+      endpoints: [
+        sourceLower,
+        targetLower,
+        `${sourceLower} -> ${targetLower}`,
+        `${sourceLower} → ${targetLower}`,
+      ],
+      traits: traitList,
+      id: String(edge.id ?? "").toLowerCase(),
+    };
+    let score = 0;
+    let matched = true;
+    for (const token of tokens) {
+      const value = scoreEdgeToken(token, fields);
+      if (!value) {
+        matched = false;
+        break;
+      }
+      score += value;
+    }
+    if (!matched) continue;
+    const badge = edge.dashed ? "Async link" : "Link";
+    const subtitleBase = label
+      ? `${sourceTitle} → ${targetTitle}`
+      : edge.dashed
+        ? "Dashed connector"
+        : "Connector";
+    const subtitle = `${subtitleBase}${collapsedProxy ? " · collapsed" : ""}`;
+    const sourceCenter = nodeCenter(
+      byId.get(sourceResolvedId ?? edge.source) ?? sourceNode,
+    );
+    const targetCenter = nodeCenter(
+      byId.get(targetResolvedId ?? edge.target) ?? targetNode,
+    );
+    const sortX =
+      sourceCenter && targetCenter
+        ? (sourceCenter.x + targetCenter.x) / 2
+        : (sourceCenter?.x ?? targetCenter?.x ?? 0);
+    const sortY =
+      sourceCenter && targetCenter
+        ? (sourceCenter.y + targetCenter.y) / 2
+        : (sourceCenter?.y ?? targetCenter?.y ?? 0);
+    matches.push({
+      kind: "edge",
+      id: edge.id,
+      title: label || `${sourceTitle} → ${targetTitle}`,
+      badge,
+      subtitle,
+      collapsedProxy,
+      score,
+      sortY,
+      sortX,
+    });
+  }
+
+  matches.sort(
+    (a, b) =>
+      b.score - a.score ||
+      a.sortY - b.sortY ||
+      a.sortX - b.sortX ||
+      String(a.id).localeCompare(String(b.id)),
+  );
+  return matches;
+}
+
+function applySearchLines(force = false) {
+  const linesEl = $("lines");
+  if (!linesRaw) return;
+  const tierKey = currentDetailTier === "system" ? "system" : "full";
+  const base = linesRaw[tierKey];
+  if (!base) return;
+  const searching = Boolean(searchHighlight?.active);
+  if (!searching) {
+    searchLinesCache = null;
+    const next = linesVariants?.[tierKey];
+    if (next && linesEl.getAttribute("src") !== next) linesEl.src = next;
+    return;
+  }
+  const activeEdgeId = searchHighlight.activeEdgeId ?? null;
+  const matchedKey = searchHighlight.matchedKey ?? "";
+  const cache = searchLinesCache;
+  if (
+    !force &&
+    cache &&
+    cache.base === base &&
+    cache.tier === tierKey &&
+    cache.activeEdgeId === activeEdgeId &&
+    cache.matchedKey === matchedKey &&
+    cache.uri
+  ) {
+    if (linesEl.getAttribute("src") !== cache.uri) linesEl.src = cache.uri;
+    return;
+  }
+  const svg = transformSearchLines(
+    base,
+    tierKey,
+    activeEdgeId,
+    searchHighlight.matchedEdgeIds,
+  );
+  const uri = image(svg);
+  searchLinesCache = {
+    base,
+    tier: tierKey,
+    activeEdgeId,
+    matchedKey,
+    uri,
+  };
+  if (linesEl.getAttribute("src") !== uri) linesEl.src = uri;
+}
+
+function transformSearchLines(base, tierKey, activeEdgeId, matchedEdgeIds) {
+  let doc;
+  try {
+    doc = new DOMParser().parseFromString(base, "image/svg+xml");
+  } catch {
+    return base;
+  }
+  const root = doc?.documentElement;
+  if (!root || doc.querySelector("parsererror")) return base;
+  let groups = [...root.querySelectorAll("g[data-edge-id]")];
+  if (!groups.length) return base;
+  if (tierKey === "system" && activeEdgeId && linesRaw?.full) {
+    const activeLabel = groups.find(
+      (group) =>
+        group.getAttribute("data-edge-id") === activeEdgeId &&
+        group.getAttribute("data-edge-label") === "1",
+    );
+    if (!activeLabel?.querySelector("text")) {
+      try {
+        const fullDoc = new DOMParser().parseFromString(
+          linesRaw.full,
+          "image/svg+xml",
+        );
+        const fullLabel = [
+          ...fullDoc.querySelectorAll('g[data-edge-label="1"]'),
+        ].find((group) => group.getAttribute("data-edge-id") === activeEdgeId);
+        if (fullLabel) {
+          const clone = doc.importNode(fullLabel, true);
+          if (activeLabel?.parentNode)
+            activeLabel.parentNode.replaceChild(clone, activeLabel);
+          else root.appendChild(clone);
+          groups = [...root.querySelectorAll("g[data-edge-id]")];
+        }
+      } catch {
+        // Fall back to unlabeled highlighting if the full SVG cannot be parsed.
+      }
+    }
+  }
+  for (const group of groups) {
+    const id = group.getAttribute("data-edge-id");
+    const isLabel = group.getAttribute("data-edge-label") === "1";
+    const active = id === activeEdgeId;
+    const matched = !active && Boolean(matchedEdgeIds?.has(id));
+    if (!active && !matched) {
+      group.setAttribute("opacity", "0.22");
+      continue;
+    }
+    const color = active ? "#2563eb" : "#d97706";
+    const haloColor = active ? "#2563eb" : "#f59e0b";
+    const haloOpacity = active ? "0.28" : "0.24";
+    const boost = active ? 1.5 : 1;
+    const haloBoost = active ? 8 : 6;
+    group.setAttribute("opacity", "1");
+    if (isLabel && active) {
+      group.removeAttribute("display");
+      group.setAttribute("display", "inline");
+    }
+    for (const el of [group, ...group.querySelectorAll("*")]) {
+      const tag = el.tagName.toLowerCase();
+      const fill = el.getAttribute("fill");
+      if (fill && fill !== "none") el.setAttribute("fill", color);
+      if (tag === "text" || tag === "tspan") continue;
+      const stroke = el.getAttribute("stroke");
+      if (stroke && stroke !== "none") el.setAttribute("stroke", color);
+    }
+    if (isLabel) continue;
+    for (const pathEl of [...group.querySelectorAll("path")]) {
+      const width = parseFloat(pathEl.getAttribute("stroke-width"));
+      const baseWidth = Number.isFinite(width) ? width : 2;
+      if (!pathEl.hasAttribute("transform")) {
+        const halo = pathEl.cloneNode(true);
+        halo.setAttribute("fill", "none");
+        halo.setAttribute("stroke", haloColor);
+        halo.setAttribute("stroke-opacity", haloOpacity);
+        halo.setAttribute("stroke-width", String(baseWidth + haloBoost));
+        halo.removeAttribute("marker-start");
+        halo.removeAttribute("marker-end");
+        halo.setAttribute("data-search-halo", "1");
+        pathEl.parentNode?.insertBefore(halo, pathEl);
+      }
+      pathEl.setAttribute("stroke", color);
+      pathEl.setAttribute("stroke-opacity", "1");
+      pathEl.setAttribute("stroke-width", String(baseWidth + boost));
+    }
+  }
+  return new XMLSerializer().serializeToString(doc);
+}
+
+function applySearchHighlight() {
+  const activeSearch = Boolean(
+    searchState.open && searchState.query.trim().length > 0,
+  );
+  const matchedNodeIds = new Set();
+  const matchedEdgeIds = new Set();
+  let activeNodeId = null;
+  let activeEdgeId = null;
+  if (activeSearch) {
+    searchState.matches.forEach((match, index) => {
+      const isActive = index === searchState.active;
+      if (match.kind === "node") {
+        const id = match.collapsedProxy || match.id;
+        matchedNodeIds.add(id);
+        if (isActive) activeNodeId = id;
+      } else {
+        matchedEdgeIds.add(match.id);
+        if (isActive) activeEdgeId = match.id;
+        if (match.collapsedProxy) {
+          matchedNodeIds.add(match.collapsedProxy);
+          if (isActive) activeNodeId = match.collapsedProxy;
+        }
+      }
+    });
+  }
+  searchHighlight = {
+    active: activeSearch,
+    matchedNodeIds,
+    matchedEdgeIds,
+    activeNodeId,
+    activeEdgeId,
+    matchedKey: [...matchedEdgeIds].sort().join("\u0001"),
+  };
+  for (const [id, button] of buttons.entries()) {
+    button.classList.remove("search-dim", "search-match", "search-active");
+    if (!activeSearch) continue;
+    if (id === activeNodeId) button.classList.add("search-active");
+    else if (matchedNodeIds.has(id)) button.classList.add("search-match");
+    else button.classList.add("search-dim");
+  }
+  applySearchLines();
+  renderMinimap();
+}
+
+function scrollActiveSearchResult() {
+  const results = $("search-results");
+  if (!results || results.hidden) return;
+  const active = results.querySelector('.search-item[aria-selected="true"]');
+  active?.scrollIntoView?.({ block: "nearest" });
+}
+
+function renderSearchResults() {
+  const results = $("search-results");
+  const count = $("search-count");
+  const prev = $("search-prev");
+  const next = $("search-next");
+  if (!results || !count || !prev || !next) return;
+  const hasQuery = Boolean(searchState.open && searchState.query.trim());
+  const matches = searchState.matches;
+  if (!hasQuery) {
+    count.textContent = "";
+    count.classList.remove("empty");
+    prev.disabled = true;
+    next.disabled = true;
+    results.hidden = true;
+    results.replaceChildren();
+    return;
+  }
+  if (!matches.length) {
+    count.textContent = "No matches";
+    count.classList.add("empty");
+    prev.disabled = true;
+    next.disabled = true;
+    results.hidden = true;
+    results.replaceChildren();
+    return;
+  }
+  const active = Math.max(0, Math.min(searchState.active, matches.length - 1));
+  count.textContent = `${active + 1}/${matches.length}`;
+  count.classList.remove("empty");
+  prev.disabled = false;
+  next.disabled = false;
+  const locked = saving || conflict;
+  const fragment = document.createDocumentFragment();
+  matches.forEach((match, index) => {
+    const item = document.createElement("div");
+    item.className = "search-item";
+    item.setAttribute("role", "option");
+    item.setAttribute("aria-selected", String(index === active));
+    item.dataset.index = String(index);
+    item.addEventListener("pointerdown", (e) => e.preventDefault());
+    const badge = document.createElement("span");
+    badge.className = "search-badge";
+    badge.textContent = match.badge;
+    const main = document.createElement("span");
+    main.className = "search-main";
+    const title = document.createElement("span");
+    title.className = "search-title";
+    title.textContent = match.title;
+    const sub = document.createElement("span");
+    sub.className = "search-sub";
+    sub.textContent = match.subtitle;
+    main.append(title, sub);
+    item.append(badge, main);
+    if (match.collapsedProxy) {
+      const reveal = document.createElement("button");
+      reveal.type = "button";
+      reveal.className = "search-reveal";
+      reveal.textContent = "Reveal";
+      reveal.title = "Expand the collapsed boundary and reveal this match";
+      reveal.setAttribute("aria-label", `Reveal ${match.title}`);
+      reveal.disabled = locked;
+      reveal.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+      reveal.onclick = (e) => {
+        e.stopPropagation();
+        revealSearchMatch(match);
+      };
+      item.append(reveal);
+    }
+    item.onclick = () => focusSearchMatch(index);
+    fragment.append(item);
+  });
+  results.replaceChildren(fragment);
+  results.hidden = false;
+}
+
+function edgeSearchGeometry(edge) {
+  const byId = new Map((graph?.nodes ?? []).map((node) => [node.id, node]));
+  const sourceId = resolvedEndpointId(edge.source) ?? edge.source;
+  const targetId = resolvedEndpointId(edge.target) ?? edge.target;
+  const points = [];
+  const source = byId.get(sourceId) ?? byId.get(edge.source);
+  const target = byId.get(targetId) ?? byId.get(edge.target);
+  const sourceCenter = nodeCenter(source);
+  const targetCenter = nodeCenter(target);
+  if (sourceCenter) points.push(sourceCenter);
+  if (targetCenter) points.push(targetCenter);
+  for (const waypoint of edge.waypoints ?? []) {
+    if (Number.isFinite(waypoint?.x) && Number.isFinite(waypoint?.y))
+      points.push({ x: waypoint.x, y: waypoint.y });
+  }
+  if (!points.length) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const point of points) {
+    minX = Math.min(minX, point.x);
+    maxX = Math.max(maxX, point.x);
+    minY = Math.min(minY, point.y);
+    maxY = Math.max(maxY, point.y);
+  }
+  return {
+    cx: (minX + maxX) / 2,
+    cy: (minY + maxY) / 2,
+    w: maxX - minX,
+    h: maxY - minY,
+  };
+}
+
+function focusSearchMatch(index) {
+  const matches = searchState.matches;
+  if (!matches.length) {
+    searchState.active = -1;
+    renderSearchResults();
+    applySearchHighlight();
+    return;
+  }
+  const next = ((index % matches.length) + matches.length) % matches.length;
+  searchState.active = next;
+  renderSearchResults();
+  scrollActiveSearchResult();
+  applySearchHighlight();
+  const match = matches[next];
+  if (!match || !graph) return;
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  if (match.kind === "node" || match.collapsedProxy) {
+    const targetId = match.collapsedProxy || match.id;
+    const node = graph.nodes?.find((item) => item.id === targetId);
+    if (!node) return;
+    let z;
+    if (node.width > 260 || node.height > 180) {
+      z = Math.min(
+        (width - 56 * 2) / Math.max(node.width, 1),
+        (height - 56 * 2) / Math.max(node.height, 1),
+      );
+      z = Math.max(0.25, Math.min(1.25, z));
+    } else {
+      z = zoom >= 0.85 && zoom <= 1.35 ? zoom : 1;
+    }
+    animateViewportTo({
+      x: width / 2 - (node.x + node.width / 2) * z,
+      y: height / 2 - (node.y + node.height / 2) * z,
+      zoom: z,
+    });
+    return;
+  }
+  const edge = (graph.edges ?? []).find((item) => item.id === match.id);
+  if (!edge) return;
+  const box = edgeSearchGeometry(edge);
+  if (!box) return;
+  const margin = 120;
+  const padding = 128;
+  const keep =
+    zoom >= 0.8 &&
+    zoom <= 1.35 &&
+    box.w * zoom <= width - margin &&
+    box.h * zoom <= height - margin;
+  let z = zoom;
+  if (!keep) {
+    z = Math.min(
+      (width - padding * 2) / Math.max(box.w, 1),
+      (height - padding * 2) / Math.max(box.h, 1),
+    );
+    z = Math.max(0.25, Math.min(1.25, z));
+  }
+  animateViewportTo({
+    x: width / 2 - box.cx * z,
+    y: height / 2 - box.cy * z,
+    zoom: z,
+  });
+}
+
+function stepSearch(delta) {
+  const count = searchState.matches.length;
+  if (!count) return;
+  const current =
+    searchState.active < 0 ? (delta > 0 ? -1 : 0) : searchState.active;
+  const next = (((current + delta) % count) + count) % count;
+  focusSearchMatch(next);
+}
+
+function collapsedAncestorsForMatch(match) {
+  const byId = new Map((graph?.nodes ?? []).map((node) => [node.id, node]));
+  const roots = [];
+  if (match.kind === "node") {
+    const node = byId.get(match.id);
+    if (node) roots.push(node);
+  } else {
+    const edge = (graph?.edges ?? []).find((item) => item.id === match.id);
+    if (edge) {
+      const source = byId.get(edge.source);
+      const target = byId.get(edge.target);
+      if (source) roots.push(source);
+      if (target) roots.push(target);
+    }
+  }
+  const boundaries = new Map();
+  const depthOf = (node) => {
+    const seen = new Set();
+    let depth = 0;
+    let cursor = node?.parent;
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor);
+      depth++;
+      cursor = byId.get(cursor)?.parent;
+    }
+    return depth;
+  };
+  for (const root of roots) {
+    const seen = new Set([root.id]);
+    let cursor = byId.get(root.parent);
+    while (cursor && !seen.has(cursor.id)) {
+      seen.add(cursor.id);
+      if (cursor.collapsed) boundaries.set(cursor.id, cursor);
+      cursor = byId.get(cursor.parent);
+    }
+  }
+  return [...boundaries.values()].sort((a, b) => depthOf(a) - depthOf(b));
+}
+
+function revealSearchMatch(match) {
+  if (!match?.collapsedProxy || saving || conflict || !graph) return;
+  const boundaries = collapsedAncestorsForMatch(match);
+  if (!boundaries.length) return;
+  for (const boundary of boundaries) {
+    boundary.collapsed = false;
+    const button = buttons.get(boundary.id);
+    if (button) syncFrameToggle(boundary, button);
+  }
+  undo.push({
+    collapse: {
+      ids: boundaries.map((node) => node.id),
+      before: true,
+      after: false,
+    },
+  });
+  redo.length = 0;
+  searchRevealTarget = { kind: match.kind, id: match.id };
+  const label =
+    boundaries.length === 1
+      ? firstLine(boundaries[0].label) || "boundary"
+      : `${boundaries.length} boundaries`;
+  const message = `Revealed ${label}`;
+  collapseStatus = message;
+  status(message);
+  controls();
+  preview().then(() => {
+    if (collapseStatus === message) collapseStatus = null;
+  });
+}
+
+function refreshSearch(focusFirst = false) {
+  if (!searchState.open) return;
+  const current = searchState.matches[searchState.active];
+  const matches = runSearchQuery(searchState.query);
+  searchState.matches = matches;
+  if (!matches.length) {
+    searchState.active = -1;
+    renderSearchResults();
+    applySearchHighlight();
+    return;
+  }
+  if (focusFirst) {
+    searchState.active = 0;
+    focusSearchMatch(0);
+    return;
+  }
+  let next = -1;
+  if (current) {
+    next = matches.findIndex(
+      (item) => item.kind === current.kind && item.id === current.id,
+    );
+  }
+  if (next < 0) {
+    next = Math.min(Math.max(searchState.active, 0), matches.length - 1);
+  }
+  searchState.active = next;
+  renderSearchResults();
+  applySearchHighlight();
+  scrollActiveSearchResult();
+}
+
+function syncSearchAfterChange() {
+  if (!searchState.open || !searchState.query.trim()) return;
+  const target = searchRevealTarget;
+  refreshSearch(false);
+  if (!target) return;
+  searchRevealTarget = null;
+  const index = searchState.matches.findIndex(
+    (item) => item.kind === target.kind && item.id === target.id,
+  );
+  if (index >= 0) focusSearchMatch(index);
+}
+
+function openSearch() {
+  if (!graph) return;
+  setPaperMenu(false);
+  setViewsMenu(false);
+  if (slashState) closeSlash(false);
+  searchState.open = true;
+  const bar = $("search-bar");
+  const input = $("search-input");
+  if (bar) bar.hidden = false;
+  $("find")?.setAttribute("aria-expanded", "true");
+  if (input) input.value = searchState.query;
+  if (searchState.query.trim()) {
+    refreshSearch(false);
+  } else {
+    renderSearchResults();
+    applySearchHighlight();
+  }
+  if (input) {
+    input.focus({ preventScroll: true });
+    input.select();
+  }
+}
+
+function closeSearch() {
+  const wasOpen = searchState.open;
+  searchState.open = false;
+  searchState.active = -1;
+  searchRevealTarget = null;
+  const bar = $("search-bar");
+  if (bar) bar.hidden = true;
+  $("find")?.setAttribute("aria-expanded", "false");
+  applySearchHighlight();
+  renderSearchResults();
+  if (wasOpen) canvas.focus({ preventScroll: true });
+}
+
 function controls(message) {
   if ((saving || conflict) && slashState) closeSlash(false);
   const changed = dirty(changes());
@@ -3367,6 +4465,10 @@ function controls(message) {
   syncPaperControls();
   renderViews();
   renderMinimap();
+  for (const button of document.querySelectorAll(
+    "#search-results .search-reveal",
+  ))
+    button.disabled = saving || conflict;
   $("copy").disabled = $("brush").disabled = saving || selection.size !== 1;
   $("paste").disabled = saving || !copied || conflict;
   $("brush").setAttribute("aria-pressed", String(brushing));
@@ -3463,6 +4565,7 @@ async function preview() {
     } while (version !== generation && !saving);
   } catch (e) {
     if (e.name !== "AbortError") {
+      searchRevealTarget = null;
       if (drag?.probe) endArrow();
       if (drag?.insert || drag?.eraser) finish(true);
       controls(e.message);
@@ -3502,6 +4605,7 @@ function renderNodes(result, applyBounds = true) {
   showGrips();
   renderMinimap();
   refreshBoundarySymbols();
+  syncSearchAfterChange();
 }
 
 function move(group, dx, dy) {
@@ -3554,15 +4658,20 @@ function restore(from, to) {
   if (group.collapse) {
     clearEdge();
     to.push(group);
-    const node = graph.nodes.find((n) => n.id === group.collapse.id);
-    if (node) {
-      node.collapsed =
-        from === undo ? group.collapse.before : group.collapse.after;
+    const { collapse } = group;
+    const ids = collapse.ids ?? [collapse.id];
+    const targets = ids
+      .map((id) => graph.nodes.find((n) => n.id === id))
+      .filter(Boolean);
+    const nextCollapsed = from === undo ? collapse.before : collapse.after;
+    for (const node of targets) {
+      node.collapsed = Boolean(nextCollapsed);
       const button = buttons.get(node.id);
       if (button) syncFrameToggle(node, button);
     }
     controls();
-    if (node) {
+    if (targets.length) {
+      const node = targets[0];
       const message = `${node.collapsed ? "Collapsed " : "Expanded "}${firstLine(node.label) || "boundary"}`;
       collapseStatus = message;
       status(message);
@@ -3570,6 +4679,7 @@ function restore(from, to) {
         if (collapseStatus === message) collapseStatus = null;
       });
     } else preview();
+    syncSearchAfterChange();
     return;
   }
   if (group.bookmarks) {
@@ -3680,6 +4790,7 @@ function restore(from, to) {
     move(group, 0, 0);
   }
   controls();
+  syncSearchAfterChange();
 }
 
 async function save() {
@@ -3712,6 +4823,7 @@ async function save() {
   } finally {
     saving = false;
     controls(message);
+    syncSearchAfterChange();
   }
 }
 
@@ -3884,7 +4996,7 @@ canvas.onpointerdown = (e) => {
   editor?.blur();
   if (
     e.target.closest(
-      "#format,#tools,#route,#exit-focus,#slash-palette,#minimap-wrap",
+      "#format,#tools,#route,#exit-focus,#slash-palette,#minimap-wrap,#search-bar",
     )
   )
     return;
@@ -4346,6 +5458,13 @@ document.onkeydown = (e) => {
     }
     return;
   }
+  if (searchState.open && e.target.closest?.("#search-bar")) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeSearch();
+    }
+    return;
+  }
   if (!graph || saving) return;
   if (selectedEdge && e.key === "Enter" && !e.target.closest("button")) {
     e.preventDefault();
@@ -4357,6 +5476,11 @@ document.onkeydown = (e) => {
     return;
   }
   if (e.key === "Escape") {
+    if (searchState.open) {
+      e.preventDefault();
+      closeSearch();
+      return;
+    }
     if (viewsOpen) {
       setViewsMenu(false);
       canvas.focus({ preventScroll: true });
@@ -4478,6 +5602,16 @@ document.onkeydown = (e) => {
   if (e.metaKey || e.ctrlKey) {
     if (paperOpen && e.key !== "Meta" && e.key !== "Control")
       setPaperMenu(false);
+    if (e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      if (!e.repeat) openSearch();
+      return;
+    }
+    if (searchState.open && e.key.toLowerCase() === "g") {
+      e.preventDefault();
+      if (!e.repeat) stepSearch(e.shiftKey ? -1 : 1);
+      return;
+    }
     if (
       !e.shiftKey &&
       !e.altKey &&
@@ -4626,6 +5760,63 @@ document.addEventListener("pointerdown", (e) => {
 });
 $("focus").onclick = () => setFocus(!focus.on);
 $("exit-focus").onclick = () => setFocus(false);
+const findButton = $("find");
+const searchInput = $("search-input");
+findButton.onclick = () => (searchState.open ? closeSearch() : openSearch());
+$("search-prev").onclick = () => {
+  stepSearch(-1);
+  searchInput.focus({ preventScroll: true });
+};
+$("search-next").onclick = () => {
+  stepSearch(1);
+  searchInput.focus({ preventScroll: true });
+};
+$("search-close").onclick = () => closeSearch();
+searchInput.oninput = () => {
+  searchState.query = searchInput.value;
+  refreshSearch(true);
+};
+searchInput.onkeydown = (e) => {
+  e.stopPropagation();
+  const mod = e.metaKey || e.ctrlKey;
+  const key = e.key.toLowerCase();
+  if (mod && key === "f") {
+    e.preventDefault();
+    searchInput.select();
+    return;
+  }
+  if (mod && key === "g") {
+    e.preventDefault();
+    stepSearch(e.shiftKey ? -1 : 1);
+    return;
+  }
+  if (mod && e.key === "Enter") {
+    e.preventDefault();
+    const activeMatch = searchState.matches[searchState.active];
+    if (activeMatch?.collapsedProxy) revealSearchMatch(activeMatch);
+    else closeSearch();
+    return;
+  }
+  if (e.key === "Enter") {
+    e.preventDefault();
+    stepSearch(e.shiftKey ? -1 : 1);
+    return;
+  }
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    stepSearch(1);
+    return;
+  }
+  if (e.key === "ArrowUp") {
+    e.preventDefault();
+    stepSearch(-1);
+    return;
+  }
+  if (e.key === "Escape") {
+    e.preventDefault();
+    closeSearch();
+  }
+};
 minimapToggle.onclick = () => {
   minimapExpanded = true;
   renderMinimap();

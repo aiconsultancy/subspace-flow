@@ -903,7 +903,8 @@ impl Architecture {
                         s.edit(cx, |st| place(st, shape));
                     } else if tool == "eraser" {
                         s.pen.push(b);
-                        s.edit(cx, |st| eraser::erase(st, &s.pen, e.modifiers.shift));
+                        let pen = s.pen.clone();
+                        s.edit(cx, |st| eraser::erase(st, &pen, e.modifiers.shift));
                     } else if let Some(LinkDrop::Attached(connection)) = drop {
                         s.edit(cx, |st| connect(st, connection, tool == "arrow"));
                     } else if matches!(drop, Some(LinkDrop::Blocked)) {
@@ -918,11 +919,13 @@ impl Architecture {
                             cx.notify();
                             return;
                         }
+                        let pen = s.pen.clone();
+                        let empty_sketch = s.empty_sketch;
                         s.edit(cx, |st| {
                             place(
                                 st,
-                                ink::stroke(&st.unique_id("stroke"), tool, &s.pen)
-                                    .sketch(s.empty_sketch),
+                                ink::stroke(&st.unique_id("stroke"), tool, &pen)
+                                    .sketch(empty_sketch),
                             )
                         });
                     } else if tool == "text" {

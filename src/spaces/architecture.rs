@@ -20,6 +20,7 @@ pub(crate) mod palette;
 mod recent;
 pub(crate) mod recognition;
 mod recovery;
+pub(crate) mod search;
 pub(crate) mod slash;
 pub(crate) mod stencils;
 #[cfg(test)]
@@ -92,6 +93,12 @@ pub struct Architecture {
     views_open: bool,
     bookmark_input: Entity<InputState>,
     renaming_bookmark: Option<String>,
+    find_input: Entity<InputState>,
+    find_open: bool,
+    find_needs_focus: bool,
+    find_clear_pending: bool,
+    find_matches: Vec<search::SearchMatch>,
+    find_active: usize,
     target: Option<(bool, SharedString, SharedString)>,
     search: Entity<InputState>,
     source: Entity<TextareaState>,
@@ -286,13 +293,16 @@ impl Architecture {
         self.index = entries.into_iter().map(|(id, _)| id.clone()).collect();
         self.page = 0;
     }
-    fn edit(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut FlowState)) {
+    fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut FlowState)) {
         self.core.state.update(cx, |s, cx| {
             if s.interactive {
                 f(s);
                 cx.notify();
             }
         });
+        if self.find_open {
+            self.update_find_results(false, cx);
+        }
         cx.notify();
     }
     fn replace(
@@ -309,6 +319,7 @@ impl Architecture {
         self.slash = None;
         self.views_open = false;
         self.renaming_bookmark = None;
+        self.clear_find_state(cx);
         self.library.borrow_mut().extend(assets);
         self.filter(cx);
         let focus = self.focus;
@@ -670,11 +681,11 @@ impl Architecture {
                         )
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.select_tool("select", w, cx);
+                            let empty_sketch = this.empty_sketch;
                             this.edit(cx, |s| {
                                 insert(
                                     s,
-                                    card(&s.unique_id("shape"), &label, &key)
-                                        .sketch(this.empty_sketch),
+                                    card(&s.unique_id("shape"), &label, &key).sketch(empty_sketch),
                                 )
                             });
                             w.focus(&this.core.flow.focus_handle(cx), cx);
@@ -1058,6 +1069,15 @@ impl Focusable for Architecture {
 impl Render for Architecture {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.cancel_stale_branch(cx);
+        if self.find_clear_pending {
+            self.find_clear_pending = false;
+            self.find_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        if self.find_needs_focus {
+            self.find_needs_focus = false;
+            window.focus(&self.find_input.focus_handle(cx), cx);
+        }
         if self.space_pan && !self.core.focus.contains_focused(window, cx) {
             self.space_pan = false;
             self.end_pan(cx);
@@ -1198,6 +1218,71 @@ impl Render for Architecture {
         }))
         .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
             let key = &event.keystroke;
+            if this.find_open && this.find_input.focus_handle(cx).is_focused(w) {
+                if key.key == "escape" {
+                    this.close_find(w, cx);
+                    cx.stop_propagation();
+                } else if key.key == "enter"
+                    && key.modifiers.platform
+                    && !key.modifiers.alt
+                    && !key.modifiers.control
+                {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        let active = this.find_active;
+                        if this
+                            .find_matches
+                            .get(active)
+                            .is_some_and(|item| item.collapsed_proxy.is_some())
+                        {
+                            this.reveal_find_match(active, cx);
+                        } else {
+                            this.close_find(w, cx);
+                        }
+                    }
+                } else if key.key == "enter"
+                    && !key.modifiers.platform
+                    && !key.modifiers.alt
+                    && !key.modifiers.control
+                {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        this.step_find(if key.modifiers.shift { -1 } else { 1 }, cx);
+                    }
+                } else if key.key == "down" {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        this.step_find(1, cx);
+                    }
+                } else if key.key == "up" {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        this.step_find(-1, cx);
+                    }
+                } else if key.modifiers.platform
+                    && !key.modifiers.alt
+                    && !key.modifiers.control
+                    && key.key.eq_ignore_ascii_case("g")
+                {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        this.step_find(if key.modifiers.shift { -1 } else { 1 }, cx);
+                    }
+                }
+                return;
+            }
+            if this.find_open
+                && key.modifiers.platform
+                && !key.modifiers.alt
+                && !key.modifiers.control
+                && key.key.eq_ignore_ascii_case("g")
+            {
+                cx.stop_propagation();
+                if !event.is_held {
+                    this.step_find(if key.modifiers.shift { -1 } else { 1 }, cx);
+                }
+                return;
+            }
             if this.branch.is_some() {
                 if key.key == "escape" {
                     this.branch = None;
@@ -1485,6 +1570,11 @@ impl Render for Architecture {
                 cx.stop_propagation();
                 cx.notify();
             } else if key.key == "escape" {
+                if this.find_open {
+                    this.close_find(w, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 let space_panning = this.space_pan;
                 this.space_pan = false;
                 let idle = {
@@ -1524,9 +1614,11 @@ impl Render for Architecture {
                 && !event.is_held
             {
                 let mut next = None;
+                let tool = this.tool;
+                let empty_sketch = this.empty_sketch;
                 this.edit(cx, |st| {
                     let id = st.unique_id("shape");
-                    insert(st, card(&id, "", this.tool).sketch(this.empty_sketch));
+                    insert(st, card(&id, "", tool).sketch(empty_sketch));
                     next = Some(id);
                 });
                 if let Some(id) = next {
@@ -1565,6 +1657,7 @@ impl Render for Architecture {
         .when_some(self.inline_editor(cx), |el, editor| el.child(editor))
         .when_some(self.slash_palette(cx), |el, palette| el.child(palette))
         .when_some(self.views_hud(cx), |el, hud| el.child(hud))
+        .child(self.find_overlay(cx))
         .when(
             self.editing.is_none() && !self.space_pan && self.tool == "select",
             |el| {
@@ -1623,15 +1716,17 @@ impl Render for Architecture {
         .on_drop(cx.listener(|this, d: &ShapeDrag, w, cx| {
             let mouse = w.mouse_position();
             let (x, y) = this.core.flow.read(cx).canvas_origin();
+            let empty_sketch = this.empty_sketch;
+            let alt = w.modifiers().alt;
             this.edit(cx, |s| {
                 let p = s
                     .viewport
                     .screen_to_flow(mouse.x.as_f32() - x, mouse.y.as_f32() - y);
                 let mut n = card(&s.unique_id("shape"), &d.name, &d.key);
-                n.sketch = this.empty_sketch;
+                n.sketch = empty_sketch;
                 let (width, height) = n.dimensions();
                 n.position = FlowPoint::new(p.x - width / 2., p.y - height / 2.);
-                tools::place_shape(s, n, w.modifiers().alt);
+                tools::place_shape(s, n, alt);
             });
             w.focus(&this.core.flow.focus_handle(cx), cx);
         }));
@@ -1649,6 +1744,20 @@ impl Render for Architecture {
                             w.focus(&s.core.flow.focus_handle(cx), cx);
                         }
                         s.save_drawing(k.modifiers.shift, cx);
+                    }
+                } else if k.modifiers.platform
+                    && !k.modifiers.alt
+                    && !k.modifiers.control
+                    && !k.modifiers.shift
+                    && k.key.eq_ignore_ascii_case("f")
+                {
+                    cx.stop_propagation();
+                    if !e.is_held {
+                        if s.editing.is_some() {
+                            s.commit_label(cx);
+                            w.focus(&s.core.flow.focus_handle(cx), cx);
+                        }
+                        s.open_find(w, cx);
                     }
                 }
             }))
@@ -1821,6 +1930,14 @@ impl Dashboard for Architecture {
         .detach();
         let bookmark_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Name this view…"));
+        let find_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Find shapes, roles or connectors…"));
+        cx.subscribe_in(&find_input, window, |s, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) && s.find_open {
+                s.update_find_results(true, cx);
+            }
+        })
+        .detach();
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search AWS, Azure, SQL…"));
         cx.subscribe(&search, |s, _, event: &InputEvent, cx| {
@@ -1866,6 +1983,12 @@ impl Dashboard for Architecture {
             views_open: false,
             bookmark_input,
             renaming_bookmark: None,
+            find_input,
+            find_open: false,
+            find_needs_focus: false,
+            find_clear_pending: false,
+            find_matches: Vec::new(),
+            find_active: 0,
             search,
             page: 0,
             label: cx.new(|cx| TextareaState::new(window, cx).rows(3)),
@@ -1989,6 +2112,15 @@ impl Dashboard for Architecture {
                 move |s, cx| s.set_focus(!s.focus, None, cx),
                 cx,
             ))
+            .child(tb(
+                "find-in-diagram",
+                IconName::Search,
+                if width >= 1440. { "Find" } else { "" },
+                "Find in diagram · ⌘F",
+                self.find_open,
+                move |s, cx| s.toggle_find_deferred(cx),
+                cx,
+            ))
             .into_any_element(),
         )
     }
@@ -2020,6 +2152,7 @@ impl Dashboard for Architecture {
                 KeyHelp::new("Z", "Cycle semantic zoom"),
                 KeyHelp::new("C", "Collapse or expand boundary"),
                 KeyHelp::new("F / ⌘\\", "Toggle focus mode"),
+                KeyHelp::new("⌘F", "Find in diagram"),
                 KeyHelp::new("[ / ]", "Cycle the selected basic shape backward / forward"),
                 KeyHelp::new(
                     "⌘Enter / ⌘Arrow",
