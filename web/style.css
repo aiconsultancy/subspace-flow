@@ -199,6 +199,9 @@ main:focus-visible {
   border-right: 2px solid;
   transform: rotate(45deg);
 }
+#arrow-preview.plain::after {
+  display: none;
+}
 #arrow-preview.blocked {
   color: #b84335;
 }
@@ -232,6 +235,11 @@ main:focus-visible {
 }
 #tools {
   top: 12px;
+}
+#tools:not([hidden]) {
+  display: flex;
+  gap: 2px;
+  max-width: calc(100% - 12px);
 }
 #route,
 #format {
@@ -441,14 +449,29 @@ main:focus-visible {
     height: 21px;
   }
 }
+#tools svg {
+  stroke-linecap: round;
+}
 #tools button {
   padding: 5px 10px;
   color: #526479;
   font-size: 10px;
 }
+@media (max-width: 420px) {
+  #tools:not([hidden]) {
+    gap: 1px;
+  }
+  #tools button {
+    padding: 5px 4px;
+  }
+}
 @media (max-width: 360px) {
   #tools button {
-    padding-inline: 5px;
+    padding: 5px 4px;
+  }
+  #tools svg {
+    width: 18px;
+    height: 18px;
   }
 }
 #shape-picker {
@@ -535,6 +558,10 @@ main.drawing .node {
 }
 main.painting .node {
   cursor: crosshair;
+}
+.node.erasing {
+  filter: brightness(0) saturate(100%) invert(21%) sepia(67%) saturate(2660%)
+    hue-rotate(334deg) brightness(86%) contrast(94%);
 }
 .node.editing {
   opacity: 0.45;

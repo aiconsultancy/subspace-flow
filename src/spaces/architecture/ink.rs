@@ -2,10 +2,15 @@ use super::*;
 use std::fmt::Write as _;
 
 pub(crate) const PADDING: f32 = 4.;
+pub(crate) const ARROW_PADDING: f32 = 10.;
 pub(crate) const MAX_POINTS: usize = 4096;
 
+pub(crate) fn is_stroke(kind: &str) -> bool {
+    matches!(kind, "pencil" | "arrow" | "line")
+}
+
 pub(crate) fn editable(n: &FlowNode) -> bool {
-    kind(n) == "pencil" && !n.stroke_points.is_empty() && n.selectable && n.draggable && !n.hidden
+    is_stroke(kind(n)) && !n.stroke_points.is_empty() && n.selectable && n.draggable && !n.hidden
 }
 
 pub fn stroke(id: &str, tool: &str, samples: &[FlowPoint]) -> FlowNode {
@@ -17,7 +22,11 @@ pub fn stroke(id: &str, tool: &str, samples: &[FlowPoint]) -> FlowNode {
         right = right.max(p.x);
         bottom = bottom.max(p.y);
     }
-    let pad = if tool == "arrow" { 10. } else { PADDING };
+    let pad = if tool == "arrow" {
+        ARROW_PADDING
+    } else {
+        PADDING
+    };
     let (width, height) = (right - x + pad * 2., bottom - y + pad * 2.);
     let points = samples
         .iter()
