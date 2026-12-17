@@ -46,6 +46,8 @@ Use the **Paper** grid menu beside Sketch to choose **Dots**, **Lines** or **Pla
 
 Press **`/`** on the canvas to open the spatial slash palette at the pointer. Filter basic shapes, notes, starter layouts (**3-step flow**, **Decision branch**, **Hub and spoke**, **2×2 grid**), C4/flow shapes and installed library stencils, then use **↑**/**↓** and **Enter** (or click) to insert them at the anchor dot. Single shapes open inline labelling immediately; layouts insert all connected steps in one **⌘Z** undo step. **Escape** or clicking outside cancels.
 
+Click **Views** beside the zoom controls (or press **B**) to save, rename or delete named viewport bookmarks. Press **1** to **9** to jump to saved views, including in Focus mode. Bookmarks undo with **⌘Z** and save with the drawing JSON. Camera transitions ease smoothly into the target view and stop immediately on pan, zoom, minimap navigation or **Escape**; press **Shift+M** (or enable macOS Reduce Motion) for instant jumps.
+
 In Draw, **⌘S** saves the current JSON drawing. Choose a location the first time. **⇧⌘S** or **File → Save As** saves a separate copy and makes it the current drawing. The toolbar shows the filename and whether you have unsaved changes. Hover over the name for the full path.
 
 If the file changes on disk, Draw stops the save so you can keep your edits with **Save As**. Opening an SVG, D2 or C4 file creates an untitled drawing. Use **File → Export** to write those formats.
@@ -97,6 +99,8 @@ Press **F** (or **⌘\** / **Ctrl+\**, or click **Focus**) for focus mode. The h
 Click **Paper** in Draw to pick **Dots**, **Lines** or **Plain** and switch between **Theme**, **Warm** and **Cool** paper. The grid uses the same zoom-adaptive spacing as desktop Draw, keeps connector labels crisp over the paper, participates in Undo/Redo and saves with the file.
 
 Press **`/`** on the Draw canvas to open the slash palette at the pointer. Filter basic shapes, notes and starter layouts (**3-step flow**, **Decision branch**, **Hub and spoke**, **2×2 grid**) from the shared server catalog (`slash` in `/api/scene`), then press **Enter** or click to insert them at the anchor dot. One Undo removes an entire inserted layout and its connectors, even across saves. **Escape** cancels.
+
+Click **Views** in the footer (or press **B**) to save, rename or delete named viewport bookmarks and jump between them with **1** to **9** (including in Focus mode). Camera jumps animate smoothly and yield immediately to drag, wheel zoom, **Fit** or **Escape**, or snap instantly when `prefers-reduced-motion: reduce` is set or **Shift+M** is toggled. Bookmark edits undo, redo and save with the drawing file so desktop Draw and Chrome reopen the same saved views.
 
 In Draw, choose **Rectangle (R)**, **Diamond (D)**, **Ellipse (O)** or **Triangle (Y)**. Click to place a shape or drag to size it. Hold **Shift** for equal sides. The tool returns to Select after placement. Press **V** to switch back or **Escape** to cancel a drag.
 
@@ -180,6 +184,8 @@ To change an existing basic shape, send `"kinds":{"web-123":"diamond"}`. The `sh
 For Draw, include an optional `styles` object keyed by target ID. Use a source node’s `resolved` value from `/api/scene` to copy its visible colours, or its `appearance` to preserve automatic colours. Send `positions: {}` for a style-only edit.
 
 To change canvas paper and grid on Draw, send `"paper":{"pattern":"lines","tone":"warm"}` with `positions: {}` (or alongside other edits). Supported patterns are `dots`, `lines` and `plain`; supported tones are `theme`, `warm` and `cool`. `/api/scene` returns the active `paper`, `gridBase` and resolved `paperPalette`.
+
+To update saved Draw viewport bookmarks, send `"bookmarks":[{"id":"view-1","name":"Overview","viewport":{"x":40,"y":60,"zoom":1.2}}]` with `positions: {}` (or alongside other edits). Up to 24 bookmarks are allowed, each with a unique ID, a non-empty name up to 64 characters and a finite viewport (`zoom > 0`). `/api/scene` includes `bookmarks`, `cameraTransitionMs` and `maxBookmarks`.
 
 Both writes and previews take `Content-Type: application/json` with a body like `{"revision":"<revision from GET>","positions":{"api":{"x":40,"y":80}}}`. Positions are absolute top-left coordinates in diagram units. Include each moved child explicitly. A stale revision returns `409`; fetch the current graph before reapplying changes. Unknown IDs and invalid moves reject the entire batch with `422`.
 

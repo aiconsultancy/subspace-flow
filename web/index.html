@@ -283,6 +283,41 @@
       <button id="plus" aria-label="Zoom in">+</button>
       <button id="fit">Fit</button>
     </div>
+    <div id="views-wrap" hidden>
+      <button
+        id="views"
+        type="button"
+        title="Saved camera views · B · 1–9 jump"
+        aria-haspopup="true"
+        aria-expanded="false"
+        aria-controls="views-menu"
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <path d="M6 4h12a1 1 0 0 1 1 1v16l-7-4-7 4V5a1 1 0 0 1 1-1z" />
+        </svg>
+        <span>Views</span>
+        <span id="views-count" hidden></span>
+      </button>
+      <div id="views-menu" hidden role="dialog" aria-label="Saved camera views">
+        <div class="views-header">
+          <span>Saved views</span>
+          <kbd>B</kbd>
+        </div>
+        <form id="view-form" class="views-form">
+          <input
+            id="view-name"
+            type="text"
+            maxlength="64"
+            autocomplete="off"
+            placeholder="Name this view…"
+            aria-label="New view name"
+          />
+          <button id="view-add" type="submit">Save</button>
+        </form>
+        <div id="views-list" role="list"></div>
+        <div class="views-hint">1–9 jump · ⇧M reduced motion</div>
+      </div>
+    </div>
     <span id="status" role="status">Loading diagram…</span>
     <a href="/api/diagram" target="_blank" rel="noopener">View JSON</a>
   </footer>

@@ -118,7 +118,8 @@ impl Drawing {
             .collect();
         Self {
             graph: Document::new(state.nodes.clone(), state.edges.clone(), state.viewport)
-                .with_paper(state.paper),
+                .with_paper(state.paper)
+                .with_bookmarks(state.bookmarks.clone()),
             assets,
         }
     }

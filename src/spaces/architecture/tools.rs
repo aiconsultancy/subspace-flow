@@ -394,6 +394,10 @@ impl Architecture {
     ) {
         self.tool = tool;
         self.slash = None;
+        if tool != "select" {
+            self.views_open = false;
+            self.renaming_bookmark = None;
+        }
         self.pause = Default::default();
         self.branch = None;
         self.pen.clear();

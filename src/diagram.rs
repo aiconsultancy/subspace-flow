@@ -98,6 +98,8 @@ pub struct Layout {
     endpoints: HashMap<String, Endpoints>,
     #[serde(default)]
     pub paper: Option<gpui_flow::Paper>,
+    #[serde(default)]
+    pub bookmarks: Option<Vec<gpui_flow::ViewportBookmark>>,
     pub focus_edge: Option<String>,
     pub pick_edge: Option<EdgePick>,
     pub probe: Option<Probe>,
@@ -333,6 +335,25 @@ fn valid_position(point: FlowPoint) -> bool {
     (-1e6..=1e6).contains(&point.x) && (-1e6..=1e6).contains(&point.y)
 }
 
+fn validate_bookmarks(list: &[gpui_flow::ViewportBookmark]) -> Result<(), String> {
+    if list.len() > gpui_flow::MAX_BOOKMARKS {
+        return Err(format!(
+            "At most {} viewport bookmarks are allowed",
+            gpui_flow::MAX_BOOKMARKS
+        ));
+    }
+    let mut ids = HashSet::new();
+    for bookmark in list {
+        if !bookmark.is_valid() {
+            return Err("Viewport bookmark has an invalid name, ID or viewport".into());
+        }
+        if !ids.insert(bookmark.id.as_str()) {
+            return Err("Viewport bookmark IDs must be unique".into());
+        }
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LabelEdit {
@@ -353,6 +374,7 @@ impl Diagram {
         let mut state = FlowState::new(doc.nodes, doc.edges);
         state.viewport = doc.viewport;
         state.paper = doc.paper.unwrap_or_default();
+        state.bookmarks = doc.bookmarks;
         Ok(Self {
             board,
             state,
@@ -387,7 +409,7 @@ impl Diagram {
         }
         json!({"name":name,"board":self.board,"revision":self.revision,"nodes":nodes,
             "edges":self.state.edges,"assets":artwork,"viewport":self.state.viewport,
-            "paper":self.state.paper})
+            "paper":self.state.paper,"bookmarks":self.state.bookmarks})
     }
 
     pub fn preview_arrow(&mut self, probe: Probe) -> Result<Value, String> {
@@ -519,8 +541,15 @@ impl Diagram {
 
     pub fn apply_layout(&mut self, mut layout: Layout) -> Result<Vec<usize>, String> {
         let paper = layout.paper.take();
+        let bookmarks = layout.bookmarks.take();
         if paper.is_some() && self.board != Board::Architecture {
             return Err("Paper settings require a Draw document".into());
+        }
+        if let Some(ref list) = bookmarks {
+            if self.board != Board::Architecture {
+                return Err("Viewport bookmarks require a Draw document".into());
+            }
+            validate_bookmarks(list)?;
         }
         let has_other_edits = !layout.add_edges.is_empty()
             || !layout.restore_edges.is_empty()
@@ -542,10 +571,13 @@ impl Diagram {
             || layout.erase.is_some()
             || layout.focus_edge.is_some()
             || layout.pick_edge.is_some();
-        if let Some(paper) = paper
-            && !has_other_edits
-        {
-            self.state.paper = paper;
+        if !has_other_edits && (paper.is_some() || bookmarks.is_some()) {
+            if let Some(paper) = paper {
+                self.state.paper = paper;
+            }
+            if let Some(bookmarks) = bookmarks {
+                self.state.bookmarks = bookmarks;
+            }
             return Ok(Vec::new());
         }
         let result = if !layout.add_edges.is_empty()
@@ -740,10 +772,13 @@ impl Diagram {
         } else {
             self.apply_properties(layout)
         };
-        if result.is_ok()
-            && let Some(paper) = paper
-        {
-            self.state.paper = paper;
+        if result.is_ok() {
+            if let Some(paper) = paper {
+                self.state.paper = paper;
+            }
+            if let Some(bookmarks) = bookmarks {
+                self.state.bookmarks = bookmarks;
+            }
         }
         result
     }
@@ -1645,6 +1680,18 @@ mod tests {
         Diagram::decode(Board::Architecture, saved.as_bytes()).unwrap()
     }
 
+    fn bookmark(id: &str, name: &str, zoom: f32) -> gpui_flow::ViewportBookmark {
+        gpui_flow::ViewportBookmark {
+            id: id.into(),
+            name: name.into(),
+            viewport: gpui_flow::Viewport {
+                x: 10.,
+                y: -20.,
+                zoom,
+            },
+        }
+    }
+
     fn preview(diagram: &mut Diagram, value: Value) -> Result<Value, String> {
         let probe: Probe = serde_json::from_value(value).unwrap();
         diagram.preview_arrow(probe)
@@ -2424,5 +2471,117 @@ mod tests {
             .unwrap();
         assert!(diagram.state.nodes.is_empty());
         assert!(diagram.state.edges.is_empty());
+    }
+
+    #[test]
+    fn bookmark_empty_defaults_omit_field_and_saved_bookmarks_round_trip() {
+        let lib = Library::new();
+        let state = FlowState::new(vec![shape("a", 0., 0.)], vec![]);
+        let json = Drawing::snapshot(&state, &lib).encode().unwrap();
+        assert!(!json.contains("\"bookmarks\""));
+        let diagram = Diagram::decode(Board::Architecture, json.as_bytes()).unwrap();
+        assert!(diagram.state.bookmarks.is_empty());
+        assert_eq!(diagram.describe("default")["bookmarks"], json!([]));
+
+        let bookmarks = vec![
+            bookmark("overview", "Overview", 1.5),
+            bookmark("detail", "Detail", 0.75),
+        ];
+        let mut state = FlowState::new(vec![shape("a", 0., 0.)], vec![]);
+        state.bookmarks = bookmarks.clone();
+        let json = Drawing::snapshot(&state, &lib).encode().unwrap();
+        assert!(json.contains("\"bookmarks\""));
+        let diagram = Diagram::decode(Board::Architecture, json.as_bytes()).unwrap();
+        assert_eq!(diagram.state.bookmarks, bookmarks);
+        assert_eq!(diagram.describe("saved")["bookmarks"], json!(bookmarks));
+    }
+
+    #[test]
+    fn bookmarks_layout_requires_draw_document_and_rolls_back_invalid_requests() {
+        let mut diagram = diagram_with(vec![shape("a", 0., 0.)], vec![]);
+        let previous = bookmark("overview", "Overview", 1.5);
+        let layout = |bookmarks: Value| -> Layout {
+            serde_json::from_value(json!({
+                "revision": "test",
+                "positions": {},
+                "bookmarks": bookmarks
+            }))
+            .unwrap()
+        };
+        assert!(
+            diagram
+                .apply_layout(layout(json!([previous.clone()])))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(diagram.state.bookmarks, vec![previous.clone()]);
+
+        let replacement = bookmark("detail", "Detail", 0.75);
+        assert!(
+            diagram
+                .apply_layout(layout(json!([replacement.clone()])))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(diagram.state.bookmarks, vec![replacement.clone()]);
+
+        let mut builder = Diagram {
+            board: Board::Builder,
+            state: FlowState::new(vec![], vec![]),
+            assets: Library::new(),
+            revision: String::new(),
+        };
+        assert_eq!(
+            builder
+                .apply_layout(layout(json!([replacement.clone()])))
+                .unwrap_err(),
+            "Viewport bookmarks require a Draw document"
+        );
+        assert!(builder.state.bookmarks.is_empty());
+
+        let invalid = [
+            json!([{ "id": "blank", "name": "   ", "viewport": {"x": 0., "y": 0., "zoom": 1.} }]),
+            json!([{ "id": "zero", "name": "Zero", "viewport": {"x": 0., "y": 0., "zoom": 0.} }]),
+            json!([{ "id": "negative", "name": "Negative", "viewport": {"x": 0., "y": 0., "zoom": -1.} }]),
+            json!([
+                { "id": "same", "name": "One", "viewport": {"x": 0., "y": 0., "zoom": 1.} },
+                { "id": "same", "name": "Two", "viewport": {"x": 0., "y": 0., "zoom": 1.} }
+            ]),
+        ];
+        for value in invalid {
+            assert!(diagram.apply_layout(layout(value)).is_err());
+            assert_eq!(diagram.state.bookmarks, vec![replacement.clone()]);
+        }
+        let too_many: Vec<_> = (0..=gpui_flow::MAX_BOOKMARKS)
+            .map(|i| {
+                json!({
+                    "id": format!("view-{i}"),
+                    "name": format!("View {i}"),
+                    "viewport": {"x": 0., "y": 0., "zoom": 1.}
+                })
+            })
+            .collect();
+        assert!(diagram.apply_layout(layout(json!(too_many))).is_err());
+        assert_eq!(diagram.state.bookmarks, vec![replacement.clone()]);
+
+        let conflicting: Layout = serde_json::from_value(json!({
+            "revision": "test",
+            "positions": {"missing": {"x": 12., "y": 24.}},
+            "bookmarks": [previous]
+        }))
+        .unwrap();
+        assert!(diagram.apply_layout(conflicting).is_err());
+        assert_eq!(diagram.state.bookmarks, vec![replacement]);
+    }
+
+    #[test]
+    fn scene_exposes_camera_transition_duration_and_bookmark_limit() {
+        let diagram = diagram_with(vec![shape("a", 0., 0.)], vec![]);
+        let scene = scene::describe(&diagram, "camera");
+        assert_eq!(
+            scene["cameraTransitionMs"],
+            json!(gpui_flow::CAMERA_TRANSITION_MS)
+        );
+        assert_eq!(scene["maxBookmarks"], json!(gpui_flow::MAX_BOOKMARKS));
     }
 }
