@@ -1016,6 +1016,56 @@ main:not(.drawing) .node:hover,
   height: min(36px, 100%);
   pointer-events: auto;
 }
+.node.frame.collapsed {
+  pointer-events: auto;
+  cursor: move;
+}
+.node.frame.collapsed::before {
+  display: none;
+}
+.frame-toggle {
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid rgba(100, 116, 139, 0.28);
+  background: rgba(255, 255, 255, 0.88);
+  color: #475569;
+  font-size: 11px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  cursor: pointer;
+  z-index: 2;
+  transition:
+    background 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease;
+}
+.frame-toggle:hover {
+  background: #eef5f7;
+  color: #0f172a;
+  border-color: #94a3b8;
+}
+.node.frame.collapsed .frame-toggle {
+  background: #d7f4ed;
+  border-color: #93cfc3;
+  color: var(--accent);
+}
+.frame-toggle:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+.node.frame.chosen {
+  outline: 2px solid #2563eb;
+  outline-offset: 1px;
+  border-radius: 10px;
+}
 .node:disabled {
   opacity: 1;
 }

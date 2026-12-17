@@ -52,6 +52,8 @@ Press **M** (or click **Map** in the bottom-right corner) to toggle the navigabl
 
 Semantic zoom adjusts card and connector detail automatically as you zoom (**System** below 55%, **Service** from 55% to 89%, and **Detail** at 90% and above). In **System** view, boundaries display child counts, C4 cards show bold titles, notes summarise to their first line and unselected connector labels stay out of the way. Click the **Auto · …** pill beside Views or press **Z** to cycle and pin **System**, **Service** or **Detail** without affecting saved labels or undo history.
 
+Click the chevron in any **Boundary** header, choose **Collapse** in the selection bar or context menu, or select a boundary and press **C** to collapse it into a compact summary card showing its item and proxied-link counts. Internal shapes and internal links hide while external connections proxy cleanly to the collapsed card perimeter without changing their underlying endpoints. Dragging a collapsed boundary moves its hidden children with it, **⌘Z** undoes collapse or expand in one step, and collapsed state saves with the drawing JSON and SVG export.
+
 In Draw, **⌘S** saves the current JSON drawing. Choose a location the first time. **⇧⌘S** or **File → Save As** saves a separate copy and makes it the current drawing. The toolbar shows the filename and whether you have unsaved changes. Hover over the name for the full path.
 
 If the file changes on disk, Draw stops the save so you can keep your edits with **Save As**. Opening an SVG, D2 or C4 file creates an untitled drawing. Use **File → Export** to write those formats.
@@ -109,6 +111,8 @@ Click **Views** in the footer (or press **B**) to save, rename or delete named v
 Press **M** (or click **Map** in the bottom-right corner) to toggle the navigable minimap. It mirrors desktop Draw with clickable named region tabs, live selection highlighting, clickable numbered bookmark pins, collaborator presence markers, click-and-drag panning and wheel zoom. The minimap auto-expands when content extends past the viewport, lifts clear of bottom toolbars and hides in Focus mode.
 
 Browser Draw uses the same semantic zoom tiers (`semanticZoom` thresholds from `/api/scene`), switching cached SVG layers locally as you zoom with zero extra requests. Click the **Auto · …** pill in the footer or press **Z** to cycle and pin **System**, **Service** or **Detail**. Editing a C4 title in **System** or **Service** view preserves its technology and description lines on save.
+
+Click the top-right chevron button on a Draw **Boundary** (or select it and press **C**) to collapse or expand it in Chrome. Collapsed boundaries show a compact summary card with item and proxied-link counts, proxy external connectors to the card perimeter, move their hidden children when dragged, support Undo/Redo across saves and reopen identically in desktop Draw.
 
 In Draw, choose **Rectangle (R)**, **Diamond (D)**, **Ellipse (O)** or **Triangle (Y)**. Click to place a shape or drag to size it. Hold **Shift** for equal sides. The tool returns to Select after placement. Press **V** to switch back or **Escape** to cancel a drag.
 
@@ -194,6 +198,8 @@ For Draw, include an optional `styles` object keyed by target ID. Use a source n
 To change canvas paper and grid on Draw, send `"paper":{"pattern":"lines","tone":"warm"}` with `positions: {}` (or alongside other edits). Supported patterns are `dots`, `lines` and `plain`; supported tones are `theme`, `warm` and `cool`. `/api/scene` returns the active `paper`, `gridBase` and resolved `paperPalette`.
 
 To update saved Draw viewport bookmarks, send `"bookmarks":[{"id":"view-1","name":"Overview","viewport":{"x":40,"y":60,"zoom":1.2}}]` with `positions: {}` (or alongside other edits). Up to 24 bookmarks are allowed, each with a unique ID, a non-empty name up to 64 characters and a finite viewport (`zoom > 0`). `/api/scene` includes `bookmarks`, `cameraTransitionMs`, `maxBookmarks`, `semanticZoom` thresholds and ephemeral `collaborators` presence entries.
+
+To collapse or expand Draw boundaries over HTTP, send `"collapsed":{"plat":true}` with `positions: {}` (or alongside other edits). Preview and save responses return updated `connections` (with proxied external links), `symbols`, `bounds` and a `visibility` map covering affected boundaries and descendants.
 
 Both writes and previews take `Content-Type: application/json` with a body like `{"revision":"<revision from GET>","positions":{"api":{"x":40,"y":80}}}`. Positions are absolute top-left coordinates in diagram units. Include each moved child explicitly. A stale revision returns `409`; fetch the current graph before reapplying changes. Unknown IDs and invalid moves reject the entire batch with `422`.
 

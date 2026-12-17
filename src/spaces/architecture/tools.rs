@@ -658,6 +658,8 @@ impl Architecture {
                     viewport.zoom,
                     detail,
                     0,
+                    0,
+                    None,
                     cx,
                 ))
                 .into_any_element();
@@ -706,6 +708,8 @@ impl Architecture {
                 viewport.zoom,
                 detail,
                 0,
+                0,
+                None,
                 cx,
             ))
             .into_any_element()
@@ -780,6 +784,8 @@ impl Architecture {
                                 z,
                                 detail,
                                 child_count,
+                                0,
+                                None,
                                 cx,
                             )),
                     )
@@ -976,6 +982,7 @@ pub(super) fn context(
         let s = state.read(cx);
         let multiple = s.nodes.iter().filter(|n| n.selected).count() > 1;
         let boundary = s.get_node(&id).is_some_and(|n| kind(n) == "Boundary");
+        let collapsed_mode = s.get_node(&id).is_some_and(|n| n.collapsed);
         return panel
             .when(multiple, |p| {
                 p.child(item(
@@ -990,12 +997,25 @@ pub(super) fn context(
                 ))
             })
             .when(!multiple && boundary, |p| {
+                let toggle_id = id.clone();
                 p.child(item(
                     "ungroup-selection",
                     "Ungroup",
                     "",
                     Box::new(move |s| {
                         s.ungroup(&id);
+                    }),
+                ))
+                .child(item(
+                    "toggle-boundary-collapse",
+                    if collapsed_mode {
+                        "Expand boundary"
+                    } else {
+                        "Collapse boundary"
+                    },
+                    "C",
+                    Box::new(move |s| {
+                        s.toggle_boundary_collapse(&toggle_id);
                     }),
                 ))
             })

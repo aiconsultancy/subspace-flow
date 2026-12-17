@@ -5,7 +5,7 @@ use crate::{
             CYCLE,
             brush::Appearance,
             eraser,
-            formats::{BASIC, card},
+            formats::{BASIC, card, kind},
             ink, notes, paint, palette, recognition,
         },
         mindmap,
@@ -28,7 +28,7 @@ pub fn highlight(diagram: &mut Diagram, id: &str) -> Option<Value> {
     let (x, y) = gpui_flow::edges::compute_edge_label_position(state, &state.edges[index])?;
     let center = state.viewport.screen_to_flow(x, y);
     let edge = &state.edges[index];
-    let endpoints = if crate::diagram::reconnectable(edge) {
+    let endpoints = if !state.is_edge_proxied(edge) && crate::diagram::reconnectable(edge) {
         let ((sx, sy), _, (tx, ty), _) = gpui_flow::edges::edge_endpoints(state, edge)?;
         Some(
             json!({"source":state.viewport.screen_to_flow(sx,sy),"target":state.viewport.screen_to_flow(tx,ty)}),
@@ -97,7 +97,9 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
     }
     for (i, n) in state.nodes.iter().enumerate() {
         let node = &mut graph["nodes"][i];
-        if n.hidden || node.get("asset").is_some() {
+        if (n.hidden && !state.has_collapsed_boundary_ancestor(n.id.as_str()))
+            || node.get("asset").is_some()
+        {
             continue;
         }
         let fragment = match diagram.board {
@@ -114,7 +116,16 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
                     node["appearance"] = json!(style);
                     node["resolved"] = json!(style.resolved(n));
                 }
-                paint::fragment(n, &diagram.assets)
+                if kind(n) == "Boundary" {
+                    let child_count = state.boundary_descendant_count(n.id.as_str());
+                    let proxy_count = state.boundary_proxy_edge_count(n.id.as_str());
+                    node["collapsed"] = json!(n.collapsed);
+                    node["childCount"] = json!(child_count);
+                    node["proxyCount"] = json!(proxy_count);
+                    paint::fragment_with_counts(n, &diagram.assets, child_count, proxy_count)
+                } else {
+                    paint::fragment(n, &diagram.assets)
+                }
             }
             Board::Mindmap => mindmap::render::node_svg_fragment(n, state, false),
             Board::Builder => {
@@ -148,12 +159,30 @@ pub fn symbols(diagram: &Diagram, indices: &[usize]) -> Value {
     let mut result = serde_json::Map::new();
     for &i in indices {
         let n = &diagram.state.nodes[i];
-        result.insert(
-            n.id.to_string(),
-            json!(symbol(n, paint::fragment(n, &diagram.assets))),
-        );
+        let fragment = if kind(n) == "Boundary" {
+            let child_count = diagram.state.boundary_descendant_count(n.id.as_str());
+            let proxy_count = diagram.state.boundary_proxy_edge_count(n.id.as_str());
+            paint::fragment_with_counts(n, &diagram.assets, child_count, proxy_count)
+        } else {
+            paint::fragment(n, &diagram.assets)
+        };
+        result.insert(n.id.to_string(), json!(symbol(n, fragment)));
     }
     Value::Object(result)
+}
+
+pub fn visibility(diagram: &Diagram) -> Value {
+    let state = &diagram.state;
+    let mut nodes = serde_json::Map::new();
+    for n in &state.nodes {
+        let mut info = json!({"hidden": n.hidden, "collapsed": n.collapsed});
+        if kind(n) == "Boundary" {
+            info["childCount"] = json!(state.boundary_descendant_count(n.id.as_str()));
+            info["proxyCount"] = json!(state.boundary_proxy_edge_count(n.id.as_str()));
+        }
+        nodes.insert(n.id.to_string(), info);
+    }
+    Value::Object(nodes)
 }
 
 fn symbol(n: &gpui_flow::FlowNode, fragment: String) -> String {

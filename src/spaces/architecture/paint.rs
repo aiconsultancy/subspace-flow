@@ -5,9 +5,10 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui_flow::{DetailLevel, FlowNode, FlowState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    component::{h_flex, v_flex},
+    component::{Colorize as _, Icon, h_flex, v_flex},
     *,
 };
+use subspace_framework::lucide::IconName;
 
 pub fn color(k: &str) -> u32 {
     match k {
@@ -165,12 +166,15 @@ pub(crate) fn boundary_child_count(nodes: &[FlowNode], boundary_id: &str) -> usi
         })
         .count()
 }
+#[allow(clippy::too_many_arguments)]
 pub fn node(
     n: &FlowNode,
     lib: &Library,
     zoom: f32,
     detail: DetailLevel,
     child_count: usize,
+    proxy_count: usize,
+    state: Option<Entity<FlowState>>,
     cx: &App,
 ) -> AnyElement {
     let t = flow_tokens(cx);
@@ -259,6 +263,153 @@ pub fn node(
         let stroke = n
             .stroke_color
             .unwrap_or_else(|| crate::flow_space::hsla_to_u32(t.muted));
+        if n.collapsed {
+            let active_ink = super::tools::active_ink(&t);
+            let accent_bar = match n.stroke_color {
+                Some(color) => rgb(color).into(),
+                None => t.accent.mix_oklab(t.fg_strong, 0.5),
+            };
+            let border_col = match n.stroke_color {
+                Some(color) => rgb(color).into(),
+                None => t.line,
+            };
+            let items_label = if child_count == 0 {
+                "Empty".to_owned()
+            } else {
+                format!(
+                    "{child_count} {}",
+                    if child_count == 1 { "item" } else { "items" }
+                )
+            };
+            let top = h_flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .w_full()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .min_w_0()
+                        .flex_1()
+                        .when_some(n.stroke_color, |row, color| {
+                            row.child(div().bg(rgb(color)).size(px(10. * z)).rounded_sm())
+                        })
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(13. * z))
+                                .line_height(px(17. * z))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.fg_strong)
+                                .child(n.label.lines().next().unwrap_or("").to_owned()),
+                        ),
+                )
+                .when_some(state, |row, state| {
+                    let node_id = n.id.to_string();
+                    row.child(
+                        div()
+                            .id(format!("boundary-toggle-{}", n.id))
+                            .role(Role::Button)
+                            .aria_label("Expand boundary")
+                            .focusable()
+                            .tab_stop(true)
+                            .size(px(22.))
+                            .flex_shrink_0()
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(t.button_on)
+                            .border_1()
+                            .border_color(t.accent)
+                            .cursor_pointer()
+                            .child(
+                                Icon::new(IconName::ChevronRight)
+                                    .size(px(12.))
+                                    .text_color(active_ink),
+                            )
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, _, cx| {
+                                state.update(cx, |s, cx| {
+                                    s.toggle_boundary_collapse(&node_id);
+                                    cx.notify();
+                                });
+                                cx.stop_propagation();
+                            }),
+                    )
+                });
+            let summary = h_flex()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded_full()
+                        .bg(t.button_hover)
+                        .border_1()
+                        .border_color(t.line)
+                        .text_size(px(10. * z.max(0.85)))
+                        .line_height(px(14. * z.max(0.85)))
+                        .text_color(t.muted)
+                        .flex_shrink_0()
+                        .child(items_label),
+                )
+                .when(proxy_count > 0, |row| {
+                    row.child(
+                        div()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded_full()
+                            .bg(t.button_on)
+                            .border_1()
+                            .border_color(t.accent)
+                            .text_size(px(10. * z.max(0.85)))
+                            .line_height(px(14. * z.max(0.85)))
+                            .text_color(t.accent.mix_oklab(t.fg_strong, 0.5))
+                            .flex_shrink_0()
+                            .child(format!(
+                                "{proxy_count} {}",
+                                if proxy_count == 1 { "link" } else { "links" }
+                            )),
+                    )
+                });
+            return v_flex()
+                .size_full()
+                .relative()
+                .overflow_hidden()
+                .rounded_lg()
+                .bg(t.surface)
+                .border_1()
+                .border_color(border_col)
+                .shadow_sm()
+                .when_some(n.stroke_color, |card, color| {
+                    card.child(div().absolute().inset_0().bg(rgba((color << 8) | 0x12)))
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .w(px(3.))
+                        .bg(accent_bar),
+                )
+                .child(
+                    v_flex()
+                        .pl(px(12.))
+                        .pr(px(8.))
+                        .py(px(8.))
+                        .gap_1()
+                        .justify_between()
+                        .size_full()
+                        .child(top)
+                        .child(summary),
+                )
+                .into_any_element();
+        }
         return base
             .when(!n.sketch && n.stroke_color.is_none(), |b| {
                 b.rounded_lg().border_1().border_color(rgb(stroke))
@@ -288,25 +439,69 @@ pub fn node(
             .text_color(t.fg)
             .child(
                 h_flex()
-                    .gap_2()
+                    .w_full()
                     .items_center()
-                    .when_some(n.stroke_color, |row, c| {
-                        row.child(div().bg(rgb(c)).size(px(10. * z)).rounded_sm())
-                    })
-                    .child(text)
-                    .when(system && child_count > 0, |row| {
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .flex_1()
+                            .when_some(n.stroke_color, |row, c| {
+                                row.child(div().bg(rgb(c)).size(px(10. * z)).rounded_sm())
+                            })
+                            .child(text)
+                            .when(system && child_count > 0, |row| {
+                                row.child(
+                                    div()
+                                        .px(px(5.0))
+                                        .rounded_full()
+                                        .bg(t.button_hover)
+                                        .border_1()
+                                        .border_color(t.line)
+                                        .text_size(px(10.0 * z.max(0.85)))
+                                        .line_height(px(14.0 * z.max(0.85)))
+                                        .text_color(t.muted)
+                                        .flex_shrink_0()
+                                        .child(child_count.to_string()),
+                                )
+                            }),
+                    )
+                    .when_some(state, |row, state| {
+                        let node_id = n.id.to_string();
                         row.child(
                             div()
-                                .px(px(5.0))
-                                .rounded_full()
-                                .bg(t.button_hover)
+                                .id(format!("boundary-toggle-{}", n.id))
+                                .role(Role::Button)
+                                .aria_label("Collapse boundary")
+                                .focusable()
+                                .tab_stop(true)
+                                .size(px(22.))
+                                .flex_shrink_0()
+                                .rounded_md()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(t.surface)
                                 .border_1()
                                 .border_color(t.line)
-                                .text_size(px(10.0 * z.max(0.85)))
-                                .line_height(px(14.0 * z.max(0.85)))
-                                .text_color(t.muted)
-                                .flex_shrink_0()
-                                .child(child_count.to_string()),
+                                .hover(|el| el.bg(t.button_hover))
+                                .cursor_pointer()
+                                .child(
+                                    Icon::new(IconName::ChevronDown)
+                                        .size(px(12.))
+                                        .text_color(t.muted),
+                                )
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(move |_, _, cx| {
+                                    state.update(cx, |s, cx| {
+                                        s.toggle_boundary_collapse(&node_id);
+                                        cx.notify();
+                                    });
+                                    cx.stop_propagation();
+                                }),
                         )
                     }),
             )
@@ -408,7 +603,14 @@ fn scope(w: f32, h: f32, stroke: u32, n: &FlowNode) -> String {
 }
 pub fn svg(state: &FlowState, lib: &Library) -> Result<String, String> {
     let data = STANDARD.encode(Drawing::snapshot(state, lib).encode()?);
-    let mut svg = state.export_svg_with_nodes(false, |n| Some(fragment(n, lib)));
+    let mut svg = state.export_svg_with_nodes(false, |n| {
+        Some(fragment_with_counts(
+            n,
+            lib,
+            state.boundary_descendant_count(n.id.as_str()),
+            state.boundary_proxy_edge_count(n.id.as_str()),
+        ))
+    });
     svg = svg.replace(
         "</svg>",
         &format!(r#"<metadata id="subspace-architecture">{data}</metadata></svg>"#),
@@ -417,6 +619,14 @@ pub fn svg(state: &FlowState, lib: &Library) -> Result<String, String> {
 }
 
 pub(crate) fn fragment(n: &FlowNode, lib: &Library) -> String {
+    fragment_with_counts(n, lib, 0, 0)
+}
+pub(crate) fn fragment_with_counts(
+    n: &FlowNode,
+    lib: &Library,
+    child_count: usize,
+    proxy_count: usize,
+) -> String {
     let (w, h) = n.dimensions();
     let (x, y) = (n.position.x, n.position.y);
     let k = kind(n);
@@ -424,6 +634,36 @@ pub(crate) fn fragment(n: &FlowNode, lib: &Library) -> String {
     let cx = w / 2.;
     let content = if !n.stroke_points.is_empty() {
         super::ink::render(n, 0x273449)
+    } else if k == "Boundary" && n.collapsed {
+        let stroke = n.stroke_color.unwrap_or(0x526479);
+        let has_stroke = n.stroke_color.is_some();
+        let summary = if child_count == 0 {
+            "Empty".to_owned()
+        } else {
+            let mut line = format!(
+                "{child_count} {}",
+                if child_count == 1 { "item" } else { "items" }
+            );
+            if proxy_count > 0 {
+                line.push_str(&format!(
+                    " · {proxy_count} {}",
+                    if proxy_count == 1 { "link" } else { "links" }
+                ));
+            }
+            line
+        };
+        let dot = if has_stroke {
+            format!(r##"<rect x="14" y="20" width="10" height="10" rx="2" fill="#{stroke:06x}"/>"##)
+        } else {
+            String::new()
+        };
+        let title_x = if has_stroke { 30 } else { 14 };
+        let card_w = (w - 1.).max(0.);
+        let card_h = (h - 1.).max(0.);
+        let bar_h = (h - 2.).max(0.);
+        format!(
+            r##"<rect x="0.5" y="0.5" width="{card_w}" height="{card_h}" rx="10" fill="#ffffff" stroke="#{stroke:06x}" stroke-width="1.5"/><rect x="0.5" y="0.5" width="{card_w}" height="{card_h}" rx="10" fill="#{stroke:06x}" fill-opacity="0.06"/><rect x="1" y="1" width="4" height="{bar_h}" rx="2" fill="#{stroke:06x}"/>{dot}<text x="{title_x}" y="30" text-anchor="start" font-size="13" font-weight="600" fill="#182230" data-detail="system">{text}</text><text x="14" y="58" text-anchor="start" font-size="11" fill="#526479" data-detail="service">{summary}</text>"##
+        )
     } else if k == "Boundary" {
         let stroke = n.stroke_color.unwrap_or(0x72859b);
         let frame = if n.sketch {

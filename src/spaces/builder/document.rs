@@ -221,6 +221,14 @@ fn validate_node(node: &FlowNode) -> Result<(), String> {
     {
         return Err("Node geometry is invalid".into());
     }
+    if let Some((expanded_width, expanded_height)) = node.expanded_size
+        && (!expanded_width.is_finite()
+            || expanded_width <= 0.0
+            || !expanded_height.is_finite()
+            || expanded_height <= 0.0)
+    {
+        return Err("Node expanded size must be finite and positive".into());
+    }
     let mut handles = HashSet::new();
     for handle in &node.handles {
         if let Some(id) = &handle.id
