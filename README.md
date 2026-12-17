@@ -34,7 +34,7 @@ Press **P** and draw a rectangle, diamond or ellipse. Close the loop and pause f
 
 In Select mode, drag across empty canvas to select several shapes. **Row** aligns their tops and spaces them evenly. Press **H** for the hand tool or hold **Space** to pan temporarily. **V** returns to Select.
 
-Drag a corner to resize both dimensions or a side grip to change one. Hold **Shift** to preserve proportions or **Option** to bypass alignment guides. Press **Escape** during a drag to cancel. Select a connector to edit its label, choose Straight, Elbow or Curve, toggle the arrowhead, or add a bend. Choosing a route clears manual bends.
+Drag a corner to resize both dimensions or a side grip to change one. Hold **Shift** to preserve proportions or **Option** to bypass alignment guides. Press **Escape** during a drag to cancel. Select a connector to edit its label, choose Straight, Elbow or Curve, toggle the arrowhead, or add a bend. Automatic Elbow routing detours cleanly around intermediate cards and collapsed boundaries as you move or resize shapes; manual bends always stay where you put them, and clearing bends or choosing Elbow restores automatic obstacle-aware routing.
 
 **Shapes** opens the C4, Visio and cloud libraries. Use the **Inspector** to change labels, colors, alignment and routing. **File → Export** offers SVG, Mermaid C4 and D2. The API board ID for Draw is `architecture`.
 
@@ -121,6 +121,8 @@ Click the top-right chevron button on a Draw **Boundary** (or select it and pres
 Press **⌘F** / **Ctrl+F** (or click **Find** in the header) to run the same meaning-based search locally in Chrome using the shared `search` taxonomy from `/api/scene`. Nodes, grouped `#lines` connectors and minimap overlays dim non-matches and highlight matches in amber and the active result in blue with zero extra network calls. Step through results with **Enter** / **⇧Enter**, **↓** / **↑** or **⌘G**, reveal hidden matches inside collapsed boundaries in one undoable edit with **Reveal** (or **⌘Enter**), and press **Escape** to clear search without leaving Focus mode.
 
 Press **⇧L** (or click **Layers** in the footer) to open the searchable layer tree in Chrome. Hide or show layers while preserving full vector symbols on unhide, lock or unlock layers with lock badges and edit guards, isolate a layer or boundary subtree without dirtying the file, reorder unlocked layers (`Back`, `Down`, `Up`, `Front`) and reparent nodes into or out of boundaries with Undo/Redo across saves and full desktop Draw round-trips.
+
+Automatic **Elbow** routing detours around intermediate cards and collapsed boundaries live in both desktop Draw and Chrome via the shared engine. Adding or dragging manual bends pins the route to your exact points even when obstacles move nearby, and clicking **Clear bend** (or **Elbow**) restores live obstacle-aware routing.
 
 In Draw, choose **Rectangle (R)**, **Diamond (D)**, **Ellipse (O)** or **Triangle (Y)**. Click to place a shape or drag to size it. Hold **Shift** for equal sides. The tool returns to Select after placement. Press **V** to switch back or **Escape** to cancel a drag.
 

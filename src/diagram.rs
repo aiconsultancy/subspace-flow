@@ -3826,4 +3826,94 @@ Handles orders",
         assert!(outer.dimensions().0 >= 500. + 180. + 24.);
         assert!(outer.dimensions().1 >= 260. + 120. + 24.);
     }
+
+    #[test]
+    fn obstacle_aware_routing_detours_respects_manual_bends_and_keeps_insertion() {
+        let mut a = card("a", "Orders API", "Container").size(160., 80.);
+        a.position = FlowPoint::new(0., 100.);
+        let mut b = card("b", "Orders DB", "ContainerDb").size(160., 80.);
+        b.position = FlowPoint::new(260., 100.);
+        let mut c = card("c", "Stripe API", "System_Ext").size(160., 80.);
+        c.position = FlowPoint::new(520., 100.);
+        let mut edge = gpui_flow::FlowEdge::new("e1", "a", "c").label("Charge");
+        crate::spaces::architecture::formats::connector(&mut edge);
+        let mut diagram = diagram_with(vec![a, b, c], vec![edge]);
+
+        // Automatic SmoothStep route must detour above or below intermediate card `b` (y: 100..180).
+        let bounds = gpui_flow::edges::edge_world_bounds(&diagram.state, &diagram.state.edges[0])
+            .expect("edge bounds");
+        assert!(
+            bounds.min_y < 95. || bounds.max_y > 185.,
+            "expected obstacle-aware detour around middle card, got y={}..{}",
+            bounds.min_y,
+            bounds.max_y
+        );
+        let svg_auto = crate::web::scene::connections(&diagram);
+        assert!(svg_auto.contains("data-edge-id=\"e1\""));
+        // Center of middle card must NOT hit the detoured connector.
+        assert_eq!(
+            gpui_flow::edges::hit_test_edges(&diagram.state, 340., 140., 6.),
+            None
+        );
+
+        // Adding a manual bend through (340, 140) must be respected verbatim.
+        let bend_layout: Layout = serde_json::from_value(json!({
+            "revision": "test",
+            "positions": {},
+            "edge_routes": {
+                "e1": {
+                    "edge_type": {"SmoothStep": {"border_radius": 8.0, "offset": 18.0}},
+                    "waypoints": [{"x": 340.0, "y": 140.0}]
+                }
+            }
+        }))
+        .unwrap();
+        diagram.apply_layout(bend_layout).unwrap();
+        assert_eq!(
+            gpui_flow::edges::hit_test_edges(&diagram.state, 340., 140., 4.),
+            Some("e1".into())
+        );
+        let svg_manual = crate::web::scene::connections(&diagram);
+        assert!(
+            svg_manual.contains("L 340 140"),
+            "manual waypoint must remain verbatim in SVG: {svg_manual}"
+        );
+
+        // Clearing manual bends restores obstacle avoidance immediately.
+        let clear_layout: Layout = serde_json::from_value(json!({
+            "revision": "test",
+            "positions": {},
+            "edge_routes": {
+                "e1": {
+                    "edge_type": {"SmoothStep": {"border_radius": 8.0, "offset": 18.0}},
+                    "waypoints": []
+                }
+            }
+        }))
+        .unwrap();
+        diagram.apply_layout(clear_layout).unwrap();
+        assert_eq!(
+            gpui_flow::edges::hit_test_edges(&diagram.state, 340., 140., 6.),
+            None
+        );
+
+        // Dragging an eligible standalone basic shape onto a direct connector must still
+        // detect insertion cleanly (obstacle avoidance ignores the dragged candidate).
+        let mut s1 = card("s1", "Start", "rectangle").size(140., 70.);
+        s1.position = FlowPoint::new(0., 360.);
+        let mut s2 = card("s2", "End", "rectangle").size(140., 70.);
+        s2.position = FlowPoint::new(420., 360.);
+        let mut mid = card("mid", "Check", "diamond").size(120., 70.);
+        mid.position = FlowPoint::new(220., 360.);
+        let mut link = gpui_flow::FlowEdge::new("e2", "s1", "s2").label("Next");
+        crate::spaces::architecture::formats::connector(&mut link);
+        let mut insert_diagram = diagram_with(vec![s1, s2, mid], vec![link]);
+        let probe: crate::spaces::architecture::insertion::Probe =
+            serde_json::from_value(json!({"node": "mid", "zoom": 1.0})).unwrap();
+        let preview = probe.preview(&mut insert_diagram.state);
+        assert!(
+            preview.is_some(),
+            "insertion probe must still hit connector through dragged candidate"
+        );
+    }
 }

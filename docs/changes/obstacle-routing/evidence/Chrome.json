@@ -1,0 +1,1 @@
+{"title":"Obstacle-aware routing in Chrome","panels":[{"image":"Chrome-before.png","label":"Before (connectors slice across intermediate cards)"},{"image":"Chrome-after.png","label":"After (rounded orthogonal detours clear every obstacle)"}]}

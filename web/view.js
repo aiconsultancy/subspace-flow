@@ -4024,6 +4024,9 @@ function showRoute() {
       : waypoints.length
         ? "Clear bend"
         : "+ Bend";
+  $("bend").title = waypoints.length
+    ? "Clear manual bends and restore automatic obstacle-aware routing"
+    : "Add a manual bend point";
   for (const button of routes) {
     button.disabled = saving || conflict;
     button.setAttribute(
@@ -4032,7 +4035,9 @@ function showRoute() {
     );
     button.title = waypoints.length
       ? "Replace manual bends"
-      : `Use ${button.dataset.route} routing`;
+      : button.dataset.route === "Elbow"
+        ? "Use obstacle-aware Elbow routing"
+        : `Use ${button.dataset.route} routing`;
   }
 }
 

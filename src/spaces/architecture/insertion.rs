@@ -82,7 +82,13 @@ fn plan_at_zoom(s: &FlowState, n: &FlowNode, zoom: f32) -> Option<Plan> {
     let p = n.position;
     let mid = FlowPoint::new(p.x + w / 2., p.y + h / 2.);
     let (x, y) = s.viewport.flow_to_screen(mid);
-    let id = gpui_flow::edges::hit_test_edges(s, x, y, 10. * s.viewport.zoom / zoom)?;
+    let id = gpui_flow::edges::hit_test_edges_ignoring(
+        s,
+        x,
+        y,
+        10. * s.viewport.zoom / zoom,
+        Some(&n.id),
+    )?;
     let edge = s.edges.iter().position(|e| e.id == id)?;
     let e = &s.edges[edge];
     if !e.deletable
