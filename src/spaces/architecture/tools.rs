@@ -1,40 +1,56 @@
 use super::*;
 use crate::flow_space::menu_row;
 use gpui_flow::{Connection, ContextMenuState, EdgeType, MarkerType};
-use gpui_kit::component::menu::PopupMenuItem;
-use subspace_framework::dashboard::{action, anchored};
+use gpui_kit::component::{Colorize as _, Icon, menu::PopupMenuItem, tooltip::Tooltip};
+use subspace_framework::dashboard::{Tokens, action, anchored};
 
-const TOOLS: &[(&str, IconName, &str, &str)] = &[
-    ("select", IconName::MousePointer2, "v", "Select · V / Esc"),
-    ("hand", IconName::Hand, "h", "Pan · H or hold Space"),
-    ("rectangle", IconName::Square, "r", "Rectangle · R"),
-    ("diamond", IconName::Diamond, "d", "Diamond · D"),
-    ("ellipse", IconName::Circle, "o", "Ellipse · O"),
-    ("triangle", IconName::Triangle, "y", "Triangle · Y"),
-    (
-        "arrow",
-        IconName::ArrowRight,
-        "a",
-        "Connect shapes with an arrow · A",
-    ),
-    (
-        "line",
-        IconName::Minus,
-        "l",
-        "Connect shapes with a line · L",
-    ),
-    ("text", IconName::Type, "t", "Text · T"),
-    ("pencil", IconName::Pencil, "p", "Pencil · P"),
-    (
-        "eraser",
-        IconName::Eraser,
-        "e",
-        "Erase ink and connections · E",
-    ),
+const TOOL_GROUPS: &[&[(&str, IconName, &str, &str)]] = &[
+    &[
+        ("select", IconName::MousePointer2, "v", "Select · V / Esc"),
+        ("hand", IconName::Hand, "h", "Pan · H or hold Space"),
+    ],
+    &[
+        ("rectangle", IconName::Square, "r", "Rectangle · R"),
+        ("diamond", IconName::Diamond, "d", "Diamond · D"),
+        ("ellipse", IconName::Circle, "o", "Ellipse · O"),
+        ("triangle", IconName::Triangle, "y", "Triangle · Y"),
+    ],
+    &[
+        (
+            "arrow",
+            IconName::ArrowRight,
+            "a",
+            "Connect shapes with an arrow · A",
+        ),
+        (
+            "line",
+            IconName::Minus,
+            "l",
+            "Connect shapes with a line · L",
+        ),
+    ],
+    &[
+        ("text", IconName::Type, "t", "Text · T"),
+        ("pencil", IconName::Pencil, "p", "Pencil · P"),
+        (
+            "eraser",
+            IconName::Eraser,
+            "e",
+            "Erase ink and connections · E",
+        ),
+    ],
 ];
 
 pub(super) fn shortcut(key: &str) -> Option<&'static str> {
-    TOOLS.iter().find(|t| t.2 == key).map(|t| t.0)
+    TOOL_GROUPS
+        .iter()
+        .flat_map(|group| group.iter())
+        .find(|t| t.2 == key)
+        .map(|t| t.0)
+}
+
+pub(super) fn active_ink(t: &Tokens) -> Hsla {
+    t.accent.mix_oklab(t.fg_strong, 0.5)
 }
 
 pub(super) fn arrange_all(s: &mut FlowState) {
@@ -211,6 +227,44 @@ fn connect_and_remove_a_link_without_losing_either_box() {
     assert_eq!(s.edges[0].marker_end, MarkerType::ArrowClosed);
 }
 
+#[cfg(test)]
+#[core::prelude::v1::test]
+fn tool_groups_cover_every_tool_and_shortcut_uniquely() {
+    assert_eq!(TOOL_GROUPS.len(), 4);
+    let mut ids = std::collections::HashSet::new();
+    let mut keys = std::collections::HashSet::new();
+    let mut count = 0;
+    for (index, group) in TOOL_GROUPS.iter().enumerate() {
+        assert!(!group.is_empty(), "group {index} should not be empty");
+        for &(id, _, key, tip) in group.iter() {
+            assert!(!tip.is_empty());
+            assert!(ids.insert(id), "duplicate tool id {id}");
+            assert!(keys.insert(key), "duplicate shortcut {key}");
+            assert_eq!(shortcut(key), Some(id));
+            count += 1;
+        }
+    }
+    assert_eq!(count, 11);
+    for (key, id) in [
+        ("v", "select"),
+        ("h", "hand"),
+        ("r", "rectangle"),
+        ("d", "diamond"),
+        ("o", "ellipse"),
+        ("y", "triangle"),
+        ("a", "arrow"),
+        ("l", "line"),
+        ("t", "text"),
+        ("p", "pencil"),
+        ("e", "eraser"),
+    ] {
+        assert_eq!(shortcut(key), Some(id));
+    }
+    for unknown in ["", "z", "q", "V", "escape"] {
+        assert_eq!(shortcut(unknown), None);
+    }
+}
+
 impl Architecture {
     pub(super) fn end_pan(&self, cx: &mut Context<Self>) {
         self.core.state.update(cx, |st, cx| {
@@ -254,36 +308,83 @@ impl Architecture {
             .into_any_element()
     }
     pub(super) fn tools(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        TOOLS
-            .iter()
-            .map(|&(id, icon, key, tip)| {
-                let t = flow_tokens(cx);
-                let active = self.tool == id;
-                v_flex()
+        let t = flow_tokens(cx);
+        let ink = active_ink(&t);
+        let mut elements = Vec::with_capacity(TOOL_GROUPS.len() * 2 - 1);
+        for (index, group) in TOOL_GROUPS.iter().enumerate() {
+            if index > 0 {
+                elements.push(
+                    div()
+                        .w(px(1.))
+                        .h(px(20.))
+                        .mx(px(4.))
+                        .bg(t.line)
+                        .into_any_element(),
+                );
+            }
+            elements.push(
+                h_flex()
                     .items_center()
-                    .w(px(36.))
-                    .rounded_md()
-                    .bg(if active { t.button_on } else { t.surface })
-                    .child(
-                        action::toolbar_button(id, icon, tip, (action::Intent::Neutral, false), cx)
-                            .latched(self.tool == id)
-                            .on_click(cx.listener(move |s, _, w, cx| s.select_tool(id, w, cx))),
-                    )
-                    .child(
-                        div()
-                            .id(key)
+                    .gap(px(2.))
+                    .children(group.iter().map(|&(id, icon, key, tip)| {
+                        let active = self.tool == id;
+                        v_flex()
+                            .id(id)
+                            .role(Role::Button)
+                            .aria_label(tip)
+                            .focusable()
+                            .tab_stop(true)
                             .cursor_pointer()
-                            .w_full()
-                            .text_center()
-                            .text_size(px(10.))
-                            .line_height(px(14.))
-                            .text_color(if active { t.accent } else { t.muted })
-                            .child(key.to_uppercase())
-                            .on_click(cx.listener(move |s, _, w, cx| s.select_tool(id, w, cx))),
-                    )
-                    .into_any_element()
-            })
-            .collect()
+                            .items_center()
+                            .justify_center()
+                            .w(px(34.))
+                            .h(px(38.))
+                            .rounded_lg()
+                            .gap(px(2.))
+                            .border_1()
+                            .border_color(if active {
+                                t.accent.opacity(0.65)
+                            } else {
+                                transparent_black()
+                            })
+                            .bg(if active {
+                                t.button_on
+                            } else {
+                                transparent_black()
+                            })
+                            .hover(move |el| {
+                                if active {
+                                    el.bg(t.button_on)
+                                } else {
+                                    el.bg(t.button_hover)
+                                }
+                            })
+                            .active(move |el| el.bg(t.button_on))
+                            .focus_visible(move |el| el.border_color(t.fg_strong))
+                            .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+                            .child(Icon::new(icon).size(px(15.)).text_color(if active {
+                                ink
+                            } else {
+                                t.fg_strong
+                            }))
+                            .child(
+                                div()
+                                    .text_size(px(9.5))
+                                    .line_height(px(11.))
+                                    .font_weight(if active {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(if active { ink } else { t.muted })
+                                    .child(key.to_uppercase()),
+                            )
+                            .on_click(cx.listener(move |s, _, w, cx| s.select_tool(id, w, cx)))
+                    }))
+                    .into_any_element(),
+            );
+        }
+        elements
     }
     pub(super) fn select_tool(
         &mut self,

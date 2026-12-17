@@ -1,6 +1,7 @@
+use super::tools::active_ink;
 use super::*;
 use gpui_flow::{EdgeType, FlowEdge, MarkerType};
-use subspace_framework::dashboard::action::{self, Intent};
+use gpui_kit::component::{Icon, tooltip::Tooltip};
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -131,23 +132,60 @@ impl Architecture {
 
     pub(super) fn dock(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = flow_tokens(cx);
-        let pin = action::toolbar_button(
-            "pin-tool",
-            if self.keep_tool {
-                IconName::Lock
+        let ink = active_ink(&t);
+        let locked = self.keep_tool;
+        let pin_tip = if locked {
+            "Tool locked · Click to unlock"
+        } else {
+            "Keep drawing with the selected tool"
+        };
+        let pin = h_flex()
+            .id("pin-tool")
+            .role(Role::Button)
+            .aria_label(pin_tip)
+            .focusable()
+            .tab_stop(true)
+            .cursor_pointer()
+            .items_center()
+            .justify_center()
+            .w(px(30.))
+            .h(px(38.))
+            .rounded_lg()
+            .border_1()
+            .border_color(if locked {
+                t.accent.opacity(0.65)
             } else {
-                IconName::LockOpen
-            },
-            "Keep drawing with the selected tool",
-            (Intent::Neutral, false),
-            cx,
-        )
-        .latched(self.keep_tool)
-        .on_click(cx.listener(|s, _, w, cx| {
-            s.keep_tool = !s.keep_tool;
-            w.focus(&s.core.flow.focus_handle(cx), cx);
-            cx.notify();
-        }));
+                transparent_black()
+            })
+            .bg(if locked {
+                t.button_on
+            } else {
+                transparent_black()
+            })
+            .hover(move |el| {
+                if locked {
+                    el.bg(t.button_on)
+                } else {
+                    el.bg(t.button_hover)
+                }
+            })
+            .active(move |el| el.bg(t.button_on))
+            .focus_visible(move |el| el.border_color(t.fg_strong))
+            .tooltip(move |w, cx| Tooltip::new(pin_tip).build(w, cx))
+            .child(
+                Icon::new(if locked {
+                    IconName::Lock
+                } else {
+                    IconName::LockOpen
+                })
+                .size(px(15.))
+                .text_color(if locked { ink } else { t.muted }),
+            )
+            .on_click(cx.listener(|s, _, w, cx| {
+                s.keep_tool = !s.keep_tool;
+                w.focus(&s.core.flow.focus_handle(cx), cx);
+                cx.notify();
+            }));
         h_flex()
             .absolute()
             .top(px(16.))
@@ -158,15 +196,16 @@ impl Architecture {
                 h_flex()
                     .id("tool-strip")
                     .occlude()
+                    .items_center()
                     .bg(t.surface)
                     .rounded_xl()
                     .border_1()
                     .border_color(t.line)
                     .shadow_md()
-                    .p_1()
-                    .gap_1()
+                    .px(px(6.))
+                    .py(px(4.))
                     .children(self.tools(cx))
-                    .child(div().w(px(1.)).h(px(24.)).bg(t.line))
+                    .child(div().w(px(1.)).h(px(20.)).mx(px(4.)).bg(t.line))
                     .child(pin),
             )
             .into_any_element()

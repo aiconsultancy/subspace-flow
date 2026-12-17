@@ -236,11 +236,6 @@ main:focus-visible {
 #tools {
   top: 12px;
 }
-#tools:not([hidden]) {
-  display: flex;
-  gap: 2px;
-  max-width: calc(100% - 12px);
-}
 #route,
 #format {
   bottom: 12px;
@@ -449,31 +444,6 @@ main:focus-visible {
     height: 21px;
   }
 }
-#tools svg {
-  stroke-linecap: round;
-}
-#tools button {
-  padding: 5px 10px;
-  color: #526479;
-  font-size: 10px;
-}
-@media (max-width: 420px) {
-  #tools:not([hidden]) {
-    gap: 1px;
-  }
-  #tools button {
-    padding: 5px 4px;
-  }
-}
-@media (max-width: 360px) {
-  #tools button {
-    padding: 5px 4px;
-  }
-  #tools svg {
-    width: 18px;
-    height: 18px;
-  }
-}
 #shape-picker {
   position: fixed;
   inset: auto;
@@ -515,9 +485,92 @@ main:focus-visible {
   stroke-width: 1.8;
   stroke-linejoin: round;
 }
+#tools:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 6px;
+  border-radius: 12px;
+  max-width: calc(100% - 12px);
+}
+.tool-sep {
+  width: 1px;
+  height: 22px;
+  background: var(--line);
+  margin-inline: 4px;
+  flex-shrink: 0;
+}
+#tools svg {
+  margin-bottom: 0;
+  stroke-linecap: round;
+}
+#tools button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 38px;
+  padding: 5px 6px;
+  border-radius: 8px;
+  color: #526479;
+  font-size: 10px;
+  line-height: 1.1;
+  font-weight: 500;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+#tools button:enabled:hover {
+  background: #eef5f7;
+  color: #21344b;
+}
 #tools button[aria-pressed="true"] {
   background: #d7f4ed;
   color: var(--accent);
+  border-color: #93cfc3;
+  font-weight: 700;
+}
+#tools button[aria-pressed="true"]:enabled:hover {
+  background: #c6ede4;
+  border-color: #7cc4b5;
+}
+#tools button[aria-pressed="true"] svg {
+  stroke-width: 2;
+}
+@media (max-width: 460px) {
+  #tools:not([hidden]) {
+    padding: 4px;
+    gap: 1px;
+  }
+  #tools button {
+    min-width: 0;
+    padding: 5px 4px;
+  }
+  .tool-sep {
+    height: 18px;
+    margin-inline: 2px;
+  }
+}
+@media (max-width: 360px) {
+  #tools button {
+    padding: 4px 3px;
+    border-radius: 6px;
+  }
+  #tools svg {
+    width: 18px;
+    height: 18px;
+  }
+  .tool-sep {
+    height: 16px;
+    margin-inline: 1px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #tools button {
+    transition: none;
+  }
 }
 main.drawing,
 main.drawing .node {
