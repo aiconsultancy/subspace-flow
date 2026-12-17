@@ -334,6 +334,17 @@ function snapshot(nodes) {
   }));
 }
 
+const markerNames = {
+  None: "None",
+  ArrowClosed: "Arrow",
+  ArrowOpen: "Open",
+  Diamond: "Diamond",
+};
+function nextMarker(current) {
+  const list = graph.markers ?? ["None", "ArrowClosed", "ArrowOpen", "Diamond"];
+  return list[(list.indexOf(current) + 1) % list.length];
+}
+
 function changes() {
   const added = new Set(graph.nodes);
   const remove_nodes = [];
@@ -367,6 +378,8 @@ function changes() {
   const edge_labels = Object.create(null),
     endpoints = Object.create(null),
     end_markers = Object.create(null),
+    start_markers = Object.create(null),
+    dashes = Object.create(null),
     edge_routes = Object.create(null);
   for (const [index, edge] of graph.edges.entries()) {
     const { id, source, target, label } = edge;
@@ -380,6 +393,17 @@ function changes() {
     const marker = edge.marker_end ?? graph.arrowHead;
     if (marker !== (before?.marker_end ?? graph.arrowHead))
       end_markers[id] = marker;
+    const startMarker = edge.marker_start ?? "None";
+    if (startMarker !== (before?.marker_start ?? "None"))
+      start_markers[id] = startMarker;
+    const baseDashed = before
+      ? Boolean(before.dashed)
+      : Boolean(
+          edge.inherit &&
+            graph.edges.find((e) => e.id === edge.inherit)?.dashed,
+        );
+    const dashed = Boolean(edge.dashed);
+    if (dashed !== baseDashed) dashes[id] = dashed;
     if ((label ?? "") !== (before?.label ?? "")) edge_labels[id] = label ?? "";
     const previous = before?.route ?? straight;
     const route = routeOf(edge);
@@ -403,6 +427,8 @@ function changes() {
     edge_labels,
     endpoints,
     end_markers,
+    start_markers,
+    dashes,
     edge_routes,
     remove_edges,
     restore_edges,
@@ -424,7 +450,9 @@ function rememberEdges() {
         source: e.source,
         target: e.target,
         label: e.label,
+        marker_start: e.marker_start ?? "None",
         marker_end: e.marker_end,
+        dashed: Boolean(e.dashed),
         route: routeOf(e),
       },
     ]),
@@ -1165,12 +1193,32 @@ function editingBlocked() {
   return editor || saving || drag || conflict;
 }
 $("edge-label").onclick = editConnector;
+$("dashed").onclick = () => {
+  if (!selectedEdge || editingBlocked()) return;
+  const { link } = selectedEdge;
+  undo.push({ link, previous: { dashed: Boolean(link.dashed) } });
+  redo.length = 0;
+  link.dashed = !link.dashed;
+  controls();
+  preview();
+};
+$("marker-start").onclick = () => {
+  if (!selectedEdge || editingBlocked()) return;
+  const { link } = selectedEdge;
+  const current = link.marker_start ?? "None";
+  undo.push({ link, previous: { marker_start: current } });
+  redo.length = 0;
+  link.marker_start = nextMarker(current);
+  controls();
+  preview();
+};
 $("arrowhead").onclick = () => {
   if (!selectedEdge || editingBlocked()) return;
   const { link } = selectedEdge;
-  undo.push({ link, previous: { marker_end: link.marker_end } });
+  const current = link.marker_end ?? graph.arrowHead;
+  undo.push({ link, previous: { marker_end: current } });
   redo.length = 0;
-  link.marker_end = link.marker_end === "None" ? graph.arrowHead : "None";
+  link.marker_end = nextMarker(current);
   controls();
   preview();
 };
@@ -1279,11 +1327,27 @@ function showRoute() {
         ? "Elbow"
         : "Curve";
   $("edge-label").disabled = saving || conflict;
+  const dashedButton = $("dashed");
+  const isDashed = Boolean(selectedEdge.link.dashed);
+  dashedButton.disabled = saving || conflict;
+  dashedButton.setAttribute("aria-pressed", String(isDashed));
+  dashedButton.title = isDashed ? "Use solid line" : "Use dashed line";
+  const startButton = $("marker-start");
+  const start = selectedEdge.link.marker_start ?? "None";
+  const nextStart = nextMarker(start);
+  startButton.disabled = saving || conflict;
+  startButton.setAttribute("aria-pressed", String(start !== "None"));
+  startButton.textContent = "Start: " + (markerNames[start] ?? start);
+  startButton.title =
+    "Cycle source marker (next: " + (markerNames[nextStart] ?? nextStart) + ")";
   const arrow = $("arrowhead");
-  const marked = selectedEdge.link.marker_end !== "None";
+  const end = selectedEdge.link.marker_end ?? graph.arrowHead;
+  const nextEnd = nextMarker(end);
   arrow.disabled = saving || conflict;
-  arrow.setAttribute("aria-pressed", String(marked));
-  arrow.title = marked ? "Remove target marker" : "Add target arrowhead";
+  arrow.setAttribute("aria-pressed", String(end !== "None"));
+  arrow.textContent = "End: " + (markerNames[end] ?? end);
+  arrow.title =
+    "Cycle target marker (next: " + (markerNames[nextEnd] ?? nextEnd) + ")";
   $("bend").disabled = saving || conflict;
   $("bend").textContent =
     waypoints.length > 1

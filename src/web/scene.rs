@@ -56,6 +56,7 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
             "close":recognition::CLOSE,"minSamples":recognition::MIN_SAMPLES});
         graph["bendOffset"] = json!(crate::flow_space::BEND_OFFSET_PX);
         graph["arrowHead"] = json!(crate::flow_space::ARROW_HEAD);
+        graph["markers"] = json!(crate::flow_space::MARKER_CYCLE);
         graph["routes"] = json!({"Straight":gpui_flow::EdgeType::Straight,"Elbow":crate::flow_space::ELBOW,"Curve":gpui_flow::EdgeType::SimpleBezier});
         graph["palette"] = palette::browser_palette(state);
         let sketch = state.nodes.is_empty() || crate::sketch::active(state);

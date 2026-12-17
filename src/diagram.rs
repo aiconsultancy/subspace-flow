@@ -91,6 +91,10 @@ pub struct Layout {
     #[serde(default)]
     end_markers: HashMap<String, gpui_flow::MarkerType>,
     #[serde(default)]
+    start_markers: HashMap<String, gpui_flow::MarkerType>,
+    #[serde(default)]
+    dashes: HashMap<String, bool>,
+    #[serde(default)]
     endpoints: HashMap<String, Endpoints>,
     pub focus_edge: Option<String>,
     pub pick_edge: Option<EdgePick>,
@@ -516,6 +520,8 @@ impl Diagram {
             || !layout.edge_labels.is_empty()
             || !layout.edge_routes.is_empty()
             || !layout.end_markers.is_empty()
+            || !layout.start_markers.is_empty()
+            || !layout.dashes.is_empty()
             || !layout.endpoints.is_empty()
         {
             if self.board != Board::Architecture
@@ -535,6 +541,8 @@ impl Diagram {
                 let mut labels = std::mem::take(&mut layout.edge_labels);
                 let mut routes = std::mem::take(&mut layout.edge_routes);
                 let mut markers = std::mem::take(&mut layout.end_markers);
+                let mut start_markers = std::mem::take(&mut layout.start_markers);
+                let mut dashes = std::mem::take(&mut layout.dashes);
                 let mut endpoints = std::mem::take(&mut layout.endpoints);
                 let mut unplaced: HashSet<_> =
                     layout.add_nodes.iter().map(|n| n.id.clone()).collect();
@@ -651,6 +659,12 @@ impl Diagram {
                     if let Some(marker) = markers.remove(edge.id.as_ref()) {
                         edge.marker_end = marker;
                     }
+                    if let Some(marker) = start_markers.remove(edge.id.as_ref()) {
+                        edge.marker_start = marker;
+                    }
+                    if let Some(dashed) = dashes.remove(edge.id.as_ref()) {
+                        edge.dashed = dashed;
+                    }
                     if let Some(route) = routes.remove(edge.id.as_ref()) {
                         if !route.valid() {
                             return Err("Invalid connector route".into());
@@ -665,7 +679,12 @@ impl Diagram {
                         edge.label = (!text.trim().is_empty()).then_some(text.into());
                     }
                 }
-                if !labels.is_empty() || !routes.is_empty() || !markers.is_empty() {
+                if !labels.is_empty()
+                    || !routes.is_empty()
+                    || !markers.is_empty()
+                    || !start_markers.is_empty()
+                    || !dashes.is_empty()
+                {
                     return Err("Unknown connector".into());
                 }
                 Ok(changed)
@@ -2013,5 +2032,189 @@ mod tests {
         assert_eq!(d.state.nodes[2].z_index, 1);
         assert!(!d.state.nodes[2].sketch);
         assert!(d.state.nodes[2].selected);
+    }
+
+    #[test]
+    fn dashes_and_markers_apply_to_existing_and_new_edges_preserving_edits() {
+        let link = gpui_flow::FlowEdge::new("link", "a", "b")
+            .label("Approved")
+            .waypoints(vec![FlowPoint::new(150., -40.)]);
+        let mut diagram = diagram_with(vec![shape("a", 0., 0.), shape("b", 300., 0.)], vec![link]);
+        let original = diagram.state.edges[0].clone();
+        let batch: Layout = serde_json::from_value(json!({
+            "revision":"test",
+            "positions":{"a":{"x":20,"y":30}},
+            "add_nodes":[{"id":"web-c","kind":"rectangle","position":{"x":600,"y":0},"size":[160,88],"text":"Next","sketch":true}],
+            "add_edges":[{"id":"arrow-1","source":"b","target":"web-c"}],
+            "edge_labels":{"arrow-1":"Follow-up"},
+            "edge_routes":{"arrow-1":{"edge_type":crate::flow_space::ELBOW,"waypoints":[{"x":520,"y":-30}]}},
+            "start_markers":{"link":"Diamond","arrow-1":"ArrowOpen"},
+            "end_markers":{"link":"ArrowOpen","arrow-1":"Diamond"},
+            "dashes":{"link":true,"arrow-1":true}
+        }))
+        .unwrap();
+        diagram.apply_layout(batch).unwrap();
+        let index = |diagram: &Diagram, id: &str| {
+            diagram
+                .state
+                .edges
+                .iter()
+                .position(|e| e.id.as_ref() == id)
+                .unwrap()
+        };
+        let link = &diagram.state.edges[index(&diagram, "link")];
+        assert_eq!(link.label.as_deref(), Some("Approved"));
+        assert_eq!(link.waypoints, vec![FlowPoint::new(150., -40.)]);
+        assert_eq!(link.edge_type, original.edge_type);
+        assert_eq!(link.color, original.color);
+        assert_eq!(link.stroke_width, original.stroke_width);
+        assert_eq!(link.marker_start, gpui_flow::MarkerType::Diamond);
+        assert_eq!(link.marker_end, gpui_flow::MarkerType::ArrowOpen);
+        assert!(link.dashed);
+        let added = &diagram.state.edges[index(&diagram, "arrow-1")];
+        assert_eq!(added.label.as_deref(), Some("Follow-up"));
+        assert_eq!(added.waypoints, vec![FlowPoint::new(520., -30.)]);
+        assert_eq!(added.edge_type, crate::flow_space::ELBOW);
+        assert_eq!(added.marker_start, gpui_flow::MarkerType::ArrowOpen);
+        assert_eq!(added.marker_end, gpui_flow::MarkerType::Diamond);
+        assert!(added.dashed);
+        assert_eq!(
+            diagram.state.get_node(&"a".into()).unwrap().position,
+            FlowPoint::new(20., 30.)
+        );
+
+        for marker in [
+            gpui_flow::MarkerType::Diamond,
+            gpui_flow::MarkerType::ArrowOpen,
+            gpui_flow::MarkerType::ArrowClosed,
+            gpui_flow::MarkerType::None,
+        ] {
+            let edit: Layout = serde_json::from_value(json!({
+                "revision":"test",
+                "positions":{},
+                "start_markers":{"link":marker,"arrow-1":marker},
+                "end_markers":{"link":marker,"arrow-1":marker},
+                "dashes":{"link":false,"arrow-1":false}
+            }))
+            .unwrap();
+            diagram.apply_layout(edit).unwrap();
+            for id in ["link", "arrow-1"] {
+                let edge = &diagram.state.edges[index(&diagram, id)];
+                assert_eq!(edge.marker_start, marker, "{id} start");
+                assert_eq!(edge.marker_end, marker, "{id} end");
+                assert!(!edge.dashed, "{id} dashed");
+            }
+            let link = &diagram.state.edges[index(&diagram, "link")];
+            assert_eq!(link.label.as_deref(), Some("Approved"));
+            assert_eq!(link.waypoints, vec![FlowPoint::new(150., -40.)]);
+            assert_eq!(link.edge_type, original.edge_type);
+            let added = &diagram.state.edges[index(&diagram, "arrow-1")];
+            assert_eq!(added.label.as_deref(), Some("Follow-up"));
+            assert_eq!(added.waypoints, vec![FlowPoint::new(520., -30.)]);
+            assert_eq!(added.edge_type, crate::flow_space::ELBOW);
+        }
+    }
+
+    #[test]
+    fn invalid_dash_and_start_marker_references_roll_back_the_whole_batch() {
+        let edges = vec![
+            gpui_flow::FlowEdge::new("link", "a", "b").label("Keep"),
+            gpui_flow::FlowEdge::new("locked", "b", "c"),
+        ];
+        let mut diagram = diagram_with(
+            vec![
+                shape("a", 0., 0.),
+                shape("b", 300., 0.),
+                shape("c", 600., 0.),
+            ],
+            edges,
+        );
+        diagram.state.edges[1].selectable = false;
+        let nodes_before = diagram.state.nodes.clone();
+        let edges_before = diagram.state.edges.clone();
+        let invalid_batches = [
+            json!({
+                "revision":"test",
+                "positions":{"a":{"x":40,"y":50}},
+                "edge_labels":{"link":"Changed"},
+                "end_markers":{"link":"Diamond"},
+                "dashes":{"link":true,"unknown":true}
+            }),
+            json!({
+                "revision":"test",
+                "positions":{"a":{"x":40,"y":50}},
+                "edge_labels":{"link":"Changed"},
+                "start_markers":{"link":"ArrowOpen"},
+                "dashes":{"link":true,"locked":true}
+            }),
+            json!({
+                "revision":"test",
+                "positions":{"a":{"x":40,"y":50}},
+                "edge_labels":{"link":"Changed"},
+                "end_markers":{"link":"Diamond"},
+                "start_markers":{"link":"ArrowOpen","unknown":"Diamond"}
+            }),
+            json!({
+                "revision":"test",
+                "positions":{"a":{"x":40,"y":50}},
+                "edge_labels":{"link":"Changed"},
+                "end_markers":{"link":"Diamond"},
+                "dashes":{"link":true},
+                "start_markers":{"link":"ArrowOpen","locked":"Diamond"}
+            }),
+        ];
+        for invalid in invalid_batches {
+            assert!(
+                diagram
+                    .apply_layout(serde_json::from_value(invalid).unwrap())
+                    .is_err()
+            );
+            assert_eq!(diagram.state.nodes, nodes_before);
+            assert_eq!(diagram.state.edges, edges_before);
+        }
+        let valid: Layout = serde_json::from_value(json!({
+            "revision":"test",
+            "positions":{"a":{"x":40,"y":50}},
+            "dashes":{"link":true},
+            "start_markers":{"link":"Diamond"},
+            "end_markers":{"link":"ArrowOpen"}
+        }))
+        .unwrap();
+        diagram.apply_layout(valid).unwrap();
+        assert!(diagram.state.edges[0].dashed);
+        assert_eq!(
+            diagram.state.edges[0].marker_start,
+            gpui_flow::MarkerType::Diamond
+        );
+        assert_eq!(
+            diagram.state.edges[0].marker_end,
+            gpui_flow::MarkerType::ArrowOpen
+        );
+        assert_eq!(diagram.state.edges[0].label.as_deref(), Some("Keep"));
+        assert_eq!(
+            diagram.state.get_node(&"a".into()).unwrap().position,
+            FlowPoint::new(40., 50.)
+        );
+        assert_eq!(diagram.state.edges[1], edges_before[1]);
+    }
+
+    #[test]
+    fn scene_exposes_marker_cycle_and_renders_dashes_and_both_markers() {
+        let mut edge = gpui_flow::FlowEdge::new("link", "a", "b")
+            .marker_start(gpui_flow::MarkerType::Diamond)
+            .marker_end(gpui_flow::MarkerType::ArrowOpen);
+        edge.dashed = true;
+        let diagram = diagram_with(vec![shape("a", 0., 0.), shape("b", 300., 0.)], vec![edge]);
+        let scene = scene::describe(&diagram, "markers");
+        assert_eq!(
+            scene["markers"],
+            json!(["None", "ArrowClosed", "ArrowOpen", "Diamond"])
+        );
+        assert_eq!(scene["arrowHead"], json!("ArrowClosed"));
+        let svg = scene::connections(&diagram);
+        assert!(svg.contains(r#"stroke-dasharray="7 5""#));
+        assert!(svg.contains(r#"d="M 0 0 L -6 -4 L -12 0 L -6 4 Z""#));
+        assert!(svg.contains(r#"d="M -9 -4 L 0 0 L -9 4""#));
+        assert_eq!(scene["connections"], json!(svg));
     }
 }
