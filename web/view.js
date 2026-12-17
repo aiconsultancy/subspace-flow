@@ -87,6 +87,7 @@ function syncFocusChrome() {
 function setFocus(on) {
   if (!graph || focus.on === on) return;
   if (on) {
+    if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
     setPaperMenu(false);
     setViewsMenu(false);
     closeSlash(false);
@@ -137,6 +138,14 @@ const layersBtn = $("layers-btn"),
   layersActions = $("layers-actions"),
   layersSelectedName = $("layers-selected-name"),
   layersParent = $("layers-parent");
+const layoutWrap = $("layout-wrap"),
+  layoutBtn = $("layout-btn"),
+  layoutMenu = $("layout-menu"),
+  layoutList = $("layout-list"),
+  layoutBadge = $("layout-badge"),
+  layoutNote = $("layout-note"),
+  layoutCancel = $("layout-cancel"),
+  layoutApply = $("layout-apply");
 const layerOrderButtons = {
   back: $("layer-back"),
   down: $("layer-down"),
@@ -192,6 +201,27 @@ const defaultSlashShapes = [
     height: 44,
   },
 ];
+const DEFAULT_LAYOUT_PRESETS = [
+  {
+    id: "hierarchical",
+    label: "Hierarchical",
+    summary: "Top-to-bottom flow ranks",
+  },
+  {
+    id: "horizontal",
+    label: "Horizontal",
+    summary: "Left-to-right pipeline stages",
+  },
+  { id: "radial", label: "Radial", summary: "Hub-centered concentric rings" },
+  { id: "grid", label: "Grid", summary: "Balanced rows and columns" },
+  { id: "swimlane", label: "Swimlane", summary: "Grouped horizontal lanes" },
+  {
+    id: "dependency",
+    label: "Dependency",
+    summary: "Critical-path dependency tiers",
+  },
+  { id: "organic", label: "Organic", summary: "Force-settled natural cluster" },
+];
 const undo = [],
   redo = [];
 let savedPaper = { pattern: "dots", tone: "theme" };
@@ -201,6 +231,10 @@ let expandedTrunks = [];
 let savedExpandedTrunks = [];
 let trunks = [];
 let viewsOpen = false;
+let layoutOpen = false;
+let layoutPreview = null;
+let layoutPreviewAbort = null;
+let layoutPending = false;
 const layersState = {
   open: false,
   query: "",
@@ -406,6 +440,7 @@ function setViewsMenu(open) {
   viewsMenu.hidden = !viewsOpen;
   $("views").setAttribute("aria-expanded", String(viewsOpen));
   if (viewsOpen) {
+    if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
     setPaperMenu(false);
     closeSlash(false);
     renamingBookmarkId = null;
@@ -988,6 +1023,7 @@ function clearLayerIsolation() {
 function setLayersPanel(open, refocus = false) {
   const next = Boolean(open) && Boolean(graph);
   if (next) {
+    if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
     setPaperMenu(false);
     setViewsMenu(false);
     if (slashState) closeSlash(false);
@@ -2724,7 +2760,10 @@ function changes() {
     }
     if (n.x !== x || n.y !== y) positions[n.id] = { x: n.x, y: n.y };
     if (n.kind !== kind) kinds[n.id] = n.kind;
-    if (n.resize && (n.width !== width || n.height !== height))
+    if (
+      (n.resize || (n.kind === "Boundary" && !n.collapsed && !n.locked)) &&
+      (n.width !== width || n.height !== height)
+    )
       sizes[n.id] = [n.width, n.height];
     if (n.label !== label) {
       labels[n.id] = { text: editableText(n) };
@@ -3088,6 +3127,7 @@ function renderSlash() {
 function openSlash() {
   if (!graph?.shapes || saving || conflict || drag || editor || brushing)
     return;
+  if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
   setPaperMenu(false);
   setViewsMenu(false);
   if (tool !== "select") chooseTool("select");
@@ -4458,6 +4498,257 @@ function applyTrunksResult(result) {
   showTrunks();
   showRoute();
   return true;
+}
+
+function layoutPresets() {
+  return graph &&
+    Array.isArray(graph.layoutPresets) &&
+    graph.layoutPresets.length
+    ? graph.layoutPresets
+    : DEFAULT_LAYOUT_PRESETS;
+}
+
+function captureLayoutSnapshot() {
+  return (graph?.nodes ?? []).map((n) => ({
+    n,
+    x: n.x,
+    y: n.y,
+    width: n.width,
+    height: n.height,
+    symbol: n.symbol,
+    preview: n.preview,
+  }));
+}
+
+function restoreLayoutSnapshot(snap) {
+  if (!Array.isArray(snap)) return;
+  for (const item of snap) {
+    const n = item.n;
+    if (!n) continue;
+    n.x = item.x;
+    n.y = item.y;
+    n.width = item.width;
+    n.height = item.height;
+    n.symbol = item.symbol;
+    n.preview = item.preview;
+    const button = buttons.get(n.id);
+    if (!button) continue;
+    button.style.width = `${n.width}px`;
+    button.style.height = `${n.height}px`;
+    place(n);
+    if (typeof item.symbol === "string" && button._symbolRaw !== item.symbol) {
+      setNodeSymbol(button, n, item.symbol);
+    }
+  }
+  refreshBoundarySymbols();
+  showGrips();
+  renderMinimap();
+}
+
+function renderLayoutMenu() {
+  if (!layoutList) return;
+  const active = layoutPreview?.preset ?? null;
+  layoutList.replaceChildren();
+  for (const preset of layoutPresets()) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.layoutPreset = preset.id;
+    button.setAttribute("aria-pressed", String(preset.id === active));
+    const title = document.createElement("span");
+    title.className = "layout-title";
+    title.textContent = preset.label ?? preset.id;
+    const summary = document.createElement("span");
+    summary.className = "layout-summary";
+    summary.textContent = preset.summary ?? "";
+    button.append(title, summary);
+    button.onclick = () => previewLayoutPreset(preset.id);
+    layoutList.append(button);
+  }
+  if (layoutPreview) {
+    const moved = layoutPreview.movedCount ?? 0;
+    const pinned = layoutPreview.pinnedCount ?? 0;
+    layoutBadge.hidden = false;
+    layoutBadge.textContent = `${moved} moved`;
+    layoutNote.textContent = pinned
+      ? `Previewing ${layoutPreview.label} · ${pinned} pinned in place`
+      : `Previewing ${layoutPreview.label} · Apply to keep, Esc to cancel`;
+  } else {
+    layoutBadge.hidden = true;
+    layoutBadge.textContent = "";
+    layoutNote.textContent = layoutPending
+      ? "Calculating layout…"
+      : "Choose a layout to preview live";
+  }
+  layoutApply.disabled = !layoutPreview || layoutPending || editingBlocked();
+}
+
+function setLayoutMenu(open) {
+  if (!open) {
+    if (layoutPreview || layoutPending) {
+      cancelLayoutPreview();
+      return;
+    }
+    layoutOpen = false;
+    layoutMenu.hidden = true;
+    layoutBtn.setAttribute("aria-expanded", "false");
+    return;
+  }
+  if (graph?.board !== "architecture") return;
+  setPaperMenu(false);
+  setViewsMenu(false);
+  if (layersState.open) setLayersPanel(false);
+  closeSlash(false);
+  layoutOpen = true;
+  layoutMenu.hidden = false;
+  layoutBtn.setAttribute("aria-expanded", "true");
+  renderLayoutMenu();
+}
+
+async function previewLayoutPreset(presetId) {
+  if (editingBlocked() || saving || drag || conflict) return;
+  if (graph?.board !== "architecture") return;
+  const presetInfo = layoutPresets().find((p) => p.id === presetId) ?? {
+    id: presetId,
+    label: presetId,
+  };
+  clearEdge();
+  let baseline, baselineLines, baselineTrunks, baselineViewport, baselineDirty;
+  if (!layoutPreview) {
+    baseline = captureLayoutSnapshot();
+    baselineDirty = dirty(changes());
+    baselineLines = plainLines;
+    baselineTrunks = cloneTrunks(trunks);
+    baselineViewport = { x: tx, y: ty, zoom };
+  } else {
+    baseline = layoutPreview.baseline;
+    baselineLines = layoutPreview.baselineLines;
+    baselineTrunks = layoutPreview.baselineTrunks;
+    baselineViewport = layoutPreview.baselineViewport;
+    baselineDirty = layoutPreview.baselineDirty;
+    restoreLayoutSnapshot(baseline);
+  }
+  layoutPreviewAbort?.abort();
+  const controller = new AbortController();
+  layoutPreviewAbort = controller;
+  layoutPending = true;
+  layoutBtn.setAttribute("aria-busy", "true");
+  renderLayoutMenu();
+  status(`Previewing ${presetInfo.label ?? presetId}…`);
+  try {
+    const result = await request(
+      "/api/preview",
+      "POST",
+      { ...changes(), layout_preview: { preset: presetId } },
+      controller.signal,
+    );
+    if (controller.signal.aborted) return;
+    const layout = result?.layoutPreview;
+    if (!layout) {
+      layoutPreviewAbort = null;
+      layoutPending = false;
+      layoutBtn.removeAttribute("aria-busy");
+      if (layoutPreview) cancelLayoutPreview();
+      else {
+        renderLayoutMenu();
+        controls("Layout preview unavailable");
+      }
+      return;
+    }
+    const positions = layout.positions ?? {};
+    const sizes = layout.sizes ?? {};
+    for (const n of graph.nodes) {
+      const pos = positions[n.id];
+      if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
+        n.x = pos.x;
+        n.y = pos.y;
+      }
+      const size = sizes[n.id];
+      if (Array.isArray(size) && size.length >= 2) {
+        n.width = size[0];
+        n.height = size[1];
+      }
+      const button = buttons.get(n.id);
+      if (button) {
+        button.style.width = `${n.width}px`;
+        button.style.height = `${n.height}px`;
+        place(n);
+      }
+    }
+    layoutPreview = {
+      preset: presetId,
+      label: presetInfo.label ?? presetId,
+      baseline,
+      baselineLines,
+      baselineTrunks,
+      baselineViewport,
+      baselineDirty,
+      movedCount: layout.movedCount ?? 0,
+      pinnedCount: layout.pinnedCount ?? 0,
+    };
+    layoutPreviewAbort = null;
+    layoutPending = false;
+    layoutBtn.removeAttribute("aria-busy");
+    renderNodes(result, true);
+    if (result.connections) connections(result.connections, null);
+    applyTrunksResult(result);
+    renderLayoutMenu();
+    renderMinimap();
+    showGrips();
+    fit();
+    controls();
+  } catch (e) {
+    if (controller.signal.aborted || e.name === "AbortError") return;
+    if (layoutPreviewAbort !== controller) return;
+    layoutPreviewAbort = null;
+    layoutPending = false;
+    layoutBtn.removeAttribute("aria-busy");
+    if (layoutPreview) cancelLayoutPreview();
+    else renderLayoutMenu();
+    controls(e.message);
+  }
+}
+
+function cancelLayoutPreview() {
+  layoutPreviewAbort?.abort();
+  layoutPreviewAbort = null;
+  layoutPending = false;
+  if (layoutBtn) layoutBtn.removeAttribute("aria-busy");
+  if (layoutPreview) {
+    const prev = layoutPreview;
+    layoutPreview = null;
+    restoreLayoutSnapshot(prev.baseline);
+    connections(prev.baselineLines, null);
+    trunks = cloneTrunks(prev.baselineTrunks);
+    showTrunks();
+    showRoute();
+    animateViewportTo(prev.baselineViewport);
+    showGrips();
+    renderMinimap();
+  }
+  layoutOpen = false;
+  layoutMenu.hidden = true;
+  layoutBtn.setAttribute("aria-expanded", "false");
+  renderLayoutMenu();
+  controls();
+}
+
+function applyLayoutPreview() {
+  if (!layoutPreview || layoutPending || editingBlocked()) return;
+  const prev = layoutPreview;
+  layoutPreview = null;
+  layoutPreviewAbort?.abort();
+  layoutPreviewAbort = null;
+  undo.push({ layout: prev.baseline });
+  redo.length = 0;
+  layoutOpen = false;
+  layoutMenu.hidden = true;
+  layoutBtn.setAttribute("aria-expanded", "false");
+  renderLayoutMenu();
+  showGrips();
+  renderMinimap();
+  controls();
+  preview();
+  syncSearchAfterChange();
 }
 
 function showRoute() {
@@ -5943,6 +6234,7 @@ function syncSearchAfterChange() {
 
 function openSearch() {
   if (!graph) return;
+  if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
   setPaperMenu(false);
   setViewsMenu(false);
   if (slashState) closeSlash(false);
@@ -5979,10 +6271,25 @@ function closeSearch() {
 
 function controls(message) {
   if ((saving || conflict) && slashState) closeSlash(false);
+  if (layoutWrap) {
+    layoutWrap.hidden = graph?.board !== "architecture";
+    if (layoutWrap.hidden && (layoutOpen || layoutPreview || layoutPending)) {
+      layoutPreviewAbort?.abort();
+      layoutPreviewAbort = null;
+      layoutPending = false;
+      layoutPreview = null;
+      layoutOpen = false;
+      layoutMenu.hidden = true;
+      layoutBtn.setAttribute("aria-expanded", "false");
+    }
+  }
   const [selectedShape] = selection;
   const lockedSelected = Boolean(selectedShape?.locked);
   if (lockedSelected && brushing) brushing = false;
   const changed = dirty(changes());
+  const dirtyNow = layoutPreview ? layoutPreview.baselineDirty : changed;
+  if (layoutApply)
+    layoutApply.disabled = !layoutPreview || layoutPending || editingBlocked();
   showTrunks();
   showRoute();
   $("format").hidden =
@@ -6007,8 +6314,9 @@ function controls(message) {
   $("brush").setAttribute("aria-pressed", String(brushing));
   $("brush").textContent = brushing ? "Done" : "Brush";
   canvas.classList.toggle("painting", brushing);
-  $("save").disabled = saving || conflict || !changed || Boolean(drag);
-  $("exit-focus").classList.toggle("dirty", changed && !conflict);
+  $("save").disabled =
+    Boolean(layoutPreview) || saving || conflict || !changed || Boolean(drag);
+  $("exit-focus").classList.toggle("dirty", dirtyNow && !conflict);
   $("exit-focus").classList.toggle("conflict", conflict);
   $("exit-focus-label").textContent = conflict
     ? "Reload file · Exit focus"
@@ -6017,31 +6325,33 @@ function controls(message) {
   $("redo").disabled = saving || Boolean(drag) || !redo.length;
   status(
     message ||
-      (conflict
-        ? "File changed. Reload before saving."
-        : tool === "eraser"
-          ? `${changed ? "Unsaved changes · " : ""}Erase ink and connectors · Shift for whole strokes · Esc cancels`
-          : isLinkTool(tool)
-            ? `${changed ? "Unsaved changes · " : ""}Drag to connect shapes or draw a loose ${tool} · Shift for 45° steps · Esc to cancel`
-            : tool === "pencil"
-              ? `${changed ? "Unsaved changes · " : ""}Hold a closed loop for a shape · Esc cancels · V to select`
-              : tool !== "select"
-                ? "Click or drag to draw · Shift for equal sides · Enter to place and label · Esc to cancel"
-                : brushing
-                  ? "Click shapes to paint · Esc to finish"
-                  : selectedEdge && !editor
-                    ? selectedEdge.link.waypoints?.length
-                      ? "Drag an end to reconnect · Orange moves the bend · Changing route clears bends"
-                      : `${changed ? "Unsaved changes · " : ""}Enter to edit label · Esc to deselect`
-                    : selection.size === 1 && isStroke([...selection][0].kind)
-                      ? `${changed ? "Unsaved changes · " : ""}Drag the stroke to move it · Drag a handle to resize`
-                      : branchSource() && !editor
-                        ? `${changed ? "Unsaved changes · " : ""}[ ] to change shape · Right-click an arrow to choose the next shape`
-                        : changed
-                          ? "Unsaved changes"
-                          : graph.board === "architecture"
-                            ? "Double-click a shape or connector to label it · Double-click blank space for a note"
-                            : "Drag a box or use the arrow keys to move it."),
+      (layoutPreview
+        ? `Previewing ${layoutPreview.label} · Apply or Esc to cancel`
+        : conflict
+          ? "File changed. Reload before saving."
+          : tool === "eraser"
+            ? `${changed ? "Unsaved changes · " : ""}Erase ink and connectors · Shift for whole strokes · Esc cancels`
+            : isLinkTool(tool)
+              ? `${changed ? "Unsaved changes · " : ""}Drag to connect shapes or draw a loose ${tool} · Shift for 45° steps · Esc to cancel`
+              : tool === "pencil"
+                ? `${changed ? "Unsaved changes · " : ""}Hold a closed loop for a shape · Esc cancels · V to select`
+                : tool !== "select"
+                  ? "Click or drag to draw · Shift for equal sides · Enter to place and label · Esc to cancel"
+                  : brushing
+                    ? "Click shapes to paint · Esc to finish"
+                    : selectedEdge && !editor
+                      ? selectedEdge.link.waypoints?.length
+                        ? "Drag an end to reconnect · Orange moves the bend · Changing route clears bends"
+                        : `${changed ? "Unsaved changes · " : ""}Enter to edit label · Esc to deselect`
+                      : selection.size === 1 && isStroke([...selection][0].kind)
+                        ? `${changed ? "Unsaved changes · " : ""}Drag the stroke to move it · Drag a handle to resize`
+                        : branchSource() && !editor
+                          ? `${changed ? "Unsaved changes · " : ""}[ ] to change shape · Right-click an arrow to choose the next shape`
+                          : changed
+                            ? "Unsaved changes"
+                            : graph.board === "architecture"
+                              ? "Double-click a shape or connector to label it · Double-click blank space for a note"
+                              : "Drag a box or use the arrow keys to move it."),
   );
 }
 
@@ -6219,6 +6529,7 @@ function cloneUndoValue(value) {
 
 function restore(from, to) {
   if (saving || drag || !from.length) return;
+  if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
   closeSlash(false);
   picking?.abort();
   picking = null;
@@ -6289,6 +6600,17 @@ function restore(from, to) {
     showRoute();
     preview();
     controls();
+    return;
+  }
+  if (Array.isArray(group.layout)) {
+    clearEdge();
+    to.push({ layout: captureLayoutSnapshot() });
+    restoreLayoutSnapshot(group.layout);
+    showGrips();
+    controls();
+    preview();
+    renderMinimap();
+    syncSearchAfterChange();
     return;
   }
   if (group.bookmarks) {
@@ -6608,6 +6930,10 @@ function endArrow() {
 canvas.onpointerdown = (e) => {
   cancelCamera();
   if (!graph || saving || drag || e.button !== 0) return;
+  if (layoutOpen || layoutPreview || layoutPending) {
+    cancelLayoutPreview();
+    return;
+  }
   if (e.target.closest?.(".frame-toggle")) return;
   if (e.target === editor) return;
   editor?.blur();
@@ -7176,6 +7502,23 @@ document.onkeydown = (e) => {
     toggleLayers();
     return;
   }
+  if (
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    e.shiftKey &&
+    !e.repeat &&
+    !typingEarly &&
+    !focus.on &&
+    !editor &&
+    graph?.board === "architecture" &&
+    !saving &&
+    (e.code === "KeyA" || e.key.toLowerCase() === "a")
+  ) {
+    e.preventDefault();
+    setLayoutMenu(!layoutOpen);
+    return;
+  }
   if (!graph || saving) return;
   if (selectedEdge && e.key === "Enter" && !e.target.closest("button")) {
     e.preventDefault();
@@ -7187,6 +7530,11 @@ document.onkeydown = (e) => {
     return;
   }
   if (e.key === "Escape") {
+    if (layoutOpen || layoutPreview || layoutPending) {
+      e.preventDefault();
+      cancelLayoutPreview();
+      return;
+    }
     if (escapeLayers()) {
       e.preventDefault();
       return;
@@ -7228,6 +7576,22 @@ document.onkeydown = (e) => {
   const typing = Boolean(
     e.target.closest?.("input, textarea, [contenteditable]"),
   );
+  if (
+    layoutPreview &&
+    !layoutPending &&
+    !editor &&
+    !typing &&
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    !e.repeat &&
+    e.key === "Enter" &&
+    !e.target.closest?.("button, a")
+  ) {
+    e.preventDefault();
+    applyLayoutPreview();
+    return;
+  }
   if (
     e.shiftKey &&
     !e.metaKey &&
@@ -7516,6 +7880,9 @@ $("redo").onclick = () => restore(redo, undo);
 $("save").onclick = save;
 $("views").onclick = () => setViewsMenu(!viewsOpen);
 layersBtn.onclick = () => toggleLayers();
+layoutBtn.onclick = () => setLayoutMenu(!layoutOpen);
+layoutCancel.onclick = () => cancelLayoutPreview();
+layoutApply.onclick = () => applyLayoutPreview();
 $("layers-close").onclick = () => closeLayersPanel(true);
 $("layers-isolated-clear").onclick = () => clearLayerIsolation();
 layersFilter.oninput = () => {
@@ -7560,6 +7927,12 @@ document.addEventListener("pointerdown", (e) => {
   if (paperOpen && !e.target.closest?.("#paper-wrap")) setPaperMenu(false);
   if (viewsOpen && !e.target.closest?.("#views-wrap")) setViewsMenu(false);
   if (slashState && !e.target.closest?.("#slash-palette")) closeSlash(false);
+  if (
+    (layoutOpen || layoutPreview || layoutPending) &&
+    layoutWrap &&
+    !layoutWrap.contains(e.target)
+  )
+    cancelLayoutPreview();
 });
 $("focus").onclick = () => setFocus(!focus.on);
 $("exit-focus").onclick = () => setFocus(false);
@@ -7712,5 +8085,6 @@ try {
   $("name").textContent = "Unable to open";
   layersBtn.hidden = true;
   layersPanel.hidden = true;
+  layoutWrap.hidden = true;
   status(e.message);
 }

@@ -116,6 +116,16 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
         graph["gridBase"] = json!(gpui_flow::GRID_BASE_WORLD);
         graph["cameraTransitionMs"] = json!(gpui_flow::CAMERA_TRANSITION_MS);
         graph["maxBookmarks"] = json!(gpui_flow::MAX_BOOKMARKS);
+        graph["layoutPresets"] = json!(
+            gpui_flow::LayoutPreset::ALL
+                .iter()
+                .map(|preset| json!({
+                    "id": preset.id(),
+                    "label": preset.label(),
+                    "summary": preset.summary(),
+                }))
+                .collect::<Vec<_>>()
+        );
         graph["maxExtraLabels"] = json!(gpui_flow::MAX_EDGE_EXTRA_LABELS);
         let (canvas_bg, canvas_grid) = (0xf8fafc, 0xcbd5e1);
         let mut tones = serde_json::Map::new();

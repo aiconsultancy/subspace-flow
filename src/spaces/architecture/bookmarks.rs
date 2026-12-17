@@ -215,6 +215,59 @@ impl Architecture {
                     el.child(div().size(px(5.)).rounded_full().bg(t.accent))
                 });
 
+            let layout_active = self.layout_open || self.layout_preview.is_some();
+            let layout_hover = if layout_active {
+                t.button_on
+            } else {
+                t.button_hover
+            };
+            let layout_ink = if layout_active {
+                t.accent.mix_oklab(t.fg_strong, 0.5)
+            } else {
+                t.fg_strong
+            };
+            let layout_icon = if layout_active { layout_ink } else { t.muted };
+            let layout_border = if layout_active { t.accent } else { t.line };
+            let layout = h_flex()
+                .id("draw-layout")
+                .role(Role::Button)
+                .aria_label("Preview and apply layouts · ⇧A")
+                .occlude()
+                .h(px(32.))
+                .px(px(10.))
+                .items_center()
+                .gap(px(6.))
+                .flex_shrink_0()
+                .rounded_lg()
+                .border_1()
+                .border_color(layout_border)
+                .bg(if layout_active {
+                    t.button_on
+                } else {
+                    t.surface
+                })
+                .shadow_md()
+                .cursor_pointer()
+                .hover(move |el| el.bg(layout_hover))
+                .tooltip(move |w, cx| Tooltip::new("Preview and apply layouts · ⇧A").build(w, cx))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.toggle_layout_menu(w, cx)))
+                .child(
+                    Icon::new(IconName::LayoutGrid)
+                        .size(px(13.))
+                        .text_color(layout_icon),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(layout_ink)
+                        .child("Layout"),
+                );
+
             hud = hud.child(
                 h_flex()
                     .gap_2()
@@ -223,6 +276,7 @@ impl Architecture {
                     .left(px(154.))
                     .child(views)
                     .child(layers)
+                    .child(layout)
                     .child(detail),
             );
         }
@@ -462,6 +516,9 @@ impl Architecture {
             );
             hud = hud.child(popover);
         }
+        if let Some(layout) = self.layout_popover(cx) {
+            hud = hud.child(layout);
+        }
         Some(hud.into_any_element())
     }
 
@@ -469,6 +526,9 @@ impl Architecture {
         if self.views_open {
             self.close_views(w, cx);
             return;
+        }
+        if self.layout_open || self.layout_preview.is_some() {
+            self.discard_layout_preview(cx);
         }
         self.views_open = true;
         self.renaming_bookmark = None;

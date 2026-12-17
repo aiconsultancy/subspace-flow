@@ -540,6 +540,36 @@
       <span>Layers</span>
       <span id="layers-count"></span>
     </button>
+    <div id="layout-wrap">
+      <button
+        type="button"
+        id="layout-btn"
+        aria-haspopup="dialog"
+        aria-expanded="false"
+        aria-controls="layout-menu"
+        title="Preview and apply layouts · Shift+A"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="3" width="7" height="7" rx="1.5" />
+          <rect x="14" y="3" width="7" height="7" rx="1.5" />
+          <rect x="3" y="14" width="7" height="7" rx="1.5" />
+          <rect x="14" y="14" width="7" height="7" rx="1.5" />
+        </svg>
+        <span>Layout</span>
+      </button>
+      <div id="layout-menu" role="dialog" aria-label="Layouts" hidden>
+        <div class="layout-header">
+          <span>Layouts</span>
+          <span id="layout-badge" hidden></span>
+        </div>
+        <div id="layout-list" role="group" aria-label="Layout presets"></div>
+        <p id="layout-note">Choose a layout to preview live</p>
+        <div class="layout-actions">
+          <button type="button" id="layout-cancel">Cancel</button>
+          <button type="button" id="layout-apply" disabled>Apply</button>
+        </div>
+      </div>
+    </div>
     <span id="status" role="status">Loading diagram…</span>
     <a href="/api/diagram" target="_blank" rel="noopener">View JSON</a>
   </footer>

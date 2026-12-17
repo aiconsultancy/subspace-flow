@@ -1,0 +1,1 @@
+{"title":"Preview and apply seven deterministic layouts in Chrome Draw","panels":[{"image":"Chrome-before.png","label":"Before (scattered services, tangled routes, no Layout picker)"},{"image":"Chrome-after.png","label":"After (Layout footer pill, live non-destructive preview and applied Horizontal pipeline with resized Core Services boundary)"}]}
