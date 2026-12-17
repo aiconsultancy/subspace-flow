@@ -1091,7 +1091,10 @@ impl Diagram {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{spaces::architecture::formats::card, web::scene};
+    use crate::{
+        spaces::architecture::{formats::card, paint},
+        web::scene,
+    };
     use gpui_flow::FlowNode;
 
     #[test]
@@ -2650,6 +2653,141 @@ mod tests {
                 "selection": ["child"],
                 "viewport": {"x": -5., "y": 15., "zoom": 0.75}
             }])
+        );
+    }
+
+    #[test]
+    fn boundary_child_counts_visible_descendants_and_guards_cycles() {
+        let mut outer = card("outer", "Outer", "Boundary");
+        outer.position = FlowPoint::new(0., 0.);
+        let mut inner = card("inner", "Inner", "Boundary");
+        inner.parent_id = Some("outer".into());
+        let mut direct = card("direct", "Direct", "rectangle");
+        direct.parent_id = Some("outer".into());
+        let mut nested = card("nested", "Nested", "rectangle");
+        nested.parent_id = Some("inner".into());
+        let mut hidden = card("hidden", "Hidden", "rectangle");
+        hidden.parent_id = Some("inner".into());
+        hidden.hidden = true;
+        let outside = card("outside", "Outside", "rectangle");
+
+        let nodes = vec![outer, inner, direct, nested, hidden, outside];
+        assert_eq!(paint::boundary_child_count(&nodes, "outer"), 2);
+        assert_eq!(paint::boundary_child_count(&nodes, "inner"), 1);
+        assert_eq!(paint::boundary_child_count(&nodes, "outside"), 0);
+
+        let mut a = card("cycle-a", "A", "rectangle");
+        a.parent_id = Some("cycle-b".into());
+        let mut b = card("cycle-b", "B", "rectangle");
+        b.parent_id = Some("cycle-a".into());
+        let mut self_ref = card("self", "Self", "rectangle");
+        self_ref.parent_id = Some("self".into());
+        let cyclic = vec![a, b, self_ref];
+        assert_eq!(paint::boundary_child_count(&cyclic, "missing"), 0);
+        assert_eq!(paint::boundary_child_count(&cyclic, "cycle-a"), 2);
+        assert_eq!(paint::boundary_child_count(&cyclic, "self"), 1);
+    }
+
+    #[test]
+    fn fragments_tag_semantic_detail_layers() {
+        let lib = Library::new();
+        let boundary = card("region", "Storefront", "Boundary");
+        let boundary_svg = paint::fragment(&boundary, &lib);
+        assert!(boundary_svg.contains(
+            r#"<text x="12" y="22" text-anchor="start" data-detail="system">Storefront</text>"#
+        ));
+
+        let basic = card("step", "Receive", "rectangle");
+        let basic_svg = paint::fragment(&basic, &lib);
+        assert!(basic_svg.contains(r#"data-detail="system">Receive</text>"#));
+
+        let note = card(
+            "note",
+            "Queue retry
+Second line",
+            "text",
+        )
+        .size(180., 80.);
+        let note_svg = paint::fragment(&note, &lib);
+        assert!(note_svg.contains(r#"data-detail="system">Queue retry</text>"#));
+        assert!(note_svg.contains(r#"data-detail="service">Second line</text>"#));
+
+        let container = card(
+            "api",
+            "Orders API
+Rust
+Handles orders",
+            "Container",
+        );
+        let container_svg = paint::fragment(&container, &lib);
+        assert!(container_svg.contains(
+            r#"<text x="88" y="37" data-detail="system" data-y-system="49" data-y-service="41" data-y-detail="37">Orders API</text>"#
+        ));
+        assert!(container_svg.contains(
+            r#"<text x="88" y="51" font-size="10" data-detail="service" data-y-service="55" data-y-detail="51">Container · Rust</text>"#
+        ));
+        assert!(container_svg.contains(
+            r#"<text x="88" y="64" font-size="10" data-detail="detail">Handles orders</text>"#
+        ));
+        assert!(!container_svg.contains("<tspan"));
+
+        let person = card(
+            "user",
+            "Customer
+Web user",
+            "Person",
+        );
+        let person_svg = paint::fragment(&person, &lib);
+        assert!(person_svg.contains(
+            r#"<text x="88" y="55" data-detail="system" data-y-system="59" data-y-service="52" data-y-detail="55">Customer</text>"#
+        ));
+        assert!(person_svg.contains(
+            r#"<text x="88" y="69" font-size="10" data-detail="service" data-y-service="66" data-y-detail="69">Person · Web user</text>"#
+        ));
+        assert!(!person_svg.contains(r#"data-detail="detail""#));
+    }
+
+    #[test]
+    fn scene_exposes_semantic_zoom_and_layered_c4_symbols() {
+        let mut boundary = card("shop", "Storefront", "Boundary").size(320., 180.);
+        boundary.position = FlowPoint::new(0., 0.);
+        let mut container = card(
+            "api",
+            "Orders API
+Rust
+Handles orders",
+            "Container",
+        );
+        container.parent_id = Some("shop".into());
+        container.position = FlowPoint::new(40., 60.);
+        let diagram = diagram_with(vec![boundary, container], vec![]);
+        let scene = scene::describe(&diagram, "semantic");
+        assert_eq!(
+            scene["semanticZoom"]["systemMax"],
+            json!(gpui_flow::SEMANTIC_SYSTEM_MAX_ZOOM)
+        );
+        assert_eq!(
+            scene["semanticZoom"]["serviceMax"],
+            json!(gpui_flow::SEMANTIC_SERVICE_MAX_ZOOM)
+        );
+        assert!((scene["semanticZoom"]["systemMax"].as_f64().unwrap() - 0.55).abs() < 1e-6);
+        assert!((scene["semanticZoom"]["serviceMax"].as_f64().unwrap() - 0.90).abs() < 1e-6);
+        let nodes = scene["nodes"].as_array().unwrap();
+        let card = nodes.iter().find(|n| n["id"] == "api").unwrap();
+        let symbol = card["symbol"].as_str().unwrap();
+        assert!(symbol.contains(
+            r#"data-detail="system" data-y-system="49" data-y-service="41" data-y-detail="37">Orders API</text>"#
+        ));
+        assert!(symbol.contains(
+            r#"data-detail="service" data-y-service="55" data-y-detail="51">Container · Rust</text>"#
+        ));
+        assert!(symbol.contains(r#"data-detail="detail">Handles orders</text>"#));
+        let boundary = nodes.iter().find(|n| n["id"] == "shop").unwrap();
+        assert!(
+            boundary["symbol"]
+                .as_str()
+                .unwrap()
+                .contains(r#"data-detail="system""#)
         );
     }
 }
