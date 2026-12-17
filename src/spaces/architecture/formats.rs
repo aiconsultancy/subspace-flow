@@ -117,7 +117,8 @@ impl Drawing {
             .map(|s| s.asset.clone())
             .collect();
         Self {
-            graph: Document::new(state.nodes.clone(), state.edges.clone(), state.viewport),
+            graph: Document::new(state.nodes.clone(), state.edges.clone(), state.viewport)
+                .with_paper(state.paper),
             assets,
         }
     }

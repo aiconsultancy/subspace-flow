@@ -96,6 +96,8 @@ pub struct Layout {
     dashes: HashMap<String, bool>,
     #[serde(default)]
     endpoints: HashMap<String, Endpoints>,
+    #[serde(default)]
+    pub paper: Option<gpui_flow::Paper>,
     pub focus_edge: Option<String>,
     pub pick_edge: Option<EdgePick>,
     pub probe: Option<Probe>,
@@ -350,6 +352,7 @@ impl Diagram {
         };
         let mut state = FlowState::new(doc.nodes, doc.edges);
         state.viewport = doc.viewport;
+        state.paper = doc.paper.unwrap_or_default();
         Ok(Self {
             board,
             state,
@@ -383,7 +386,8 @@ impl Diagram {
             nodes.push(node);
         }
         json!({"name":name,"board":self.board,"revision":self.revision,"nodes":nodes,
-            "edges":self.state.edges,"assets":artwork,"viewport":self.state.viewport})
+            "edges":self.state.edges,"assets":artwork,"viewport":self.state.viewport,
+            "paper":self.state.paper})
     }
 
     pub fn preview_arrow(&mut self, probe: Probe) -> Result<Value, String> {
@@ -514,7 +518,37 @@ impl Diagram {
     }
 
     pub fn apply_layout(&mut self, mut layout: Layout) -> Result<Vec<usize>, String> {
-        if !layout.add_edges.is_empty()
+        let paper = layout.paper.take();
+        if paper.is_some() && self.board != Board::Architecture {
+            return Err("Paper settings require a Draw document".into());
+        }
+        let has_other_edits = !layout.add_edges.is_empty()
+            || !layout.restore_edges.is_empty()
+            || !layout.remove_edges.is_empty()
+            || !layout.edge_labels.is_empty()
+            || !layout.edge_routes.is_empty()
+            || !layout.end_markers.is_empty()
+            || !layout.start_markers.is_empty()
+            || !layout.dashes.is_empty()
+            || !layout.endpoints.is_empty()
+            || !layout.add_nodes.is_empty()
+            || !layout.remove_nodes.is_empty()
+            || !layout.positions.is_empty()
+            || !layout.kinds.is_empty()
+            || !layout.sizes.is_empty()
+            || !layout.styles.is_empty()
+            || !layout.labels.is_empty()
+            || layout.probe.is_some()
+            || layout.erase.is_some()
+            || layout.focus_edge.is_some()
+            || layout.pick_edge.is_some();
+        if let Some(paper) = paper
+            && !has_other_edits
+        {
+            self.state.paper = paper;
+            return Ok(Vec::new());
+        }
+        let result = if !layout.add_edges.is_empty()
             || !layout.restore_edges.is_empty()
             || !layout.remove_edges.is_empty()
             || !layout.edge_labels.is_empty()
@@ -694,18 +728,24 @@ impl Diagram {
                 self.state.edges = edges;
                 self.state.rebuild_lookup();
             }
-            return result;
-        }
-        if layout.probe.is_some()
+            result
+        } else if layout.probe.is_some()
             || layout.erase.is_some()
             || layout.focus_edge.is_some()
             || layout.pick_edge.is_some()
             || !layout.add_nodes.is_empty()
             || !layout.remove_nodes.is_empty()
         {
-            return self.apply_node_batch(layout);
+            self.apply_node_batch(layout)
+        } else {
+            self.apply_properties(layout)
+        };
+        if result.is_ok()
+            && let Some(paper) = paper
+        {
+            self.state.paper = paper;
         }
-        self.apply_properties(layout)
+        result
     }
 
     fn apply_node_batch(&mut self, mut layout: Layout) -> Result<Vec<usize>, String> {
@@ -2216,5 +2256,120 @@ mod tests {
         assert!(svg.contains(r#"d="M 0 0 L -6 -4 L -12 0 L -6 4 Z""#));
         assert!(svg.contains(r#"d="M -9 -4 L 0 0 L -9 4""#));
         assert_eq!(scene["connections"], json!(svg));
+    }
+
+    #[test]
+    fn paper_defaults_omit_field_and_saved_paper_round_trips() {
+        let lib = Library::new();
+        let state = FlowState::new(vec![shape("a", 0., 0.)], vec![]);
+        let json = Drawing::snapshot(&state, &lib).encode().unwrap();
+        assert!(!json.contains("\"paper\""));
+        let diagram = Diagram::decode(Board::Architecture, json.as_bytes()).unwrap();
+        assert_eq!(diagram.state.paper, gpui_flow::Paper::default());
+        assert_eq!(
+            diagram.describe("default")["paper"],
+            json!({"pattern": "dots", "tone": "theme"})
+        );
+
+        let paper = gpui_flow::Paper {
+            pattern: gpui_flow::PaperPattern::Lines,
+            tone: gpui_flow::PaperTone::Warm,
+        };
+        let mut state = FlowState::new(vec![shape("a", 0., 0.)], vec![]);
+        state.paper = paper;
+        let json = Drawing::snapshot(&state, &lib).encode().unwrap();
+        assert!(json.contains(r#""paper":{"pattern":"lines","tone":"warm"}"#));
+        let diagram = Diagram::decode(Board::Architecture, json.as_bytes()).unwrap();
+        assert_eq!(diagram.state.paper, paper);
+        assert_eq!(
+            diagram.describe("warm")["paper"],
+            json!({"pattern": "lines", "tone": "warm"})
+        );
+    }
+
+    #[test]
+    fn paper_layout_applies_for_architecture_only_and_on_success() {
+        let mut diagram = diagram_with(vec![shape("a", 0., 0.)], vec![]);
+        let previous = gpui_flow::Paper {
+            pattern: gpui_flow::PaperPattern::Plain,
+            tone: gpui_flow::PaperTone::Cool,
+        };
+        let layout = |paper: gpui_flow::Paper| -> Layout {
+            serde_json::from_value(json!({
+                "revision": "test",
+                "positions": {},
+                "paper": paper
+            }))
+            .unwrap()
+        };
+        assert!(diagram.apply_layout(layout(previous)).unwrap().is_empty());
+        assert_eq!(diagram.state.paper, previous);
+
+        let mut builder = Diagram {
+            board: Board::Builder,
+            state: FlowState::new(vec![], vec![]),
+            assets: Library::new(),
+            revision: String::new(),
+        };
+        assert_eq!(
+            builder.apply_layout(layout(previous)).unwrap_err(),
+            "Paper settings require a Draw document"
+        );
+        assert_eq!(builder.state.paper, gpui_flow::Paper::default());
+
+        let invalid: Layout = serde_json::from_value(json!({
+            "revision": "test",
+            "positions": {"missing": {"x": 12., "y": 24.}},
+            "paper": {
+                "pattern": "lines",
+                "tone": "warm"
+            }
+        }))
+        .unwrap();
+        assert!(diagram.apply_layout(invalid).is_err());
+        assert_eq!(diagram.state.paper, previous);
+    }
+
+    #[test]
+    fn scene_paper_is_transparent_with_tone_halos_and_metadata() {
+        let label_edge = || {
+            gpui_flow::FlowEdge::new("link", "a", "b")
+                .label("Keep")
+                .marker_end(gpui_flow::MarkerType::ArrowClosed)
+        };
+        for (tone, halo, key) in [
+            (gpui_flow::PaperTone::Warm, r##"stroke="#f6ecd8""##, "warm"),
+            (gpui_flow::PaperTone::Cool, r##"stroke="#ecf3fb""##, "cool"),
+        ] {
+            let mut diagram = diagram_with(
+                vec![shape("a", 0., 0.), shape("b", 300., 0.)],
+                vec![label_edge()],
+            );
+            diagram.state.paper = gpui_flow::Paper {
+                pattern: gpui_flow::PaperPattern::Lines,
+                tone,
+            };
+            let svg = scene::connections(&diagram);
+            assert!(!svg.contains("<rect"));
+            assert!(svg.contains(halo));
+            let scene = scene::describe(&diagram, "paper");
+            assert_eq!(scene["paper"], json!({"pattern": "lines", "tone": key}));
+            assert_eq!(scene["gridBase"], json!(gpui_flow::GRID_BASE_WORLD));
+            for (tone, name) in [
+                (gpui_flow::PaperTone::Theme, "theme"),
+                (gpui_flow::PaperTone::Warm, "warm"),
+                (gpui_flow::PaperTone::Cool, "cool"),
+            ] {
+                let (bg, major, minor) = gpui_flow::Paper {
+                    tone,
+                    ..Default::default()
+                }
+                .resolve_colors(0xf8fafc, 0xcbd5e1);
+                assert_eq!(
+                    scene["paperPalette"][name],
+                    json!({"bg": bg, "major": major, "minor": minor})
+                );
+            }
+        }
     }
 }
