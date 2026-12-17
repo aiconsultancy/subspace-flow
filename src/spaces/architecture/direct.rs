@@ -314,19 +314,101 @@ impl Architecture {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let st = self.core.state.read(cx);
-        let Some(edge) = st
+        self.begin_edge_label_target(id, gpui_flow::EdgeLabelTarget::Primary, w, cx);
+    }
+
+    pub(super) fn begin_edge_label_target(
+        &mut self,
+        id: SharedString,
+        target: gpui_flow::EdgeLabelTarget,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = {
+            let st = self.core.state.read(cx);
+            if !st.interactive {
+                return;
+            }
+            let Some(edge) = st.edges.iter().find(|e| e.id == id && !e.hidden) else {
+                return;
+            };
+            match &target {
+                gpui_flow::EdgeLabelTarget::Primary => {
+                    edge.label.as_deref().unwrap_or_default().to_owned()
+                }
+                gpui_flow::EdgeLabelTarget::Extra(extra_id) => {
+                    let Some(extra) = edge.extra_labels.iter().find(|e| e.id == *extra_id) else {
+                        return;
+                    };
+                    extra.text.to_string()
+                }
+            }
+        };
+        let already_selected = self
+            .core
+            .state
+            .read(cx)
             .edges
             .iter()
-            .find(|e| e.id == id && e.selected && !e.hidden)
-        else {
-            return;
+            .any(|e| e.id == id && e.selected && !e.hidden);
+        if !already_selected {
+            self.core.state.update(cx, |st, cx| {
+                st.clear_selection();
+                if let Some(edge) = st.edges.iter_mut().find(|e| e.id == id && !e.hidden) {
+                    edge.selected = true;
+                }
+                cx.notify();
+            });
+        }
+        self.start_editor(
+            LabelTarget::Edge {
+                id,
+                target,
+                create_at_t: None,
+            },
+            text,
+            w,
+            cx,
+        );
+    }
+
+    pub(super) fn begin_add_edge_label(
+        &mut self,
+        id: SharedString,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (has_primary, extra_count, t) = {
+            let st = self.core.state.read(cx);
+            if !st.interactive {
+                return;
+            }
+            let Some(edge) = st.edges.iter().find(|e| e.id == id && !e.hidden) else {
+                return;
+            };
+            (
+                edge.label.is_some(),
+                edge.extra_labels.len(),
+                gpui_flow::FlowState::next_edge_label_t(edge),
+            )
         };
-        if !st.interactive {
+        if !has_primary {
+            self.begin_edge_label(id, w, cx);
             return;
         }
-        let name = edge.label.as_deref().unwrap_or_default().to_owned();
-        self.start_editor(LabelTarget::Edge(id), name, w, cx);
+        if extra_count >= gpui_flow::MAX_EDGE_EXTRA_LABELS {
+            return;
+        }
+        self.start_editor(
+            LabelTarget::Edge {
+                id,
+                target: gpui_flow::EdgeLabelTarget::Primary,
+                create_at_t: Some(t),
+            },
+            String::new(),
+            w,
+            cx,
+        );
     }
 
     fn start_editor(
@@ -360,12 +442,24 @@ impl Architecture {
         };
         let id = match target {
             LabelTarget::Node(id) | LabelTarget::Note(id) => id,
-            LabelTarget::Edge(id) => {
-                self.edit(cx, |st| {
-                    crate::inspector::edit_edge(st, &id, |e| {
-                        e.label = (!value.trim().is_empty()).then_some(value)
+            LabelTarget::Edge {
+                id,
+                target,
+                create_at_t,
+            } => {
+                let cleaned = value.trim();
+                if let Some(t) = create_at_t {
+                    if !cleaned.is_empty() {
+                        self.edit(cx, |st| {
+                            st.add_edge_extra_label(id.as_str(), value, t);
+                        });
+                    }
+                } else {
+                    let next: Option<SharedString> = (!cleaned.is_empty()).then_some(value);
+                    self.edit(cx, |st| {
+                        st.set_edge_label_text(id.as_str(), &target, next);
                     });
-                });
+                }
                 return;
             }
         };
@@ -408,9 +502,26 @@ impl Architecture {
                     w * s.viewport.zoom,
                 )
             }
-            LabelTarget::Edge(id) => {
+            LabelTarget::Edge {
+                id,
+                target,
+                create_at_t,
+            } => {
                 let e = s.edges.iter().find(|e| e.id == *id)?;
-                let (x, y) = gpui_flow::edges::compute_edge_label_position(s, e)?;
+                let (x, y) = if let Some(t) = *create_at_t {
+                    let point = gpui_flow::edges::edge_label_anchor(s, e, t, 0.0, 0.0)?;
+                    s.viewport.flow_to_screen(point)
+                } else {
+                    let placed = gpui_flow::edges::layout_edge_labels(s);
+                    if let Some(label) = placed
+                        .iter()
+                        .find(|label| label.edge_id == *id && &label.target == target)
+                    {
+                        s.viewport.flow_to_screen(label.center)
+                    } else {
+                        gpui_flow::edges::compute_edge_label_position(s, e)?
+                    }
+                };
                 (x, y, 200.)
             }
         };

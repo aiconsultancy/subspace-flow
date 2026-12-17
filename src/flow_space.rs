@@ -716,7 +716,7 @@ pub fn render_edge_toolbar(
     state: &Entity<FlowState>,
     cx: &mut App,
 ) -> AnyElement {
-    edge_actions(edge, state, None, cx)
+    edge_actions(edge, state, None, None, cx)
 }
 
 pub(crate) const ELBOW: gpui_flow::EdgeType = gpui_flow::EdgeType::Step { offset: 18. };
@@ -757,6 +757,7 @@ pub(crate) fn edge_actions(
     edge: &gpui_flow::FlowEdge,
     state: &Entity<FlowState>,
     on_label: Option<Box<dyn Fn(&mut gpui_kit::Window, &mut App)>>,
+    on_add_label: Option<Box<dyn Fn(&mut gpui_kit::Window, &mut App)>>,
     cx: &mut App,
 ) -> AnyElement {
     use gpui_flow::{EdgeType, MarkerType};
@@ -793,70 +794,84 @@ pub(crate) fn edge_actions(
     let bar = floating_toolbar(3.0, &tokens);
     let bar = if let Some(on_activate) = on_label {
         let direct = edge.waypoints.is_empty();
-        bar.child(ReleaseActionButton {
+        let bar = bar.child(ReleaseActionButton {
             id: "edge-label",
             label: "Label",
             ink: tokens.fg,
             on_activate,
-        })
-        .child(toolbar_divider(12., &tokens))
-        .child(toggle(
-            "route-straight",
-            "Straight",
-            direct && edge.edge_type == EdgeType::Straight,
-            |e| {
-                e.edge_type = EdgeType::Straight;
-                e.waypoints.clear();
-            },
-        ))
-        .child(toggle(
-            "route-elbow",
-            "Elbow",
-            direct
-                && matches!(
-                    edge.edge_type,
-                    EdgeType::Step { .. } | EdgeType::SmoothStep { .. }
-                ),
-            |e| {
-                e.edge_type = ELBOW;
-                e.waypoints.clear();
-            },
-        ))
-        .child(toggle(
-            "route-curve",
-            "Curve",
-            direct
-                && matches!(
-                    edge.edge_type,
-                    EdgeType::Bezier { .. } | EdgeType::SimpleBezier
-                ),
-            |e| {
-                e.edge_type = EdgeType::SimpleBezier;
-                e.waypoints.clear();
-            },
-        ))
-        .child(toolbar_divider(12., &tokens))
-        .child(toggle("route-dashed", "Dashed", edge.dashed, |e| {
-            e.dashed = !e.dashed;
-        }))
-        .child(toolbar_divider(12., &tokens))
-        .child(toggle(
-            "route-marker-start",
-            start_marker_label(edge.marker_start),
-            edge.marker_start != MarkerType::None,
-            |e| {
-                e.marker_start = next_marker(e.marker_start);
-            },
-        ))
-        .child(toolbar_divider(12., &tokens))
-        .child(toggle(
-            "route-marker-end",
-            end_marker_label(edge.marker_end),
-            edge.marker_end != MarkerType::None,
-            |e| {
-                e.marker_end = next_marker(e.marker_end);
-            },
-        ))
+        });
+        let bar = if edge.extra_labels.len() < gpui_flow::MAX_EDGE_EXTRA_LABELS {
+            if let Some(on_add) = on_add_label {
+                bar.child(ReleaseActionButton {
+                    id: "edge-add-label",
+                    label: "+ Label",
+                    ink: tokens.fg,
+                    on_activate: on_add,
+                })
+            } else {
+                bar
+            }
+        } else {
+            bar
+        };
+        bar.child(toolbar_divider(12., &tokens))
+            .child(toggle(
+                "route-straight",
+                "Straight",
+                direct && edge.edge_type == EdgeType::Straight,
+                |e| {
+                    e.edge_type = EdgeType::Straight;
+                    e.waypoints.clear();
+                },
+            ))
+            .child(toggle(
+                "route-elbow",
+                "Elbow",
+                direct
+                    && matches!(
+                        edge.edge_type,
+                        EdgeType::Step { .. } | EdgeType::SmoothStep { .. }
+                    ),
+                |e| {
+                    e.edge_type = ELBOW;
+                    e.waypoints.clear();
+                },
+            ))
+            .child(toggle(
+                "route-curve",
+                "Curve",
+                direct
+                    && matches!(
+                        edge.edge_type,
+                        EdgeType::Bezier { .. } | EdgeType::SimpleBezier
+                    ),
+                |e| {
+                    e.edge_type = EdgeType::SimpleBezier;
+                    e.waypoints.clear();
+                },
+            ))
+            .child(toolbar_divider(12., &tokens))
+            .child(toggle("route-dashed", "Dashed", edge.dashed, |e| {
+                e.dashed = !e.dashed;
+            }))
+            .child(toolbar_divider(12., &tokens))
+            .child(toggle(
+                "route-marker-start",
+                start_marker_label(edge.marker_start),
+                edge.marker_start != MarkerType::None,
+                |e| {
+                    e.marker_start = next_marker(e.marker_start);
+                },
+            ))
+            .child(toolbar_divider(12., &tokens))
+            .child(toggle(
+                "route-marker-end",
+                end_marker_label(edge.marker_end),
+                edge.marker_end != MarkerType::None,
+                |e| {
+                    e.marker_end = next_marker(e.marker_end);
+                },
+            ))
     } else {
         bar.child(toggle("edge-tb-anim", "Animate", edge.animated, |e| {
             e.animated = !e.animated

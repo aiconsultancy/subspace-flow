@@ -87,6 +87,8 @@ pub struct Layout {
     #[serde(default)]
     edge_labels: HashMap<String, String>,
     #[serde(default)]
+    edge_label_layouts: HashMap<String, EdgeLabelLayoutEdit>,
+    #[serde(default)]
     edge_routes: HashMap<String, RouteEdit>,
     #[serde(default)]
     end_markers: HashMap<String, gpui_flow::MarkerType>,
@@ -112,6 +114,8 @@ pub struct Layout {
     pub bookmarks: Option<Vec<gpui_flow::ViewportBookmark>>,
     pub focus_edge: Option<String>,
     pub pick_edge: Option<EdgePick>,
+    #[serde(default)]
+    pub drag_label: Option<LabelDragProbe>,
     pub probe: Option<Probe>,
     pub(crate) insert: Option<crate::spaces::architecture::insertion::Probe>,
     pub(crate) recognize: Option<PencilProbe>,
@@ -232,6 +236,25 @@ impl RouteEdit {
 pub struct EdgePick {
     point: FlowPoint,
     zoom: f32,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EdgeLabelLayoutEdit {
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub placement: Option<gpui_flow::EdgeLabelPlacement>,
+    #[serde(default)]
+    pub extra_labels: Vec<gpui_flow::EdgeLabel>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LabelDragProbe {
+    pub edge: String,
+    pub target: String, // "primary" or extra label id
+    pub point: FlowPoint,
 }
 
 #[derive(Deserialize)]
@@ -511,7 +534,7 @@ impl Diagram {
     }
 
     pub fn pick_edge(&self, pick: EdgePick) -> Result<Value, String> {
-        use gpui_flow::edges::{compute_edge_label_position, hit_test_edges};
+        use gpui_flow::edges::{compute_edge_label_position, hit_test_edges, layout_edge_labels};
         if self.board != Board::Architecture
             || !valid_position(pick.point)
             || !(0.02..=5.).contains(&pick.zoom)
@@ -521,35 +544,105 @@ impl Diagram {
         let s = &self.state;
         let (x, y) = s.viewport.flow_to_screen(pick.point);
         let scale = s.viewport.zoom;
-        let hit = hit_test_edges(s, x, y, 8. * scale / pick.zoom);
-        let mut line = Value::Null;
-        for edge in s
-            .edges
-            .iter()
-            .rev()
-            .filter(|e| e.selectable && !e.hidden && !e.temporary)
-        {
-            let on_line = hit.as_ref() == Some(&edge.id);
-            if !on_line && edge.label.is_none() {
-                continue;
-            }
-            let Some((cx, cy)) = compute_edge_label_position(s, edge) else {
-                continue;
-            };
-            let center = s.viewport.screen_to_flow(cx, cy);
-            let target = json!({"id":edge.id,"center":center});
-            // Include the 13px label and its halo when the route bends away.
-            if let Some(text) = &edge.label
-                && (x - cx).abs() <= scale * (text.chars().count() as f32 * 3.8 + 3.)
-                && (y - cy).abs() <= 11. * scale
+        let placed = layout_edge_labels(s);
+        for label in placed.iter().rev() {
+            if !s
+                .edges
+                .iter()
+                .any(|e| e.id == label.edge_id && e.selectable && !e.hidden && !e.temporary)
             {
-                return Ok(target);
+                continue;
             }
-            if on_line {
-                line = target;
+            let (cx, cy) = s.viewport.flow_to_screen(label.center);
+            if (x - cx).abs() <= scale * label.size.0 * 0.5
+                && (y - cy).abs() <= scale * label.size.1 * 0.5
+            {
+                let label_target = match &label.target {
+                    gpui_flow::EdgeLabelTarget::Primary => "primary".to_owned(),
+                    gpui_flow::EdgeLabelTarget::Extra(id) => id.to_string(),
+                };
+                return Ok(json!({
+                    "id": label.edge_id,
+                    "center": label.center,
+                    "labelTarget": label_target,
+                }));
             }
         }
-        Ok(line)
+        let hit = hit_test_edges(s, x, y, 8. * scale / pick.zoom);
+        let Some(edge_id) = hit else {
+            return Ok(Value::Null);
+        };
+        let Some(edge) = s
+            .edges
+            .iter()
+            .find(|e| e.id == edge_id && e.selectable && !e.hidden && !e.temporary)
+        else {
+            return Ok(Value::Null);
+        };
+        let Some((cx, cy)) = compute_edge_label_position(s, edge) else {
+            return Ok(Value::Null);
+        };
+        let center = s.viewport.screen_to_flow(cx, cy);
+        Ok(json!({"id": edge.id, "center": center, "labelTarget": null}))
+    }
+
+    pub fn preview_label_drag(&mut self, probe: LabelDragProbe) -> Result<Value, String> {
+        if self.board != Board::Architecture || !valid_position(probe.point) {
+            return Err("Invalid connector label drag".into());
+        }
+        let index = self
+            .state
+            .edges
+            .iter()
+            .position(|e| {
+                e.id.as_ref() == probe.edge.as_str() && e.selectable && !e.hidden && !e.temporary
+            })
+            .ok_or("Unknown connector")?;
+        let target = if probe.target == "primary" {
+            if self.state.edges[index].label.is_none() {
+                return Err("Unknown connector label".into());
+            }
+            gpui_flow::EdgeLabelTarget::Primary
+        } else {
+            if !self.state.edges[index]
+                .extra_labels
+                .iter()
+                .any(|label| label.id.as_ref() == probe.target.as_str())
+            {
+                return Err("Unknown connector label".into());
+            }
+            gpui_flow::EdgeLabelTarget::Extra(probe.target.clone().into())
+        };
+        let placement = gpui_flow::edges::project_point_to_edge(
+            &self.state,
+            &self.state.edges[index],
+            probe.point,
+        )
+        .ok_or("Connector has no route")?;
+        let edge = &mut self.state.edges[index];
+        match &target {
+            gpui_flow::EdgeLabelTarget::Primary => edge.label_placement = Some(placement),
+            gpui_flow::EdgeLabelTarget::Extra(id) => {
+                if let Some(extra) = edge.extra_labels.iter_mut().find(|label| &label.id == id) {
+                    extra.t = placement.t;
+                    extra.offset_x = placement.offset_x;
+                    extra.offset_y = placement.offset_y;
+                }
+            }
+        }
+        let placed = gpui_flow::edges::layout_edge_labels(&self.state);
+        let center = placed
+            .iter()
+            .find(|label| label.edge_id.as_ref() == probe.edge.as_str() && label.target == target)
+            .map(|label| label.center)
+            .ok_or("Connector label could not be placed")?;
+        Ok(json!({
+            "edge": probe.edge,
+            "target": probe.target,
+            "placement": placement,
+            "x": center.x,
+            "y": center.y,
+        }))
     }
 
     pub fn apply_layout(&mut self, mut layout: Layout) -> Result<Vec<usize>, String> {
@@ -579,10 +672,16 @@ impl Diagram {
         if has_layers && self.board != Board::Architecture {
             return Err("Layer edits require a Draw document".into());
         }
+        if (!layout.edge_label_layouts.is_empty() || layout.drag_label.is_some())
+            && self.board != Board::Architecture
+        {
+            return Err("Connector labels require a Draw document".into());
+        }
         let has_other_edits = !layout.add_edges.is_empty()
             || !layout.restore_edges.is_empty()
             || !layout.remove_edges.is_empty()
             || !layout.edge_labels.is_empty()
+            || !layout.edge_label_layouts.is_empty()
             || !layout.edge_routes.is_empty()
             || !layout.end_markers.is_empty()
             || !layout.start_markers.is_empty()
@@ -599,6 +698,7 @@ impl Diagram {
             || layout.erase.is_some()
             || layout.focus_edge.is_some()
             || layout.pick_edge.is_some()
+            || layout.drag_label.is_some()
             || !collapsed.is_empty()
             || has_layers;
         if !has_other_edits && (paper.is_some() || bookmarks.is_some()) {
@@ -610,7 +710,10 @@ impl Diagram {
             }
             return Ok(Vec::new());
         }
-        let rollback = (!collapsed.is_empty() || has_layers).then(|| {
+        let rollback = (!collapsed.is_empty()
+            || has_layers
+            || !layout.edge_label_layouts.is_empty())
+        .then(|| {
             (
                 self.state.nodes.clone(),
                 self.state.edges.clone(),
@@ -621,6 +724,7 @@ impl Diagram {
             || !layout.restore_edges.is_empty()
             || !layout.remove_edges.is_empty()
             || !layout.edge_labels.is_empty()
+            || !layout.edge_label_layouts.is_empty()
             || !layout.edge_routes.is_empty()
             || !layout.end_markers.is_empty()
             || !layout.start_markers.is_empty()
@@ -642,6 +746,7 @@ impl Diagram {
                 let restore = std::mem::take(&mut layout.restore_edges);
                 let add = std::mem::take(&mut layout.add_edges);
                 let mut labels = std::mem::take(&mut layout.edge_labels);
+                let mut label_layouts = std::mem::take(&mut layout.edge_label_layouts);
                 let mut routes = std::mem::take(&mut layout.edge_routes);
                 let mut markers = std::mem::take(&mut layout.end_markers);
                 let mut start_markers = std::mem::take(&mut layout.start_markers);
@@ -781,8 +886,53 @@ impl Diagram {
                         }
                         edge.label = (!text.trim().is_empty()).then_some(text.into());
                     }
+                    if let Some(edit) = label_layouts.remove(edge.id.as_ref()) {
+                        if let Some(label) = &edit.label
+                            && (!valid_text(label) || label.contains('\n'))
+                        {
+                            return Err("Invalid connector label".into());
+                        }
+                        if let Some(placement) = &edit.placement
+                            && !placement.is_valid()
+                        {
+                            return Err("Invalid connector label placement".into());
+                        }
+                        if edit.extra_labels.len() > gpui_flow::MAX_EDGE_EXTRA_LABELS {
+                            return Err(format!(
+                                "At most {} additional connector labels are allowed",
+                                gpui_flow::MAX_EDGE_EXTRA_LABELS
+                            ));
+                        }
+                        let mut ids = HashSet::new();
+                        let mut extra_labels = Vec::with_capacity(edit.extra_labels.len());
+                        for extra in edit.extra_labels {
+                            if !extra.is_valid()
+                                || !ids.insert(extra.id.clone())
+                                || !valid_text(&extra.text)
+                                || extra.text.contains('\n')
+                            {
+                                return Err("Invalid additional connector label".into());
+                            }
+                            if extra.text.trim().is_empty() {
+                                continue;
+                            }
+                            extra_labels.push(extra);
+                        }
+                        let cleaned_primary = edit.label.and_then(|text| {
+                            let trimmed = text.trim();
+                            (!trimmed.is_empty()).then_some(text.into())
+                        });
+                        edge.label = cleaned_primary;
+                        edge.label_placement = if edge.label.is_some() {
+                            edit.placement
+                        } else {
+                            None
+                        };
+                        edge.extra_labels = extra_labels;
+                    }
                 }
                 if !labels.is_empty()
+                    || !label_layouts.is_empty()
                     || !routes.is_empty()
                     || !markers.is_empty()
                     || !start_markers.is_empty()
@@ -802,6 +952,7 @@ impl Diagram {
             || layout.erase.is_some()
             || layout.focus_edge.is_some()
             || layout.pick_edge.is_some()
+            || layout.drag_label.is_some()
             || !layout.add_nodes.is_empty()
             || !layout.remove_nodes.is_empty()
         {
@@ -3915,5 +4066,329 @@ Handles orders",
             preview.is_some(),
             "insertion probe must still hit connector through dragged candidate"
         );
+    }
+
+    #[test]
+    fn connector_label_layouts_apply_atomically_and_validate() {
+        use gpui_flow::{EdgeLabel, EdgeLabelPlacement, EdgeType, FlowEdge};
+        let edge = FlowEdge::new("e", "a", "b")
+            .edge_type(EdgeType::Straight)
+            .label("Primary");
+        let mut diagram = diagram_with(vec![shape("a", 0., 0.), shape("b", 500., 0.)], vec![edge]);
+        let parse = |value: Value| -> Layout { serde_json::from_value(value).unwrap() };
+        let edit = parse(json!({
+            "revision":"test","positions":{},
+            "edge_label_layouts":{"e":{
+                "label":"Primary",
+                "placement":{"t":0.3,"offset_x":5.0,"offset_y":-4.0},
+                "extra_labels":[
+                    {"id":"lbl-1","text":"1:N","t":0.22},
+                    {"id":"lbl-2","text":"HTTPS","t":0.78,"offset_x":10.0,"offset_y":-6.0},
+                    {"id":"lbl-blank","text":"   ","t":0.5}
+                ]
+            }}
+        }));
+        diagram.apply_layout(edit).unwrap();
+        let e = &diagram.state.edges[0];
+        assert_eq!(e.label.as_deref(), Some("Primary"));
+        assert_eq!(
+            e.label_placement,
+            Some(EdgeLabelPlacement {
+                t: 0.3,
+                offset_x: 5.0,
+                offset_y: -4.0
+            })
+        );
+        assert_eq!(e.extra_labels.len(), 2);
+        assert_eq!(e.extra_labels[0], EdgeLabel::new("lbl-1", "1:N", 0.22));
+        let mut second = EdgeLabel::new("lbl-2", "HTTPS", 0.78);
+        second.offset_x = 10.0;
+        second.offset_y = -6.0;
+        assert_eq!(e.extra_labels[1], second);
+
+        // Clearing the primary label also drops its placement; blank extras are dropped.
+        let update = parse(json!({
+            "revision":"test","positions":{},
+            "edge_label_layouts":{"e":{
+                "label":null,
+                "placement":{"t":0.4},
+                "extra_labels":[
+                    {"id":"lbl-2","text":"gRPC","t":0.78,"offset_x":10.0,"offset_y":-6.0},
+                    {"id":"lbl-3","text":"","t":0.5}
+                ]
+            }}
+        }));
+        diagram.apply_layout(update).unwrap();
+        let e = &diagram.state.edges[0];
+        assert_eq!(e.label, None);
+        assert_eq!(e.label_placement, None);
+        assert_eq!(e.extra_labels.len(), 1);
+        assert_eq!(e.extra_labels[0].id, "lbl-2");
+        assert_eq!(e.extra_labels[0].text, "gRPC");
+
+        let clear = parse(json!({
+            "revision":"test","positions":{},
+            "edge_label_layouts":{"e":{
+                "label":"Back",
+                "extra_labels":[{"id":"lbl-2","text":" ","t":0.78}]
+            }}
+        }));
+        diagram.apply_layout(clear).unwrap();
+        let e = &diagram.state.edges[0];
+        assert_eq!(e.label.as_deref(), Some("Back"));
+        assert_eq!(e.label_placement, None);
+        assert!(e.extra_labels.is_empty());
+
+        let before_nodes = diagram.state.nodes.clone();
+        let before_edges = diagram.state.edges.clone();
+        let too_many: Vec<Value> = (0..=gpui_flow::MAX_EDGE_EXTRA_LABELS)
+            .map(|i| json!({"id":format!("lbl-{i}"),"text":"X","t":0.5}))
+            .collect();
+        let invalid = [
+            json!({
+                "revision":"test","positions":{"a":{"x":50.,"y":10.}},
+                "edge_label_layouts":{"e":{"label":"Bad","extra_labels":too_many}}
+            }),
+            json!({
+                "revision":"test","positions":{"a":{"x":50.,"y":10.}},
+                "edge_label_layouts":{"e":{"label":"Bad","extra_labels":[
+                    {"id":"lbl-1","text":"A","t":0.22},
+                    {"id":"lbl-1","text":"B","t":0.78}
+                ]}}
+            }),
+            json!({
+                "revision":"test","positions":{"a":{"x":50.,"y":10.}},
+                "edge_label_layouts":{"e":{"label":"Okay","extra_labels":[
+                    {"id":"","text":"No id","t":0.5}
+                ]}}
+            }),
+            json!({
+                "revision":"test","positions":{"a":{"x":50.,"y":10.}},
+                "edge_label_layouts":{"e":{"label":"bad\nlabel","extra_labels":[]}}
+            }),
+            json!({
+                "revision":"test","positions":{"a":{"x":50.,"y":10.}},
+                "edge_label_layouts":{"e":{"label":"Okay","extra_labels":[
+                    {"id":"lbl-1","text":"bad\nextra","t":0.22}
+                ]}}
+            }),
+            json!({
+                "revision":"test","positions":{"a":{"x":50.,"y":10.}},
+                "edge_label_layouts":{"e":{"label":"Okay","placement":{"t":2.0},"extra_labels":[]}}
+            }),
+            json!({
+                "revision":"test","positions":{"a":{"x":50.,"y":10.}},
+                "edge_label_layouts":{"e":{"label":"Okay","extra_labels":[
+                    {"id":"lbl-1","text":"X","t":0.5,"offset_x":500.0}
+                ]}}
+            }),
+            json!({
+                "revision":"test","positions":{"a":{"x":50.,"y":10.}},
+                "edge_label_layouts":{"unknown":{"label":"Ghost"}}
+            }),
+        ];
+        for invalid in invalid {
+            assert!(diagram.apply_layout(parse(invalid)).is_err());
+            assert_eq!(diagram.state.nodes, before_nodes);
+            assert_eq!(diagram.state.edges, before_edges);
+        }
+        let mut builder = Diagram {
+            board: Board::Builder,
+            state: FlowState::new(vec![], vec![]),
+            assets: Library::new(),
+            revision: String::new(),
+        };
+        assert_eq!(
+            builder
+                .apply_layout(parse(json!({
+                    "revision":"test","positions":{},
+                    "edge_label_layouts":{"e":{"label":"Nope"}}
+                })))
+                .unwrap_err(),
+            "Connector labels require a Draw document"
+        );
+    }
+
+    #[test]
+    fn label_drag_preview_projects_snaps_and_updates_svg() {
+        use gpui_flow::{EdgeLabel, EdgeType, FlowEdge, FlowPoint, MarkerType};
+        let mut edge = FlowEdge::new("e", "a", "b")
+            .edge_type(EdgeType::Straight)
+            .label("Primary")
+            .extra_labels(vec![EdgeLabel::new("lbl-1", "1:N", 0.78)]);
+        edge.marker_end = MarkerType::None;
+        let mut diagram = diagram_with(vec![shape("a", 0., 0.), shape("b", 400., 0.)], vec![edge]);
+        let anchor = gpui_flow::edges::edge_label_anchor(
+            &diagram.state,
+            &diagram.state.edges[0],
+            0.5,
+            0.,
+            0.,
+        )
+        .unwrap();
+        assert!((anchor.y - 44.).abs() < 0.01);
+        let before = scene::connections(&diagram);
+        let snapped = diagram
+            .preview_label_drag(LabelDragProbe {
+                edge: "e".into(),
+                target: "primary".into(),
+                point: FlowPoint::new(anchor.x, anchor.y + 5.),
+            })
+            .unwrap();
+        assert_eq!(snapped["edge"], "e");
+        assert_eq!(snapped["target"], "primary");
+        assert!(snapped["placement"]["t"].as_f64().is_some());
+        assert!(snapped["placement"]["offset_x"].is_null());
+        assert!(snapped["placement"]["offset_y"].is_null());
+        assert!((snapped["x"].as_f64().unwrap() - f64::from(anchor.x)).abs() < 0.01);
+        assert!((snapped["y"].as_f64().unwrap() - f64::from(anchor.y)).abs() < 0.01);
+
+        let moved = diagram
+            .preview_label_drag(LabelDragProbe {
+                edge: "e".into(),
+                target: "lbl-1".into(),
+                point: FlowPoint::new(360., 120.),
+            })
+            .unwrap();
+        assert_eq!(moved["target"], "lbl-1");
+        let t = moved["placement"]["t"].as_f64().unwrap();
+        assert!((0.05..=0.95).contains(&t));
+        let after = scene::connections(&diagram);
+        assert_ne!(before, after);
+        let placed = gpui_flow::edges::layout_edge_labels(&diagram.state);
+        let extra = placed
+            .iter()
+            .find(|label| {
+                label.edge_id == "e"
+                    && label.target == gpui_flow::EdgeLabelTarget::Extra("lbl-1".into())
+            })
+            .unwrap();
+        assert!((moved["x"].as_f64().unwrap() - f64::from(extra.center.x)).abs() < 0.01);
+        assert!((moved["y"].as_f64().unwrap() - f64::from(extra.center.y)).abs() < 0.01);
+        assert!((extra.center.x - 360.).abs() < 0.01);
+        assert!((extra.center.y - 120.).abs() < 0.01);
+
+        for bad in [
+            LabelDragProbe {
+                edge: "missing".into(),
+                target: "primary".into(),
+                point: anchor,
+            },
+            LabelDragProbe {
+                edge: "e".into(),
+                target: "unknown".into(),
+                point: anchor,
+            },
+            LabelDragProbe {
+                edge: "e".into(),
+                target: "primary".into(),
+                point: FlowPoint::new(f32::NAN, 0.),
+            },
+        ] {
+            assert!(diagram.preview_label_drag(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn edge_pick_returns_primary_and_extra_label_targets() {
+        use gpui_flow::{EdgeLabel, EdgeLabelPlacement, EdgeType, FlowEdge};
+        let mut edge = FlowEdge::new("e", "a", "b")
+            .edge_type(EdgeType::Straight)
+            .label("Primary")
+            .label_placement(EdgeLabelPlacement {
+                t: 0.25,
+                offset_x: 0.,
+                offset_y: 0.,
+            })
+            .extra_labels(vec![EdgeLabel::new("lbl-1", "1:N", 0.78)]);
+        edge.marker_end = gpui_flow::MarkerType::None;
+        let diagram = diagram_with(vec![shape("a", 0., 0.), shape("b", 600., 0.)], vec![edge]);
+        let placed = gpui_flow::edges::layout_edge_labels(&diagram.state);
+        assert_eq!(placed.len(), 2);
+        for (label, expected) in placed.iter().zip(["primary", "lbl-1"]) {
+            let hit = diagram
+                .pick_edge(EdgePick {
+                    point: label.center,
+                    zoom: 1.,
+                })
+                .unwrap();
+            assert_eq!(hit["id"], "e");
+            assert_eq!(hit["labelTarget"], expected);
+            assert_eq!(hit["center"], json!(label.center));
+        }
+        let route = gpui_flow::edges::edge_label_anchor(
+            &diagram.state,
+            &diagram.state.edges[0],
+            0.5,
+            0.,
+            0.,
+        )
+        .unwrap();
+        let line = diagram
+            .pick_edge(EdgePick {
+                point: route,
+                zoom: 1.,
+            })
+            .unwrap();
+        assert_eq!(line["id"], "e");
+        assert!(line["labelTarget"].is_null());
+    }
+
+    #[test]
+    fn scene_highlight_exposes_laid_out_labels_and_describe_limits_extra_labels() {
+        use gpui_flow::{EdgeLabel, EdgeLabelPlacement, EdgeType, FlowEdge};
+        let mut edge = FlowEdge::new("e", "a", "b")
+            .edge_type(EdgeType::Straight)
+            .label("Primary")
+            .label_placement(EdgeLabelPlacement {
+                t: 0.25,
+                offset_x: 12.0,
+                offset_y: -8.0,
+            })
+            .extra_labels(vec![
+                EdgeLabel::new("lbl-1", "1:N", 0.78),
+                EdgeLabel::new("lbl-2", "HTTPS", 0.5),
+            ]);
+        edge.marker_end = gpui_flow::MarkerType::None;
+        let mut diagram = diagram_with(vec![shape("a", 0., 0.), shape("b", 700., 0.)], vec![edge]);
+        let described = scene::describe(&diagram, "drawing");
+        assert_eq!(
+            described["maxExtraLabels"],
+            json!(gpui_flow::MAX_EDGE_EXTRA_LABELS)
+        );
+        let placed = gpui_flow::edges::layout_edge_labels(&diagram.state);
+        let highlighted = scene::highlight(&mut diagram, "e").unwrap();
+        let labels = highlighted["labels"].as_array().unwrap();
+        assert_eq!(labels.len(), 3);
+        let ids: Vec<&str> = labels
+            .iter()
+            .map(|label| label["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["primary", "lbl-1", "lbl-2"]);
+        let mut boxes = Vec::new();
+        for (item, placed) in labels.iter().zip(&placed) {
+            assert_eq!(item["text"].as_str(), Some(placed.text.as_ref()));
+            let x = item["x"].as_f64().unwrap() as f32;
+            let y = item["y"].as_f64().unwrap() as f32;
+            assert!((x - placed.center.x).abs() < 0.01);
+            assert!((y - placed.center.y).abs() < 0.01);
+            assert!((item["t"].as_f64().unwrap() as f32 - placed.t).abs() < 0.001);
+            let w = (item["text"].as_str().unwrap().chars().count() as f32 * 7.2 + 18.0).max(28.0);
+            let h = 22.0;
+            boxes.push((x - w * 0.5, y - h * 0.5, x + w * 0.5, y + h * 0.5));
+        }
+        assert_eq!(labels[0]["offset_x"].as_f64().unwrap(), 12.0);
+        assert_eq!(labels[0]["offset_y"].as_f64().unwrap(), -8.0);
+        assert_eq!(labels[1]["offset_x"].as_f64().unwrap(), 0.0);
+        assert_eq!(labels[1]["offset_y"].as_f64().unwrap(), 0.0);
+        for i in 0..boxes.len() {
+            for j in i + 1..boxes.len() {
+                let (a, b) = (boxes[i], boxes[j]);
+                assert!(
+                    !(a.0 < b.2 && a.2 > b.0 && a.1 < b.3 && a.3 > b.1),
+                    "labels {i} and {j} overlap"
+                );
+            }
+        }
     }
 }

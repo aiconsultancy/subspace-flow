@@ -1,0 +1,1 @@
+{"title":"Multiple draggable connector labels in Chrome Draw","panels":[{"image":"Chrome-before.png","label":"Before (single fixed label, no drag handles)"},{"image":"Chrome-after.png","label":"After (+ Label, draggable handles, rename and collision avoidance)"}]}

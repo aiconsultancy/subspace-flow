@@ -2206,11 +2206,13 @@ function connections(svg, highlight) {
   if (selectedEdge && highlight?.id === selectedEdge.link.id) {
     selectedEdge.center = highlight.center;
     selectedEdge.endpoints = highlight.endpoints;
+    if (Array.isArray(highlight.labels)) selectedEdge.labels = highlight.labels;
     svg = highlight.svg;
     keepLabels = true;
     showBends();
   }
   drawLines(svg, keepLabels);
+  showLabels();
 }
 
 function drawLines(svg, keepLabels = false) {
@@ -2480,6 +2482,7 @@ function view() {
   applyGrid();
   showGrips();
   showBends();
+  showLabels();
   world.style.transform = `translate(${tx}px,${ty}px) scale(${zoom})`;
   $("scale").textContent = `${Math.round(zoom * 100)}%`;
   renderMinimap();
@@ -2744,6 +2747,7 @@ function changes() {
     if (now !== Boolean(collapsedBefore.get(n.id))) collapsed[n.id] = now;
   }
   const edge_labels = Object.create(null),
+    edge_label_layouts = Object.create(null),
     endpoints = Object.create(null),
     end_markers = Object.create(null),
     start_markers = Object.create(null),
@@ -2772,7 +2776,21 @@ function changes() {
         );
     const dashed = Boolean(edge.dashed);
     if (dashed !== baseDashed) dashes[id] = dashed;
-    if ((label ?? "") !== (before?.label ?? "")) edge_labels[id] = label ?? "";
+    const currentLabelState = labelStateOf(edge);
+    const beforeLabelState = before
+      ? labelStateOf(before)
+      : { label: null, label_placement: null, extra_labels: [] };
+    if (!sameLabelState(currentLabelState, beforeLabelState)) {
+      edge_label_layouts[id] = {
+        label: currentLabelState.label,
+        placement: layoutPlacement(currentLabelState.label_placement),
+        extra_labels: currentLabelState.extra_labels.map((item) =>
+          layoutExtraLabel(item),
+        ),
+      };
+    } else if ((label ?? "") !== (before?.label ?? "")) {
+      edge_labels[id] = label ?? "";
+    }
     const previous = before?.route ?? straight;
     const route = routeOf(edge);
     if (
@@ -2810,6 +2828,7 @@ function changes() {
     remove_nodes,
     add_edges,
     edge_labels,
+    edge_label_layouts,
     endpoints,
     end_markers,
     start_markers,
@@ -2827,20 +2846,84 @@ function routeOf({
 }) {
   return { edge_type, waypoints };
 }
+function labelStateOf(link) {
+  return {
+    label: link.label ?? null,
+    label_placement: link.label_placement ? { ...link.label_placement } : null,
+    extra_labels: (link.extra_labels ?? []).map((l) => ({ ...l })),
+  };
+}
+function cloneLabelState(state) {
+  return {
+    label: state.label ?? null,
+    label_placement: state.label_placement
+      ? { ...state.label_placement }
+      : null,
+    extra_labels: (state.extra_labels ?? []).map((l) => ({ ...l })),
+  };
+}
+function applyLabelState(link, state) {
+  const next = cloneLabelState(state);
+  link.label = next.label;
+  link.label_placement = next.label_placement;
+  link.extra_labels = next.extra_labels;
+}
+function placementKey(placement) {
+  if (!placement) return "";
+  return `${Number(placement.t ?? 0)}|${Number(placement.offset_x ?? 0)}|${Number(placement.offset_y ?? 0)}`;
+}
+function sameLabelState(a, b) {
+  if ((a.label ?? null) !== (b.label ?? null)) return false;
+  if (placementKey(a.label_placement) !== placementKey(b.label_placement))
+    return false;
+  const left = a.extra_labels ?? [];
+  const right = b.extra_labels ?? [];
+  if (left.length !== right.length) return false;
+  return left.every((item, index) => {
+    const other = right[index];
+    return (
+      item.id === other.id &&
+      item.text === other.text &&
+      placementKey(item) === placementKey(other)
+    );
+  });
+}
+function layoutPlacement(placement) {
+  if (!placement) return null;
+  return {
+    t: placement.t,
+    offset_x: placement.offset_x ?? 0,
+    offset_y: placement.offset_y ?? 0,
+  };
+}
+function layoutExtraLabel(label) {
+  return {
+    id: label.id,
+    text: label.text,
+    t: label.t,
+    offset_x: label.offset_x ?? 0,
+    offset_y: label.offset_y ?? 0,
+  };
+}
 function rememberEdges() {
   return new Map(
-    graph.edges.map((e) => [
-      e,
-      {
-        source: e.source,
-        target: e.target,
-        label: e.label,
-        marker_start: e.marker_start ?? "None",
-        marker_end: e.marker_end,
-        dashed: Boolean(e.dashed),
-        route: routeOf(e),
-      },
-    ]),
+    graph.edges.map((e) => {
+      const labels = labelStateOf(e);
+      return [
+        e,
+        {
+          source: e.source,
+          target: e.target,
+          label: labels.label,
+          label_placement: labels.label_placement,
+          extra_labels: labels.extra_labels,
+          marker_start: e.marker_start ?? "None",
+          marker_end: e.marker_end,
+          dashed: Boolean(e.dashed),
+          route: routeOf(e),
+        },
+      ];
+    }),
   );
 }
 function nodeDraft(n) {
@@ -3805,7 +3888,7 @@ async function pickAt(e, edit = false) {
   const controller = new AbortController();
   picking = controller;
   try {
-    const { edge } = await request(
+    const { edge, labelTarget } = await request(
       "/api/preview",
       "POST",
       { ...changes(), pick_edge: { point, zoom } },
@@ -3815,11 +3898,16 @@ async function pickAt(e, edit = false) {
     picking = null;
     if (!edge) return edit && newNote(point);
     const link = graph.edges.find((item) => item.id === edge.id);
-    selectedEdge = { link, center: edge.center };
+    selectedEdge = {
+      link,
+      center: edge.center,
+      endpoints: edge.endpoints,
+      labels: Array.isArray(edge.labels) ? edge.labels : [],
+    };
     if (previewing) generation++;
     connections(plainLines, edge);
     controls();
-    if (edit) editConnector();
+    if (edit) editConnector(labelTarget || "primary");
   } catch (error) {
     if (picking === controller) {
       picking = null;
@@ -3828,30 +3916,167 @@ async function pickAt(e, edit = false) {
   }
 }
 
-function editConnector() {
+function editConnector(target = "primary", anchor = null) {
   if (!selectedEdge || editingBlocked()) return;
   const { link, center } = selectedEdge;
+  const item = selectedEdge.labels?.find((label) => label.id === target);
+  const extra =
+    target === "primary"
+      ? null
+      : (link.extra_labels ?? []).find((label) => label.id === target);
+  if (target !== "primary" && !extra) return;
+  const point = anchor ?? (item ? { x: item.x, y: item.y } : center);
   const box = canvas.getBoundingClientRect();
   openEditor({
-    value: link.label ?? "",
+    value:
+      target === "primary"
+        ? (link.label ?? item?.text ?? "")
+        : (extra?.text ?? item?.text ?? ""),
     name: "Connector label",
     placeholder: "Label this connector",
     box: {
-      x: box.x + tx + center.x * zoom,
-      y: box.y + ty + center.y * zoom,
+      x: box.x + tx + point.x * zoom,
+      y: box.y + ty + point.y * zoom,
       width: 0,
       height: 0,
     },
     finish(text, focus) {
       if (focus) canvas.focus({ preventScroll: true });
       if (text !== null) {
-        const label = text.trim() ? text : null;
-        if (label !== (link.label ?? null)) {
-          undo.push({ link, previous: { label: link.label } });
+        const trimmed = text.trim();
+        const previous = labelStateOf(link);
+        let changed = false;
+        if (target === "primary") {
+          const nextLabel = trimmed || null;
+          if (
+            nextLabel !== (link.label ?? null) ||
+            (!nextLabel && link.label_placement)
+          ) {
+            link.label = nextLabel;
+            if (!nextLabel) link.label_placement = null;
+            changed = true;
+          }
+        } else {
+          const extras = (link.extra_labels ?? []).map((label) => ({
+            ...label,
+          }));
+          const index = extras.findIndex((label) => label.id === target);
+          if (index >= 0) {
+            if (trimmed) {
+              if (extras[index].text !== trimmed) {
+                extras[index].text = trimmed;
+                link.extra_labels = extras;
+                changed = true;
+              }
+            } else {
+              extras.splice(index, 1);
+              link.extra_labels = extras;
+              changed = true;
+            }
+          }
+        }
+        if (changed) {
+          undo.push({ link, previous });
           redo.length = 0;
-          link.label = label;
           preview();
         }
+      }
+      controls();
+    },
+  });
+}
+
+function nextEdgeLabelT(link) {
+  const slots = [0.22, 0.78, 0.36, 0.64, 0.5];
+  const used = [];
+  if (link.label) used.push(Number(link.label_placement?.t ?? 0.5));
+  for (const label of link.extra_labels ?? [])
+    used.push(Number(label.t ?? 0.5));
+  for (const slot of slots) {
+    if (used.every((t) => Math.abs(slot - t) >= 0.1)) return slot;
+  }
+  let best = slots[0];
+  let bestGap = -1;
+  for (const slot of slots) {
+    const gap = used.length
+      ? Math.min(...used.map((t) => Math.abs(slot - t)))
+      : Infinity;
+    if (gap > bestGap) {
+      best = slot;
+      bestGap = gap;
+    }
+  }
+  return best;
+}
+
+function routePointAt(link, t) {
+  const ends = selectedEdge?.endpoints;
+  if (!ends?.source || !ends?.target)
+    return selectedEdge?.center ? { ...selectedEdge.center } : { x: 0, y: 0 };
+  const points = [ends.source, ...(link.waypoints ?? []), ends.target];
+  const segments = [];
+  let total = 0;
+  for (let index = 1; index < points.length; index++) {
+    const a = points[index - 1];
+    const b = points[index];
+    if (!a || !b) continue;
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    if (length <= 0) continue;
+    segments.push({ a, b, length });
+    total += length;
+  }
+  if (!total) return { x: points[0].x, y: points[0].y };
+  let remaining = total * Math.max(0, Math.min(1, t));
+  for (const segment of segments) {
+    if (remaining <= segment.length) {
+      const f = remaining / segment.length;
+      return {
+        x: segment.a.x + (segment.b.x - segment.a.x) * f,
+        y: segment.a.y + (segment.b.y - segment.a.y) * f,
+      };
+    }
+    remaining -= segment.length;
+  }
+  const last = segments[segments.length - 1];
+  return { x: last.b.x, y: last.b.y };
+}
+
+function addConnectorLabel() {
+  if (!selectedEdge || editingBlocked()) return;
+  const { link } = selectedEdge;
+  if (!link.label) return editConnector("primary");
+  const extras = link.extra_labels ?? [];
+  const maxExtra = graph.maxExtraLabels ?? 5;
+  if (extras.length >= maxExtra) return;
+  const t = nextEdgeLabelT(link);
+  const used = new Set(extras.map((label) => label.id));
+  let index = 1;
+  while (used.has(`lbl-${index}`)) index++;
+  const id = `lbl-${index}`;
+  const previous = labelStateOf(link);
+  const point = routePointAt(link, t);
+  const box = canvas.getBoundingClientRect();
+  openEditor({
+    value: "",
+    name: "Connector label",
+    placeholder: "Label this connector",
+    box: {
+      x: box.x + tx + point.x * zoom,
+      y: box.y + ty + point.y * zoom,
+      width: 0,
+      height: 0,
+    },
+    finish(text, focus) {
+      if (focus) canvas.focus({ preventScroll: true });
+      const trimmed = text === null ? "" : text.trim();
+      if (trimmed) {
+        link.extra_labels = [
+          ...(link.extra_labels ?? []).map((label) => ({ ...label })),
+          { id, text: trimmed, t, offset_x: 0, offset_y: 0 },
+        ];
+        undo.push({ link, previous });
+        redo.length = 0;
+        preview();
       }
       controls();
     },
@@ -3861,7 +4086,14 @@ function editConnector() {
 function editingBlocked() {
   return editor || saving || drag || conflict;
 }
-$("edge-label").onclick = editConnector;
+$("edge-label").onclick = () => editConnector("primary");
+$("add-edge-label").onclick = addConnectorLabel;
+$("edge-labels").ondblclick = (e) => {
+  const button = e.target.closest?.("button[data-edge-label]");
+  if (!button) return;
+  e.stopPropagation();
+  editConnector(button.dataset.edgeLabel);
+};
 $("dashed").onclick = () => {
   if (!selectedEdge || editingBlocked()) return;
   const { link } = selectedEdge;
@@ -3926,7 +4158,55 @@ $("bend").onclick = () => {
   applyRoute(link, { waypoints });
 };
 
+function showLabels() {
+  const container = $("edge-labels");
+  const labels = selectedEdge?.labels ?? [];
+  const hidden =
+    !selectedEdge ||
+    !labels.length ||
+    !!editor ||
+    saving ||
+    conflict ||
+    !!drag?.probe;
+  container.hidden = hidden;
+  if (hidden) {
+    if (container.childElementCount) container.replaceChildren();
+    return;
+  }
+  const ids = new Set(labels.map((label) => label.id));
+  const scale = Math.min(1.25, Math.max(0.75, zoom));
+  for (const child of [...container.children]) {
+    if (!ids.has(child.dataset.edgeLabel)) child.remove();
+  }
+  for (const label of labels) {
+    let button = [...container.children].find(
+      (child) => child.dataset.edgeLabel === label.id,
+    );
+    if (!button) {
+      button = document.createElement("button");
+      button.type = "button";
+      button.dataset.edgeLabel = label.id;
+      container.append(button);
+    }
+    const text = label.text ?? "";
+    button.setAttribute(
+      "aria-label",
+      `Move or double-click to edit label: ${text}`,
+    );
+    button.title =
+      "Drag to move label · Double-click to edit · Arrow keys to nudge";
+    button.style.width = `${Math.max(36, text.length * 7.6 + 22) * scale}px`;
+    const dragging = drag?.edgeLabel === label.id && drag.moved;
+    button.classList.toggle("dragging", Boolean(dragging));
+    if (!dragging) {
+      button.style.left = `${tx + label.x * zoom}px`;
+      button.style.top = `${ty + label.y * zoom}px`;
+    }
+  }
+}
+
 function showBends() {
+  showLabels();
   const ends = selectedEdge?.endpoints;
   $("endpoints").hidden = !ends || !!editor || saving || conflict || !!drag;
   if (ends)
@@ -3982,6 +4262,48 @@ function moveBend(e) {
   preview();
 }
 
+function previewWithLabelDrag(edge, target, point) {
+  if (!drag?.edgeLabel) return;
+  drag.labelDrag = { edge, target, point };
+  preview();
+}
+
+function moveEdgeLabel(e) {
+  if (!drag?.edgeLabel) return;
+  const dx = e.clientX - drag.x;
+  const dy = e.clientY - drag.y;
+  if (!drag.moved) {
+    if (Math.hypot(dx, dy) <= 3) return;
+    drag.moved = true;
+    drag.capture?.classList.add("dragging");
+  }
+  const point = {
+    x: drag.origin.x + dx / zoom,
+    y: drag.origin.y + dy / zoom,
+  };
+  if (drag.capture) {
+    drag.capture.style.left = `${tx + point.x * zoom}px`;
+    drag.capture.style.top = `${ty + point.y * zoom}px`;
+  }
+  previewWithLabelDrag(drag.link.id, drag.edgeLabel, point);
+}
+
+function applyLabelPlacement(link, target, placement) {
+  const next = layoutPlacement(placement);
+  if (!next) return false;
+  if (target === "primary") {
+    link.label_placement = next;
+    return true;
+  }
+  let found = false;
+  link.extra_labels = (link.extra_labels ?? []).map((label) => {
+    if (label.id !== target) return { ...label };
+    found = true;
+    return { ...label, ...next };
+  });
+  return found;
+}
+
 function showRoute() {
   showBends();
   $("route").hidden = !selectedEdge || !!editor;
@@ -3996,6 +4318,9 @@ function showRoute() {
         ? "Elbow"
         : "Curve";
   $("edge-label").disabled = saving || conflict;
+  const maxExtra = graph.maxExtraLabels ?? 5;
+  const extraCount = (selectedEdge.link.extra_labels ?? []).length;
+  $("add-edge-label").disabled = saving || conflict || extraCount >= maxExtra;
   const dashedButton = $("dashed");
   const isDashed = Boolean(selectedEdge.link.dashed);
   dashedButton.disabled = saving || conflict;
@@ -4784,6 +5109,16 @@ function runSearchQuery(raw) {
       ? nodeTitle(targetNode)
       : String(edge.target ?? "");
     const label = String(edge.label ?? "").trim();
+    const extraLabels = (edge.extra_labels ?? [])
+      .map((item) => ({
+        id: item.id,
+        text: String(item.text ?? "").trim(),
+        extra: true,
+      }))
+      .filter((item) => item.text);
+    const labelCandidates = label
+      ? [{ text: label, extra: false }, ...extraLabels]
+      : extraLabels;
     const startMarker = edge.marker_start ?? "None";
     const endMarker = edge.marker_end ?? graph?.arrowHead ?? "ArrowClosed";
     const traits = [...edgeTerms];
@@ -4804,7 +5139,7 @@ function runSearchQuery(raw) {
     const sourceLower = sourceTitle.toLowerCase();
     const targetLower = targetTitle.toLowerCase();
     const fields = {
-      label: label.toLowerCase(),
+      label: "",
       endpoints: [
         sourceLower,
         targetLower,
@@ -4816,21 +5151,43 @@ function runSearchQuery(raw) {
     };
     let score = 0;
     let matched = true;
+    let matchedExtra = null;
+    let matchedExtraScore = 0;
     for (const token of tokens) {
-      const value = scoreEdgeToken(token, fields);
+      let value = scoreEdgeToken(token, fields);
+      let winner = null;
+      let winnerScore = 0;
+      for (const candidate of labelCandidates) {
+        const candidateFields = {
+          ...fields,
+          label: candidate.text.toLowerCase(),
+        };
+        const candidateScore = scoreEdgeToken(token, candidateFields);
+        if (candidateScore > value) {
+          value = candidateScore;
+          winner = candidate;
+          winnerScore = candidateScore;
+        }
+      }
       if (!value) {
         matched = false;
         break;
       }
       score += value;
+      if (winner?.extra && winnerScore > matchedExtraScore) {
+        matchedExtra = winner;
+        matchedExtraScore = winnerScore;
+      }
     }
     if (!matched) continue;
     const badge = edge.dashed ? "Async link" : "Link";
-    const subtitleBase = label
-      ? `${sourceTitle} → ${targetTitle}`
-      : edge.dashed
-        ? "Dashed connector"
-        : "Connector";
+    const subtitleBase = matchedExtra
+      ? `${sourceTitle} → ${targetTitle} · ${matchedExtra.text}`
+      : label
+        ? `${sourceTitle} → ${targetTitle}`
+        : edge.dashed
+          ? "Dashed connector"
+          : "Connector";
     const subtitle = `${subtitleBase}${collapsedProxy ? " · collapsed" : ""}`;
     const sourceCenter = nodeCenter(
       byId.get(sourceResolvedId ?? edge.source) ?? sourceNode,
@@ -4966,30 +5323,35 @@ function transformSearchLines(
     return new XMLSerializer().serializeToString(doc);
   }
   if (tierKey === "system" && activeEdgeId && linesRaw?.full) {
-    const activeLabel = groups.find(
+    const activeLabels = groups.filter(
       (group) =>
         group.getAttribute("data-edge-id") === activeEdgeId &&
         group.getAttribute("data-edge-label") === "1",
     );
-    if (!activeLabel?.querySelector("text")) {
-      try {
-        const fullDoc = new DOMParser().parseFromString(
-          linesRaw.full,
-          "image/svg+xml",
-        );
-        const fullLabel = [
-          ...fullDoc.querySelectorAll('g[data-edge-label="1"]'),
-        ].find((group) => group.getAttribute("data-edge-id") === activeEdgeId);
-        if (fullLabel) {
-          const clone = doc.importNode(fullLabel, true);
-          if (activeLabel?.parentNode)
-            activeLabel.parentNode.replaceChild(clone, activeLabel);
-          else root.appendChild(clone);
-          groups = [...root.querySelectorAll("g[data-edge-id]")];
+    try {
+      const fullDoc = new DOMParser().parseFromString(
+        linesRaw.full,
+        "image/svg+xml",
+      );
+      const fullLabels = [
+        ...fullDoc.querySelectorAll('g[data-edge-label="1"]'),
+      ].filter((group) => group.getAttribute("data-edge-id") === activeEdgeId);
+      if (fullLabels.length) {
+        const clones = fullLabels.map((group) => doc.importNode(group, true));
+        if (activeLabels.length) {
+          const parent = activeLabels[0].parentNode;
+          if (parent) {
+            for (const clone of clones)
+              parent.insertBefore(clone, activeLabels[0]);
+            for (const old of activeLabels) old.remove();
+          }
+        } else {
+          for (const clone of clones) root.appendChild(clone);
         }
-      } catch {
-        // Fall back to unlabeled highlighting if the full SVG cannot be parsed.
+        groups = [...root.querySelectorAll("g[data-edge-id]")];
       }
+    } catch {
+      // Fall back to unlabeled highlighting if the full SVG cannot be parsed.
     }
   }
   for (const group of groups) {
@@ -5523,6 +5885,7 @@ async function preview() {
         edits.erase = { samples: drag.samples, zoom, whole: !!drag.whole };
       if (selectedEdge) edits.focus_edge = selectedEdge.link.id;
       if (drag?.probe?.point) edits.probe = drag.probe;
+      if (drag?.labelDrag) edits.drag_label = drag.labelDrag;
       if (drag?.insert) {
         edits.insert = { node: drag.insert.id, zoom };
         if (drag.ghost) edits.add_nodes.push(nodeDraft(drag.insert));
@@ -5533,6 +5896,9 @@ async function preview() {
       if (edits.erase) {
         if (drag?.eraser && version === generation) showSweep(result);
         continue;
+      }
+      if (result.labelDrag && drag?.edgeLabel != null) {
+        drag.latestPlacement = result.labelDrag.placement;
       }
       if (
         !saving &&
@@ -5667,6 +6033,14 @@ function record(group) {
   controls();
 }
 
+function cloneUndoValue(value) {
+  if (Array.isArray(value))
+    return value.map((item) =>
+      item && typeof item === "object" ? { ...item } : item,
+    );
+  return value && typeof value === "object" ? { ...value } : value;
+}
+
 function restore(from, to) {
   if (saving || drag || !from.length) return;
   closeSlash(false);
@@ -5759,10 +6133,12 @@ function restore(from, to) {
     to.push({
       link,
       previous: Object.fromEntries(
-        Object.keys(previous).map((key) => [key, link[key]]),
+        Object.keys(previous).map((key) => [key, cloneUndoValue(link[key])]),
       ),
     });
-    Object.assign(link, previous);
+    for (const [key, value] of Object.entries(previous)) {
+      link[key] = cloneUndoValue(value);
+    }
     preview();
     controls();
     return;
@@ -6049,6 +6425,33 @@ canvas.onpointerdown = (e) => {
     )
   )
     return;
+  const labelButton = e.target.closest?.("button[data-edge-label]");
+  if (labelButton && selectedEdge && !conflict) {
+    const target = labelButton.dataset.edgeLabel;
+    const labelItem = selectedEdge.labels?.find((label) => label.id === target);
+    if (labelItem) {
+      const previous = labelStateOf(selectedEdge.link);
+      const origin = { x: labelItem.x, y: labelItem.y };
+      labelButton.focus({ preventScroll: true });
+      labelButton.setPointerCapture(e.pointerId);
+      drag = {
+        id: e.pointerId,
+        edgeLabel: target,
+        link: selectedEdge.link,
+        previous,
+        x: e.clientX,
+        y: e.clientY,
+        origin,
+        latestPlacement: null,
+        labelDrag: null,
+        moved: false,
+        capture: labelButton,
+      };
+      controls("Drag to move label · Esc to cancel");
+      return;
+    }
+  }
+  if (e.target.closest?.("#edge-labels")) return;
   if (e.target.dataset.bend != null && selectedEdge && !conflict) {
     const { link } = selectedEdge;
     drag = {
@@ -6301,6 +6704,7 @@ canvas.onpointermove = (e) => {
     return;
   }
   if (drag.bend != null) return moveBend(e);
+  if (drag.edgeLabel != null) return moveEdgeLabel(e);
   if (drag.probe) {
     if (drag.tool) return aimLink(e);
     if (
@@ -6359,6 +6763,27 @@ function finish(cancel, split) {
     return;
   }
   if (current.ink) return finishInk(current, cancel);
+  if (current.edgeLabel != null) {
+    current.capture?.classList.remove("dragging");
+    if (current.capture?.hasPointerCapture?.(current.id))
+      current.capture.releasePointerCapture(current.id);
+    const { link, previous, latestPlacement } = current;
+    if (cancel || !current.moved || !latestPlacement) {
+      applyLabelState(link, previous);
+      controls();
+      preview();
+      return;
+    }
+    if (applyLabelPlacement(link, current.edgeLabel, latestPlacement)) {
+      undo.push({ link, previous });
+      redo.length = 0;
+    } else {
+      applyLabelState(link, previous);
+    }
+    controls();
+    preview();
+    return;
+  }
   if (current.bend != null) {
     const { link, previous, bend } = current;
     const a = link.waypoints[bend],
@@ -6415,6 +6840,10 @@ canvas.onpointerup = (e) => {
     }
     if (drag.bend != null) {
       moveBend(e);
+      finish(false);
+      return;
+    }
+    if (drag.edgeLabel != null) {
       finish(false);
       return;
     }
@@ -6806,6 +7235,59 @@ document.onkeydown = (e) => {
   }[e.key];
   if (!step) return;
   const [dx, dy] = step.map((v) => v * (e.shiftKey ? 10 : 1));
+  if (e.target.dataset.edgeLabel != null && selectedEdge && !editingBlocked()) {
+    e.preventDefault();
+    const { link } = selectedEdge;
+    const target = e.target.dataset.edgeLabel;
+    const previous = labelStateOf(link);
+    const clampOffset = (value) => Math.max(-120, Math.min(120, value));
+    let changed = false;
+    if (target === "primary") {
+      const current = link.label_placement ?? {
+        t: 0.5,
+        offset_x: 0,
+        offset_y: 0,
+      };
+      const offsetX = clampOffset((current.offset_x ?? 0) + dx);
+      const offsetY = clampOffset((current.offset_y ?? 0) + dy);
+      if (
+        offsetX !== (current.offset_x ?? 0) ||
+        offsetY !== (current.offset_y ?? 0)
+      ) {
+        link.label_placement = {
+          t: current.t ?? 0.5,
+          offset_x: offsetX,
+          offset_y: offsetY,
+        };
+        changed = true;
+      }
+    } else {
+      const extras = (link.extra_labels ?? []).map((label) => ({
+        ...label,
+      }));
+      const entry = extras.find((label) => label.id === target);
+      if (entry) {
+        const offsetX = clampOffset((entry.offset_x ?? 0) + dx);
+        const offsetY = clampOffset((entry.offset_y ?? 0) + dy);
+        if (
+          offsetX !== (entry.offset_x ?? 0) ||
+          offsetY !== (entry.offset_y ?? 0)
+        ) {
+          entry.offset_x = offsetX;
+          entry.offset_y = offsetY;
+          link.extra_labels = extras;
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      undo.push({ link, previous });
+      redo.length = 0;
+      controls();
+      preview();
+    }
+    return;
+  }
   if (e.target.dataset.bend != null && selectedEdge && !editingBlocked()) {
     e.preventDefault();
     const { link } = selectedEdge;

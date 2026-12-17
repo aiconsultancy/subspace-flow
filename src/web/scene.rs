@@ -36,6 +36,37 @@ pub fn highlight(diagram: &mut Diagram, id: &str) -> Option<Value> {
     } else {
         None
     };
+    let labels: Vec<Value> = gpui_flow::edges::layout_edge_labels(state)
+        .into_iter()
+        .filter(|label| label.edge_id.as_ref() == id)
+        .map(|label| {
+            let (target_id, ox, oy) = match &label.target {
+                gpui_flow::EdgeLabelTarget::Primary => {
+                    let (ox, oy) = edge
+                        .label_placement
+                        .map_or((0.0, 0.0), |p| (p.offset_x, p.offset_y));
+                    ("primary".to_owned(), ox, oy)
+                }
+                gpui_flow::EdgeLabelTarget::Extra(extra_id) => {
+                    let (ox, oy) = edge
+                        .extra_labels
+                        .iter()
+                        .find(|extra| extra.id == *extra_id)
+                        .map_or((0.0, 0.0), |extra| (extra.offset_x, extra.offset_y));
+                    (extra_id.to_string(), ox, oy)
+                }
+            };
+            json!({
+                "id": target_id,
+                "text": label.text.as_ref(),
+                "x": label.center.x,
+                "y": label.center.y,
+                "t": label.t,
+                "offset_x": ox,
+                "offset_y": oy,
+            })
+        })
+        .collect();
     let edge = &mut state.edges[index];
     let original = (edge.color, edge.stroke_width);
     edge.color = Some(0x00877c);
@@ -43,7 +74,7 @@ pub fn highlight(diagram: &mut Diagram, id: &str) -> Option<Value> {
     let svg = connections(diagram);
     let edge = &mut diagram.state.edges[index];
     (edge.color, edge.stroke_width) = original;
-    Some(json!({"id":id,"center":center,"endpoints":endpoints,"svg":svg}))
+    Some(json!({"id":id,"center":center,"endpoints":endpoints,"labels":labels,"svg":svg}))
 }
 
 pub fn describe(diagram: &Diagram, name: &str) -> Value {
@@ -68,6 +99,7 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
         graph["gridBase"] = json!(gpui_flow::GRID_BASE_WORLD);
         graph["cameraTransitionMs"] = json!(gpui_flow::CAMERA_TRANSITION_MS);
         graph["maxBookmarks"] = json!(gpui_flow::MAX_BOOKMARKS);
+        graph["maxExtraLabels"] = json!(gpui_flow::MAX_EDGE_EXTRA_LABELS);
         let (canvas_bg, canvas_grid) = (0xf8fafc, 0xcbd5e1);
         let mut tones = serde_json::Map::new();
         for tone in gpui_flow::PaperTone::ALL {
