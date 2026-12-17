@@ -106,7 +106,7 @@ function setRevealed(on) {
 }
 let copied,
   brushing = false;
-let editor, selectedEdge, picking, plainLines;
+let editor, selectedEdge, picking, plainLines, linesVariants;
 let tool = "select";
 const tools = Array.from($("tools").querySelectorAll("button"));
 const paperMenu = $("paper-menu");
@@ -200,6 +200,14 @@ let graph,
 let zoom = 1,
   tx = 0,
   ty = 0;
+let semanticZoomMode = "auto";
+let currentDetailTier = "detail";
+const detailTierNames = {
+  system: "System",
+  service: "Service",
+  detail: "Detail",
+};
+const detailModes = ["auto", "system", "service", "detail"];
 let generation = 0,
   previewing = false,
   pending;
@@ -1156,18 +1164,184 @@ async function request(path, method = "GET", edits, signal) {
   return result;
 }
 
+function semanticThresholds() {
+  const thresholds = graph?.semanticZoom ?? {};
+  return {
+    systemMax: Number.isFinite(thresholds.systemMax)
+      ? thresholds.systemMax
+      : 0.55,
+    serviceMax: Number.isFinite(thresholds.serviceMax)
+      ? thresholds.serviceMax
+      : 0.9,
+  };
+}
+
+function resolveDetailTier() {
+  if (semanticZoomMode !== "auto") return semanticZoomMode;
+  const { systemMax, serviceMax } = semanticThresholds();
+  if (zoom < systemMax) return "system";
+  if (zoom < serviceMax) return "service";
+  return "detail";
+}
+
+function boundaryChildCount(nodeId) {
+  if (!graph?.nodes) return 0;
+  const byId = new Map(graph.nodes.map((node) => [node.id, node]));
+  let count = 0;
+  for (const node of graph.nodes) {
+    if (node.hidden || node.id === nodeId || node.kind === "Boundary") continue;
+    const seen = new Set();
+    let parent = node.parent;
+    while (parent && !seen.has(parent)) {
+      if (parent === nodeId) {
+        count++;
+        break;
+      }
+      seen.add(parent);
+      parent = byId.get(parent)?.parent;
+    }
+  }
+  return count;
+}
+
+function buildSymbolVariants(svgText, node) {
+  const uri = image(svgText);
+  const same = { detail: uri, service: uri, system: uri };
+  let doc;
+  try {
+    doc = new DOMParser().parseFromString(svgText, "image/svg+xml");
+  } catch {
+    return same;
+  }
+  if (!doc?.documentElement || doc.querySelector("parsererror")) return same;
+  if (!doc.querySelector("[data-detail]") && node.kind !== "Boundary")
+    return same;
+  const serialize = (root) =>
+    image(new XMLSerializer().serializeToString(root));
+  const serviceRoot = doc.documentElement.cloneNode(true);
+  for (const el of serviceRoot.querySelectorAll('[data-detail="detail"]'))
+    el.remove();
+  for (const el of serviceRoot.querySelectorAll("[data-y-service]"))
+    el.setAttribute("y", el.getAttribute("data-y-service"));
+  const service = serialize(serviceRoot);
+  const systemRoot = doc.documentElement.cloneNode(true);
+  for (const el of systemRoot.querySelectorAll(
+    '[data-detail="service"], [data-detail="detail"]',
+  ))
+    el.remove();
+  for (const el of systemRoot.querySelectorAll("[data-y-system]"))
+    el.setAttribute("y", el.getAttribute("data-y-system"));
+  if (node.kind === "Boundary") {
+    const header = systemRoot.querySelector('[data-detail="system"]');
+    if (header) {
+      const current = parseFloat(header.getAttribute("font-size"));
+      header.setAttribute(
+        "font-size",
+        String(
+          Number.isFinite(current)
+            ? Math.min(18, Math.max(15, current + 2))
+            : 15,
+        ),
+      );
+      const count = boundaryChildCount(node.id);
+      if (count > 0) header.textContent = `${header.textContent} · ${count}`;
+    }
+  } else if (node.kind === "text") {
+    if (doc.querySelector('[data-detail="service"]')) {
+      for (const line of systemRoot.querySelectorAll(
+        '[data-detail="system"]',
+      )) {
+        if (!line.textContent.endsWith("…")) line.textContent += "…";
+      }
+    }
+  } else {
+    for (const el of systemRoot.querySelectorAll('[data-detail="system"]')) {
+      const size = parseFloat(el.getAttribute("font-size"));
+      if (!Number.isFinite(size) || size <= 14) {
+        el.setAttribute("font-size", "15");
+        el.setAttribute("font-weight", "600");
+      }
+    }
+  }
+  return { detail: uri, service, system: serialize(systemRoot) };
+}
+
+function setNodeSymbol(button, node, svg) {
+  button._symbolRaw = svg;
+  button._symbolVariants = buildSymbolVariants(svg, node);
+  button._boundaryCount =
+    node.kind === "Boundary" ? boundaryChildCount(node.id) : undefined;
+  artwork(button, button._symbolVariants[currentDetailTier]);
+}
+
+function refreshBoundarySymbols() {
+  if (!graph?.nodes) return;
+  for (const node of graph.nodes) {
+    if (node.hidden || node.kind !== "Boundary") continue;
+    const button = buttons.get(node.id);
+    if (!button?._symbolRaw) continue;
+    const count = boundaryChildCount(node.id);
+    if (button._boundaryCount === count && button._symbolVariants) continue;
+    setNodeSymbol(button, node, button._symbolRaw);
+  }
+}
+
+function syncDetailTier(force = false) {
+  const button = $("detail-tier");
+  button.hidden = !graph?.shapes;
+  const tier = resolveDetailTier();
+  $("detail-label").textContent = detailTierNames[tier];
+  button.classList.toggle("pinned", semanticZoomMode !== "auto");
+  button.setAttribute("aria-pressed", String(semanticZoomMode !== "auto"));
+  button.title =
+    semanticZoomMode === "auto"
+      ? `Semantic zoom: Auto (${detailTierNames[tier]}) · Z`
+      : `Semantic zoom: ${detailTierNames[tier]} (pinned) · Z`;
+  document.body.dataset.detailTier = tier;
+  if (force || tier !== currentDetailTier) {
+    currentDetailTier = tier;
+    for (const nodeButton of buttons.values()) {
+      const variants = nodeButton._symbolVariants;
+      if (!variants) continue;
+      const img = nodeButton.firstChild;
+      if (!(img instanceof HTMLImageElement)) continue;
+      const next = variants[tier] ?? variants.detail;
+      if (img.getAttribute("src") !== next) img.src = next;
+    }
+    if (linesVariants) {
+      const lines = $("lines");
+      const next =
+        tier === "system" ? linesVariants.system : linesVariants.full;
+      if (lines.getAttribute("src") !== next) lines.src = next;
+    }
+  }
+}
+
+function cycleSemanticZoom() {
+  const index = detailModes.indexOf(semanticZoomMode);
+  semanticZoomMode = detailModes[(index + 1) % detailModes.length];
+  syncDetailTier(true);
+  status(
+    semanticZoomMode === "auto"
+      ? `Semantic zoom: Auto (${detailTierNames[currentDetailTier]})`
+      : `Semantic zoom: ${detailTierNames[currentDetailTier]} (pinned)`,
+  );
+}
+
 function connections(svg, highlight) {
   plainLines = svg;
+  let keepLabels = false;
   if (selectedEdge && highlight?.id === selectedEdge.link.id) {
     selectedEdge.center = highlight.center;
     selectedEdge.endpoints = highlight.endpoints;
     svg = highlight.svg;
+    keepLabels = true;
     showBends();
   }
-  drawLines(svg);
+  drawLines(svg, keepLabels);
 }
 
-function drawLines(svg) {
+function drawLines(svg, keepLabels = false) {
   // Images keep the server's SVG separate from the page's active DOM.
   const root = new DOMParser().parseFromString(
     svg,
@@ -1183,6 +1357,7 @@ function drawLines(svg) {
   });
   // The exported halo and foreground share an anchor. Centre both on the
   // route and leave enough clearance for the two strokes of a sketch arrow.
+  let changed = false;
   const labels = root.querySelectorAll("text");
   if (graph.board === "architecture" && labels.length) {
     for (const label of labels) {
@@ -1192,9 +1367,28 @@ function drawLines(svg) {
         label.setAttribute("stroke-width", "10");
       }
     }
-    svg = new XMLSerializer().serializeToString(root);
+    changed = true;
   }
-  lines.src = image(svg);
+  const fullSvg = changed ? new XMLSerializer().serializeToString(root) : svg;
+  const systemRoot = root.cloneNode(true);
+  const serviceLabels = systemRoot.querySelectorAll('[data-detail="service"]');
+  if (serviceLabels.length) {
+    let keep = null;
+    if (keepLabels) {
+      const highlighted = [...serviceLabels].filter((label) => {
+        const fill = (label.getAttribute("fill") ?? "").trim().toLowerCase();
+        return fill === "#00877c" || fill === "rgb(0, 135, 124)";
+      });
+      if (highlighted.length) keep = new Set(highlighted);
+    }
+    for (const label of serviceLabels) {
+      if (!keep || !keep.has(label)) label.remove();
+    }
+  }
+  const systemSvg = new XMLSerializer().serializeToString(systemRoot);
+  linesVariants = { full: image(fullSvg), system: image(systemSvg) };
+  lines.src =
+    currentDetailTier === "system" ? linesVariants.system : linesVariants.full;
 }
 
 function artwork(button, src) {
@@ -1228,7 +1422,8 @@ function mount(node) {
   if (node.kind === "text" && node.editableLabel && !node.symbol) {
     button.textContent = node.label;
   } else if (node.asset || node.symbol) {
-    artwork(button, node.asset ? graph.assets[node.asset] : image(node.symbol));
+    if (node.symbol) setNodeSymbol(button, node, node.symbol);
+    else artwork(button, graph.assets[node.asset]);
     if (node.asset) {
       button.classList.add("icon");
       const label = document.createElement("span");
@@ -1268,6 +1463,7 @@ function mount(node) {
   buttons.set(node.id, button);
   world.append(button);
   place(node);
+  refreshBoundarySymbols();
 }
 
 function place(n) {
@@ -1282,6 +1478,7 @@ function view() {
   world.style.transform = `translate(${tx}px,${ty}px) scale(${zoom})`;
   $("scale").textContent = `${Math.round(zoom * 100)}%`;
   renderMinimap();
+  syncDetailTier();
 }
 
 function prefersReducedMotion() {
@@ -1901,6 +2098,7 @@ function applySweep({ nodes, edges }) {
   selection.clear();
   graph.nodes = nodes.slice();
   graph.edges = edges.slice();
+  refreshBoundarySymbols();
   let next = null;
   for (let i = nodes.length - 1; i >= 0; i--) {
     const n = nodes[i];
@@ -2722,6 +2920,7 @@ function newNote(point) {
 function unmount(n) {
   buttons.get(n.id).remove();
   buttons.delete(n.id);
+  refreshBoundarySymbols();
 }
 
 function editLabel(n, draft = false, initialStep = false) {
@@ -2753,6 +2952,7 @@ function editLabel(n, draft = false, initialStep = false) {
           graph.nodes.push(n);
           button.textContent = n.label;
           button.setAttribute("aria-label", n.label);
+          refreshBoundarySymbols();
           undo.push({ created: n });
           redo.length = 0;
           controls();
@@ -3103,13 +3303,15 @@ function renderNodes(result, applyBounds = true) {
         ? result.symbols[n.id]
         : n.symbol;
     if (svg !== (n.preview ?? n.symbol)) {
-      artwork(button, image(svg));
+      if (typeof svg === "string") setNodeSymbol(button, n, svg);
+      else artwork(button, image(svg));
       n.preview = svg;
     }
     if (saving) n.symbol = svg;
   }
   showGrips();
   renderMinimap();
+  refreshBoundarySymbols();
 }
 
 function move(group, dx, dy) {
@@ -4018,6 +4220,11 @@ document.onkeydown = (e) => {
     !typing &&
     graph.shapes
   ) {
+    if ((e.key === "z" || e.key === "Z") && !slashState && !viewsOpen) {
+      e.preventDefault();
+      cycleSemanticZoom();
+      return;
+    }
     if ((e.key === "b" || e.key === "B") && !focus.on) {
       e.preventDefault();
       setViewsMenu(!viewsOpen);
@@ -4219,6 +4426,7 @@ minimapEl.addEventListener(
   { passive: false },
 );
 $("fit").onclick = fit;
+$("detail-tier").onclick = cycleSemanticZoom;
 $("minus").onclick = () => scale(0.8);
 $("plus").onclick = () => scale(1.25);
 window.onresize = fit;
@@ -4253,6 +4461,7 @@ try {
   original = snapshot(graph.nodes);
   for (const node of graph.nodes) if (!node.hidden) mount(node);
   fit();
+  syncDetailTier(true);
   controls(
     buttons.size || graph.board === "architecture"
       ? ""

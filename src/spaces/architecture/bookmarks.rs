@@ -1,5 +1,5 @@
 use super::*;
-use gpui_kit::component::{Icon, tooltip::Tooltip};
+use gpui_kit::component::{Colorize as _, Icon, tooltip::Tooltip};
 
 fn bookmark_icon_button(
     id: (&'static str, usize),
@@ -38,6 +38,8 @@ impl Architecture {
         let state = self.core.state.read(cx);
         let interactive = state.interactive;
         let bookmarks = state.bookmarks.clone();
+        let mode = state.semantic_zoom;
+        let zoom = state.viewport.zoom;
         let open = self.views_open;
         let count = bookmarks.len();
         let mut hud = div().absolute().inset_0();
@@ -50,46 +52,123 @@ impl Architecture {
             };
             let hover = if open { t.button_on } else { t.button_hover };
             let icon_color = if open { t.fg_strong } else { t.muted };
+            let views = h_flex()
+                .id("draw-views")
+                .role(Role::Button)
+                .aria_label("Saved camera views · B · 1–9 jump")
+                .occlude()
+                .h(px(32.))
+                .px(px(10.))
+                .items_center()
+                .gap(px(6.))
+                .flex_shrink_0()
+                .rounded_lg()
+                .border_1()
+                .border_color(t.line)
+                .bg(if open { t.button_on } else { t.surface })
+                .shadow_md()
+                .cursor_pointer()
+                .hover(move |el| el.bg(hover))
+                .tooltip(move |w, cx| {
+                    Tooltip::new("Saved camera views · B · 1–9 jump").build(w, cx)
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.toggle_views(w, cx)))
+                .child(
+                    Icon::new(IconName::BookMarked)
+                        .size(px(13.))
+                        .text_color(icon_color),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.fg_strong)
+                        .child(label),
+                );
+
+            let pinned = mode.is_pinned();
+            let detail_label = mode.pill_label(zoom);
+            let resolved = mode.resolve(zoom).label();
+            let detail_tip: SharedString = if pinned {
+                format!("Semantic zoom: {resolved} (pinned) · Z").into()
+            } else {
+                format!("Semantic zoom: Auto ({resolved}) · Z").into()
+            };
+            let detail_aria: SharedString = if pinned {
+                format!("Semantic zoom: {resolved} (pinned) · Z to cycle").into()
+            } else {
+                format!("Semantic zoom: Auto ({resolved}) · Z to cycle").into()
+            };
+            let detail_ink = if pinned {
+                t.accent.mix_oklab(t.fg_strong, 0.5)
+            } else {
+                t.fg
+            };
+            let detail_icon = if pinned {
+                t.accent.mix_oklab(t.fg_strong, 0.5)
+            } else {
+                t.muted
+            };
+            let detail_bg = if pinned { t.button_on } else { t.surface };
+            let detail_border = if pinned { t.accent } else { t.line };
+            let detail_hover = if pinned { t.button_on } else { t.button_hover };
+            let tip = detail_tip.clone();
+            let detail = h_flex()
+                .id("draw-detail-tier")
+                .role(Role::Button)
+                .aria_label(detail_aria)
+                .occlude()
+                .h(px(32.))
+                .px(px(10.))
+                .items_center()
+                .gap(px(6.))
+                .flex_shrink_0()
+                .rounded_lg()
+                .border_1()
+                .border_color(detail_border)
+                .bg(detail_bg)
+                .shadow_sm()
+                .cursor_pointer()
+                .hover(move |el| el.bg(detail_hover))
+                .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                )
+                .on_click(cx.listener(|s, _, w, cx| {
+                    s.core.state.update(cx, |state, cx| {
+                        state.cycle_semantic_zoom();
+                        cx.notify();
+                    });
+                    w.focus(&s.core.flow.focus_handle(cx), cx);
+                    cx.notify();
+                }))
+                .child(
+                    Icon::new(IconName::Layers)
+                        .size(px(13.))
+                        .text_color(detail_icon),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(detail_ink)
+                        .whitespace_nowrap()
+                        .child(detail_label),
+                );
+
             hud = hud.child(
                 h_flex()
-                    .id("draw-views")
-                    .role(Role::Button)
-                    .aria_label("Saved camera views · B · 1–9 jump")
-                    .occlude()
+                    .gap_2()
                     .absolute()
                     .bottom(px(16.))
                     .left(px(154.))
-                    .h(px(32.))
-                    .px(px(10.))
-                    .items_center()
-                    .gap(px(6.))
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(t.line)
-                    .bg(if open { t.button_on } else { t.surface })
-                    .shadow_md()
-                    .cursor_pointer()
-                    .hover(move |el| el.bg(hover))
-                    .tooltip(move |w, cx| {
-                        Tooltip::new("Saved camera views · B · 1–9 jump").build(w, cx)
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
-                    )
-                    .on_click(cx.listener(|s, _, w, cx| s.toggle_views(w, cx)))
-                    .child(
-                        Icon::new(IconName::BookMarked)
-                            .size(px(13.))
-                            .text_color(icon_color),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(t.fg_strong)
-                            .child(label),
-                    ),
+                    .child(views)
+                    .child(detail),
             );
         }
 

@@ -51,6 +51,10 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
     let mut graph = diagram.describe(name);
     if diagram.board == Board::Architecture {
         graph["shapeCycle"] = json!(CYCLE);
+        graph["semanticZoom"] = json!({
+            "systemMax": gpui_flow::SEMANTIC_SYSTEM_MAX_ZOOM,
+            "serviceMax": gpui_flow::SEMANTIC_SERVICE_MAX_ZOOM,
+        });
         graph["pencil"] = json!({"padding":ink::PADDING,"arrowPadding":ink::ARROW_PADDING,"maxPoints":ink::MAX_POINTS,"eraserRadius":eraser::RADIUS,
             "holdMs":recognition::HOLD_MS,"slop":recognition::SLOP,
             "close":recognition::CLOSE,"minSamples":recognition::MIN_SAMPLES});

@@ -597,7 +597,10 @@ impl Architecture {
             .screen_to_flow(pos.x.as_f32() - x, pos.y.as_f32() - y)
     }
     pub(super) fn preview(&self, a: FlowPoint, b: FlowPoint, cx: &App) -> AnyElement {
-        let viewport = self.core.state.read(cx).viewport;
+        let (viewport, detail) = {
+            let state = self.core.state.read(cx);
+            (state.viewport, state.detail_level())
+        };
         if self.tool == "eraser" {
             let path = self.pen.clone();
             let color = flow_tokens(cx).accent;
@@ -649,7 +652,14 @@ impl Architecture {
                 .top(px(y))
                 .w(px(w * viewport.zoom))
                 .h(px(h * viewport.zoom))
-                .child(paint::node(&n, &self.library.borrow(), viewport.zoom, cx))
+                .child(paint::node(
+                    &n,
+                    &self.library.borrow(),
+                    viewport.zoom,
+                    detail,
+                    0,
+                    cx,
+                ))
                 .into_any_element();
         }
         if self.branch.is_some() || matches!(self.tool, "arrow" | "line") {
@@ -690,7 +700,14 @@ impl Architecture {
             .w(px(w * viewport.zoom))
             .h(px(h * viewport.zoom))
             .opacity(0.75)
-            .child(paint::node(&n, &self.library.borrow(), viewport.zoom, cx))
+            .child(paint::node(
+                &n,
+                &self.library.borrow(),
+                viewport.zoom,
+                detail,
+                0,
+                cx,
+            ))
             .into_any_element()
     }
     pub(super) fn drawing_layer(&self, raw: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -744,6 +761,12 @@ impl Architecture {
                     let (x, y) = state.viewport.flow_to_screen(n.position);
                     let (w, h) = n.dimensions();
                     let z = state.viewport.zoom;
+                    let detail = state.detail_level();
+                    let child_count = if formats::kind(n) == "Boundary" {
+                        paint::boundary_child_count(&state.nodes, n.id.as_str())
+                    } else {
+                        0
+                    };
                     el.child(
                         div()
                             .absolute()
@@ -751,7 +774,14 @@ impl Architecture {
                             .top(px(y))
                             .w(px(w * z))
                             .h(px(h * z))
-                            .child(paint::node(n, &self.library.borrow(), z, cx)),
+                            .child(paint::node(
+                                n,
+                                &self.library.borrow(),
+                                z,
+                                detail,
+                                child_count,
+                                cx,
+                            )),
                     )
                 } else {
                     let mut el = el.child(self.preview(a, b, cx));

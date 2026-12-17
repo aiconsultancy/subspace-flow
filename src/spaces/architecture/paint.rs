@@ -2,7 +2,7 @@ use super::{formats::*, notes, stencils::Library};
 use crate::flow_space::flow_tokens;
 use crate::sketch;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use gpui_flow::{FlowNode, FlowState};
+use gpui_flow::{DetailLevel, FlowNode, FlowState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{h_flex, v_flex},
@@ -143,7 +143,36 @@ fn caption(n: &FlowNode) -> String {
         format!("{} · {detail}", title(k))
     }
 }
-pub fn node(n: &FlowNode, lib: &Library, zoom: f32, cx: &App) -> AnyElement {
+pub(crate) fn boundary_child_count(nodes: &[FlowNode], boundary_id: &str) -> usize {
+    nodes
+        .iter()
+        .filter(|n| !n.hidden && kind(n) != "Boundary")
+        .filter(|n| {
+            let mut parent = n.parent_id.as_deref();
+            for _ in 0..32 {
+                let Some(id) = parent else {
+                    return false;
+                };
+                if id == boundary_id {
+                    return true;
+                }
+                parent = nodes
+                    .iter()
+                    .find(|p| p.id.as_str() == id)
+                    .and_then(|p| p.parent_id.as_deref());
+            }
+            false
+        })
+        .count()
+}
+pub fn node(
+    n: &FlowNode,
+    lib: &Library,
+    zoom: f32,
+    detail: DetailLevel,
+    child_count: usize,
+    cx: &App,
+) -> AnyElement {
     let t = flow_tokens(cx);
     let k = kind(n);
     let label = n.label.lines().next().unwrap_or("").to_owned();
@@ -157,12 +186,24 @@ pub fn node(n: &FlowNode, lib: &Library, zoom: f32, cx: &App) -> AnyElement {
         .into_any_element();
     }
     if k == "text" {
-        let height = px(notes::leading(n) * zoom);
+        let overview = detail == DetailLevel::System;
+        let z = if overview { zoom.max(0.55) } else { zoom };
+        let height = px(notes::leading(n) * z);
+        let lines = notes::lines(n);
+        let shown = if overview {
+            let mut first = lines.first().copied().unwrap_or("").to_owned();
+            if lines.len() > 1 && !first.ends_with('…') {
+                first.push('…');
+            }
+            vec![first]
+        } else {
+            lines.into_iter().map(str::to_owned).collect()
+        };
         return v_flex()
             .size_full()
             .items_center()
             .justify_center()
-            .text_size(px(notes::size(n) * zoom))
+            .text_size(px(notes::size(n) * z))
             .line_height(height)
             .font_family(if n.sketch { "Kalam" } else { "Inter" })
             .font_weight(if n.sketch {
@@ -171,32 +212,47 @@ pub fn node(n: &FlowNode, lib: &Library, zoom: f32, cx: &App) -> AnyElement {
                 FontWeight::SEMIBOLD
             })
             .text_color(n.fill_color.map_or(t.fg_strong, |c| rgb(c).into()))
-            .children(notes::lines(n).into_iter().map(|line| {
+            .children(shown.into_iter().map(|line| {
                 div()
                     .h(height)
                     .flex_shrink_0()
                     .whitespace_nowrap()
-                    .child(line.to_owned())
+                    .child(line)
             }))
             .into_any_element();
     }
     let z = zoom.clamp(0.5, 1.4);
+    let system = detail == DetailLevel::System;
+    let stencil = lib.contains_key(k);
+    let display = if system && stencil {
+        label.split(" · ").next().unwrap_or(&label).to_owned()
+    } else {
+        label
+    };
+    let boosted = system && !stencil;
     let text = div()
-        .text_size(px(if n.stroke_color.is_some() {
+        .text_size(px(if boosted {
+            if n.sketch { 19. * z } else { 15. * z }
+        } else if n.stroke_color.is_some() {
             (13. * z).max(10.5)
         } else {
             13. * z
         }))
-        .line_height(px(17. * z))
+        .line_height(px(if boosted {
+            if n.sketch { 24. * z } else { 19. * z }
+        } else {
+            17. * z
+        }))
         .font_weight(FontWeight::SEMIBOLD)
-        .when(n.sketch && !lib.contains_key(k), |el| {
+        .when(n.sketch && !stencil, |el| {
             el.font_family("Kalam")
                 .font_weight(FontWeight::NORMAL)
-                .text_size(px(17. * z))
-                .line_height(px(22. * z))
+                .when(!boosted, |el| {
+                    el.text_size(px(17. * z)).line_height(px(22. * z))
+                })
         })
         .truncate()
-        .child(label);
+        .child(display);
     let base = v_flex().size_full().relative().overflow_hidden();
     if k == "Boundary" {
         let (w, h) = n.dimensions();
@@ -237,7 +293,22 @@ pub fn node(n: &FlowNode, lib: &Library, zoom: f32, cx: &App) -> AnyElement {
                     .when_some(n.stroke_color, |row, c| {
                         row.child(div().bg(rgb(c)).size(px(10. * z)).rounded_sm())
                     })
-                    .child(text),
+                    .child(text)
+                    .when(system && child_count > 0, |row| {
+                        row.child(
+                            div()
+                                .px(px(5.0))
+                                .rounded_full()
+                                .bg(t.button_hover)
+                                .border_1()
+                                .border_color(t.line)
+                                .text_size(px(10.0 * z.max(0.85)))
+                                .line_height(px(14.0 * z.max(0.85)))
+                                .text_color(t.muted)
+                                .flex_shrink_0()
+                                .child(child_count.to_string()),
+                        )
+                    }),
             )
             .into_any_element();
     }
@@ -275,20 +346,24 @@ pub fn node(n: &FlowNode, lib: &Library, zoom: f32, cx: &App) -> AnyElement {
         .text_color(ink)
         .child(text);
     if !simple(k) {
-        body = body.child(
-            div()
-                .text_size(px(10. * z))
-                .line_height(px(14. * z))
-                .truncate()
-                .child(caption(n)),
-        );
-        if let Some(detail) = n.label.lines().nth(2) {
+        if detail != DetailLevel::System {
+            body = body.child(
+                div()
+                    .text_size(px(10. * z))
+                    .line_height(px(14. * z))
+                    .truncate()
+                    .child(caption(n)),
+            );
+        }
+        if detail == DetailLevel::Detail
+            && let Some(description) = n.label.lines().nth(2)
+        {
             body = body.child(
                 div()
                     .text_size(px(10. * z))
                     .line_height(px(13. * z))
                     .truncate()
-                    .child(detail.to_owned()),
+                    .child(description.to_owned()),
             );
         }
     }
@@ -371,7 +446,9 @@ pub(crate) fn fragment(n: &FlowNode, lib: &Library) -> String {
             ),
             None => (String::new(), 12),
         };
-        format!(r#"{wash}{frame}{badge}<text x="{x}" y="22" text-anchor="start">{text}</text>"#)
+        format!(
+            r#"{wash}{frame}{badge}<text x="{x}" y="22" text-anchor="start" data-detail="system">{text}</text>"#
+        )
     } else if k == "text" {
         let ink = n.fill_color.unwrap_or(0x263752);
         let lines = notes::lines(n);
@@ -382,7 +459,8 @@ pub(crate) fn fragment(n: &FlowNode, lib: &Library) -> String {
             let y = first + i as f32 * lead;
             let width = notes::width(n, line);
             let line = escape(line);
-            format!(r##"<text x="{cx}" y="{y}" font-size="{size}" fill="#{ink:06x}" xml:space="preserve" textLength="{width}" lengthAdjust="spacingAndGlyphs">{line}</text>"##)
+            let tier = if i == 0 { "system" } else { "service" };
+            format!(r##"<text x="{cx}" y="{y}" font-size="{size}" fill="#{ink:06x}" xml:space="preserve" textLength="{width}" lengthAdjust="spacingAndGlyphs" data-detail="{tier}">{line}</text>"##)
         }).collect::<String>()
     } else if simple(k) {
         let fill = n.fill_color.unwrap_or_else(|| color(k));
@@ -398,7 +476,7 @@ pub(crate) fn fragment(n: &FlowNode, lib: &Library) -> String {
             n.shape_style,
         );
         format!(
-            r##"<g transform="scale({} {})">{outline}</g><text x="{cx}" y="{}" fill="#{ink:06x}">{text}</text>"##,
+            r##"<g transform="scale({} {})">{outline}</g><text x="{cx}" y="{}" fill="#{ink:06x}" data-detail="system">{text}</text>"##,
             w / size.0,
             h / size.1,
             h / 2. + 4.
@@ -414,11 +492,24 @@ pub(crate) fn fragment(n: &FlowNode, lib: &Library) -> String {
         let fill = n.fill_color.unwrap_or_else(|| color(k));
         let sub = escape(&caption(n));
         let description = n.label.lines().nth(2).map(escape).unwrap_or_default();
-        let cy = if visual(k) == "person" { 55 } else { 44 }
-            - if description.is_empty() { 0 } else { 7 };
+        let person = k.starts_with("Person");
+        let has_desc = !description.is_empty();
+        let sys_cy = if person { 59 } else { 49 };
+        let svc_cy = if person { 52 } else { 41 };
+        let svc_sub_y = svc_cy + 14;
+        let det_cy = (if person { 55 } else { 44 }) - if has_desc { 7 } else { 0 };
+        let det_sub_y = det_cy + 14;
+        let det_desc_y = det_cy + 27;
         let ink = gpui_flow::readable_ink(fill);
+        let desc = if has_desc {
+            format!(
+                r##"<text x="88" y="{det_desc_y}" font-size="10" data-detail="detail">{description}</text>"##
+            )
+        } else {
+            String::new()
+        };
         format!(
-            r##"<g transform="scale({} {})" fill="#{ink:06x}">{}<text x="88" y="{cy}">{text}</text><text x="88" y="{}" font-size="10">{sub}<tspan x="88" dy="13">{description}</tspan></text></g>"##,
+            r##"<g transform="scale({} {})" fill="#{ink:06x}">{}<text x="88" y="{det_cy}" data-detail="system" data-y-system="{sys_cy}" data-y-service="{svc_cy}" data-y-detail="{det_cy}">{text}</text><text x="88" y="{det_sub_y}" font-size="10" data-detail="service" data-y-service="{svc_sub_y}" data-y-detail="{det_sub_y}">{sub}</text>{desc}</g>"##,
             w / 176.,
             h / 88.,
             silhouette(
@@ -430,7 +521,6 @@ pub(crate) fn fragment(n: &FlowNode, lib: &Library) -> String {
                 (176., 88.),
                 n.shape_style
             ),
-            cy + 14
         )
     };
     let font = if n.sketch && !lib.contains_key(k) {

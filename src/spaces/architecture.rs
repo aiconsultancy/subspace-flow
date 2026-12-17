@@ -1390,6 +1390,14 @@ impl Render for Architecture {
                 cx.stop_propagation();
                 return;
             }
+            if key.key == "z" && !event.is_held {
+                this.core.state.update(cx, |s, cx| {
+                    s.cycle_semantic_zoom();
+                    cx.notify();
+                });
+                cx.stop_propagation();
+                return;
+            }
             if key.key.len() == 1
                 && matches!(key.key.as_bytes()[0], b'1'..=b'9')
                 && !event.is_held
@@ -1648,12 +1656,22 @@ impl Dashboard for Architecture {
                         }) {
                             return div().size_full().into_any_element();
                         }
+                        let s = state.read(cx);
+                        let zoom = s.viewport.zoom;
+                        let detail = s.detail_level();
+                        let child_count = if formats::kind(n) == "Boundary" {
+                            paint::boundary_child_count(&s.nodes, n.id.as_str())
+                        } else {
+                            0
+                        };
                         div()
                             .size_full()
                             .child(paint::node(
                                 n,
                                 &lib.borrow(),
-                                state.read(cx).viewport.zoom,
+                                zoom,
+                                detail,
+                                child_count,
                                 cx,
                             ))
                             .on_mouse_down(MouseButton::Left, move |e, w, cx| {
@@ -1930,6 +1948,7 @@ impl Dashboard for Architecture {
                 KeyHelp::new("/", "Open slash palette at pointer"),
                 KeyHelp::new("B / 1–9", "Saved views / jump to bookmark 1–9"),
                 KeyHelp::new("M", "Toggle minimap"),
+                KeyHelp::new("Z", "Cycle semantic zoom"),
                 KeyHelp::new("F / ⌘\\", "Toggle focus mode"),
                 KeyHelp::new("[ / ]", "Cycle the selected basic shape backward / forward"),
                 KeyHelp::new(

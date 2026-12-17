@@ -50,6 +50,8 @@ Click **Views** beside the zoom controls (or press **B**) to save, rename or del
 
 Press **M** (or click **Map** in the bottom-right corner) to toggle the navigable minimap. It displays named boundary regions with clickable label tabs that smoothly focus each region, highlights selected shapes, places clickable numbered pins for saved viewport bookmarks and shows collaborator cursors, selections and viewports when present. Click or drag on the minimap to pan immediately and scroll over it to zoom.
 
+Semantic zoom adjusts card and connector detail automatically as you zoom (**System** below 55%, **Service** from 55% to 89%, and **Detail** at 90% and above). In **System** view, boundaries display child counts, C4 cards show bold titles, notes summarise to their first line and unselected connector labels stay out of the way. Click the **Auto · …** pill beside Views or press **Z** to cycle and pin **System**, **Service** or **Detail** without affecting saved labels or undo history.
+
 In Draw, **⌘S** saves the current JSON drawing. Choose a location the first time. **⇧⌘S** or **File → Save As** saves a separate copy and makes it the current drawing. The toolbar shows the filename and whether you have unsaved changes. Hover over the name for the full path.
 
 If the file changes on disk, Draw stops the save so you can keep your edits with **Save As**. Opening an SVG, D2 or C4 file creates an untitled drawing. Use **File → Export** to write those formats.
@@ -105,6 +107,8 @@ Press **`/`** on the Draw canvas to open the slash palette at the pointer. Filte
 Click **Views** in the footer (or press **B**) to save, rename or delete named viewport bookmarks and jump between them with **1** to **9** (including in Focus mode). Camera jumps animate smoothly and yield immediately to drag, wheel zoom, **Fit** or **Escape**, or snap instantly when `prefers-reduced-motion: reduce` is set or **Shift+M** is toggled. Bookmark edits undo, redo and save with the drawing file so desktop Draw and Chrome reopen the same saved views.
 
 Press **M** (or click **Map** in the bottom-right corner) to toggle the navigable minimap. It mirrors desktop Draw with clickable named region tabs, live selection highlighting, clickable numbered bookmark pins, collaborator presence markers, click-and-drag panning and wheel zoom. The minimap auto-expands when content extends past the viewport, lifts clear of bottom toolbars and hides in Focus mode.
+
+Browser Draw uses the same semantic zoom tiers (`semanticZoom` thresholds from `/api/scene`), switching cached SVG layers locally as you zoom with zero extra requests. Click the **Auto · …** pill in the footer or press **Z** to cycle and pin **System**, **Service** or **Detail**. Editing a C4 title in **System** or **Service** view preserves its technology and description lines on save.
 
 In Draw, choose **Rectangle (R)**, **Diamond (D)**, **Ellipse (O)** or **Triangle (Y)**. Click to place a shape or drag to size it. Hold **Shift** for equal sides. The tool returns to Select after placement. Press **V** to switch back or **Escape** to cancel a drag.
 
@@ -189,7 +193,7 @@ For Draw, include an optional `styles` object keyed by target ID. Use a source n
 
 To change canvas paper and grid on Draw, send `"paper":{"pattern":"lines","tone":"warm"}` with `positions: {}` (or alongside other edits). Supported patterns are `dots`, `lines` and `plain`; supported tones are `theme`, `warm` and `cool`. `/api/scene` returns the active `paper`, `gridBase` and resolved `paperPalette`.
 
-To update saved Draw viewport bookmarks, send `"bookmarks":[{"id":"view-1","name":"Overview","viewport":{"x":40,"y":60,"zoom":1.2}}]` with `positions: {}` (or alongside other edits). Up to 24 bookmarks are allowed, each with a unique ID, a non-empty name up to 64 characters and a finite viewport (`zoom > 0`). `/api/scene` includes `bookmarks`, `cameraTransitionMs`, `maxBookmarks` and ephemeral `collaborators` presence entries.
+To update saved Draw viewport bookmarks, send `"bookmarks":[{"id":"view-1","name":"Overview","viewport":{"x":40,"y":60,"zoom":1.2}}]` with `positions: {}` (or alongside other edits). Up to 24 bookmarks are allowed, each with a unique ID, a non-empty name up to 64 characters and a finite viewport (`zoom > 0`). `/api/scene` includes `bookmarks`, `cameraTransitionMs`, `maxBookmarks`, `semanticZoom` thresholds and ephemeral `collaborators` presence entries.
 
 Both writes and previews take `Content-Type: application/json` with a body like `{"revision":"<revision from GET>","positions":{"api":{"x":40,"y":80}}}`. Positions are absolute top-left coordinates in diagram units. Include each moved child explicitly. A stale revision returns `409`; fetch the current graph before reapplying changes. Unknown IDs and invalid moves reject the entire batch with `422`.
 
