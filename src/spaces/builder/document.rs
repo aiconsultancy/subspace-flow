@@ -44,6 +44,8 @@ pub(crate) struct Document {
     pub bookmarks: Vec<gpui_flow::ViewportBookmark>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expanded_trunks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layout_constraints: Vec<gpui_flow::LayoutConstraint>,
 }
 
 impl Document {
@@ -61,6 +63,7 @@ impl Document {
             paper: None,
             bookmarks: Vec::new(),
             expanded_trunks: Vec::new(),
+            layout_constraints: Vec::new(),
         }
     }
 
@@ -80,6 +83,14 @@ impl Document {
         trunks.dedup();
         trunks.truncate(gpui_flow::MAX_EXPANDED_TRUNKS);
         self.expanded_trunks = trunks;
+        self
+    }
+
+    pub fn with_layout_constraints(
+        mut self,
+        constraints: Vec<gpui_flow::LayoutConstraint>,
+    ) -> Self {
+        self.layout_constraints = constraints;
         self
     }
 
@@ -230,6 +241,32 @@ impl Document {
             }
             if !trunk_ids.insert(id.as_str()) {
                 return Err("Shared trunk IDs must be unique".into());
+            }
+        }
+        if self.layout_constraints.len() > gpui_flow::MAX_LAYOUT_CONSTRAINTS {
+            return Err(format!(
+                "At most {} layout constraints are allowed",
+                gpui_flow::MAX_LAYOUT_CONSTRAINTS
+            ));
+        }
+        let mut constraint_ids = HashSet::new();
+        let mut constraint_relations = HashSet::new();
+        for constraint in &self.layout_constraints {
+            if !constraint.is_valid() {
+                return Err("Layout constraint is invalid".into());
+            }
+            if !constraint_ids.insert(constraint.id.as_str()) {
+                return Err("Layout constraint IDs must be unique".into());
+            }
+            if !nodes.contains_key(&constraint.subject) || !nodes.contains_key(&constraint.anchor) {
+                return Err("Layout constraint references an unknown node".into());
+            }
+            if !constraint_relations.insert((
+                constraint.subject.as_str(),
+                constraint.anchor.as_str(),
+                constraint.kind,
+            )) {
+                return Err("Layout constraints must be unique".into());
             }
         }
         Ok(())
@@ -493,5 +530,122 @@ mod tests {
             .map(|i| format!("trunk::{i}"))
             .collect();
         assert!(invalid(too_many).is_err());
+    }
+
+    #[test]
+    fn pins_and_layout_constraints_round_trip_omit_when_default_and_validate() {
+        let nodes = vec![
+            FlowNode::new("a", 0., 0.).pinned(true),
+            FlowNode::new("b", 200., 0.),
+        ];
+        let default = Document::new(nodes.clone(), vec![], Viewport::default());
+        let default_json = String::from_utf8(default.encode().unwrap()).unwrap();
+        assert!(!default_json.contains("layout_constraints"));
+        let default_node: serde_json::Value = serde_json::from_str(&default_json).unwrap();
+        assert!(default_node["nodes"][0].get("pinned").is_some());
+        assert!(default_node["nodes"][1].get("pinned").is_none());
+
+        let constraint =
+            gpui_flow::LayoutConstraint::new("lc-1", "a", "b", gpui_flow::ConstraintKind::LeftOf);
+        let offset = gpui_flow::LayoutConstraint::new(
+            "lc-2",
+            "b",
+            "a",
+            gpui_flow::ConstraintKind::RelativeOffset,
+        )
+        .with_offset(FlowPoint::new(120., 40.));
+        let document = Document::new(nodes.clone(), vec![], Viewport::default())
+            .with_layout_constraints(vec![constraint.clone(), offset.clone()]);
+        let bytes = document.encode().unwrap();
+        let restored = Document::decode(&bytes).unwrap();
+        assert_eq!(
+            serde_json::to_value(&document).unwrap(),
+            serde_json::to_value(&restored).unwrap()
+        );
+        assert!(restored.nodes[0].pinned);
+        assert!(!restored.nodes[1].pinned);
+        assert_eq!(restored.layout_constraints, vec![constraint, offset]);
+
+        let with = |constraints: Vec<gpui_flow::LayoutConstraint>| {
+            let mut document = Document::new(nodes.clone(), vec![], Viewport::default());
+            document.layout_constraints = constraints;
+            document.encode()
+        };
+        assert!(
+            with(vec![gpui_flow::LayoutConstraint::new(
+                "",
+                "a",
+                "b",
+                gpui_flow::ConstraintKind::LeftOf
+            )])
+            .is_err()
+        );
+        assert!(
+            with(vec![gpui_flow::LayoutConstraint::new(
+                "lc",
+                "a",
+                "a",
+                gpui_flow::ConstraintKind::LeftOf
+            )])
+            .is_err()
+        );
+        assert!(
+            with(vec![gpui_flow::LayoutConstraint::new(
+                "lc",
+                "a",
+                "missing",
+                gpui_flow::ConstraintKind::LeftOf
+            )])
+            .is_err()
+        );
+        assert!(
+            with(vec![gpui_flow::LayoutConstraint::new(
+                "lc",
+                "a",
+                "b",
+                gpui_flow::ConstraintKind::RelativeOffset
+            )])
+            .is_err()
+        );
+        assert!(
+            with(vec![
+                gpui_flow::LayoutConstraint::new("lc", "a", "b", gpui_flow::ConstraintKind::LeftOf),
+                gpui_flow::LayoutConstraint::new(
+                    "lc",
+                    "b",
+                    "a",
+                    gpui_flow::ConstraintKind::RightOf
+                ),
+            ])
+            .is_err()
+        );
+        assert!(
+            with(vec![
+                gpui_flow::LayoutConstraint::new(
+                    "lc-1",
+                    "a",
+                    "b",
+                    gpui_flow::ConstraintKind::LeftOf
+                ),
+                gpui_flow::LayoutConstraint::new(
+                    "lc-2",
+                    "a",
+                    "b",
+                    gpui_flow::ConstraintKind::LeftOf
+                ),
+            ])
+            .is_err()
+        );
+        let too_many: Vec<gpui_flow::LayoutConstraint> = (0..=gpui_flow::MAX_LAYOUT_CONSTRAINTS)
+            .map(|i| {
+                gpui_flow::LayoutConstraint::new(
+                    format!("lc-{i}"),
+                    "a",
+                    "b",
+                    gpui_flow::ConstraintKind::LeftOf,
+                )
+            })
+            .collect();
+        assert!(with(too_many).is_err());
     }
 }

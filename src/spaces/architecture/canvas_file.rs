@@ -393,6 +393,67 @@ mod tests {
     }
 
     #[test]
+    fn pin_and_constraint_changes_mark_dirty_undo_clears_dirty_and_saving_resets_saved_state() {
+        let mut a = card("a", "Orders API", "rectangle");
+        a.position = gpui_flow::FlowPoint::new(0., 0.);
+        let mut b = card("b", "Payments", "rectangle");
+        b.position = gpui_flow::FlowPoint::new(260., 0.);
+        let mut state = FlowState::new(vec![a, b], vec![]);
+        let lib = Library::new();
+        let mut session = Session::default();
+        let file = || File {
+            path: "Constraints review.json".into(),
+            revision: "saved".into(),
+        };
+        session.saved(file(), Drawing::snapshot(&state, &lib).graph);
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert!(session.saved_layout_constraints.is_empty());
+
+        assert!(state.toggle_node_pinned("a"));
+        session.refresh(&state);
+        assert!(session.dirty);
+        assert!(!session.saved_nodes[0].pinned);
+
+        assert!(state.undo());
+        session.refresh(&state);
+        assert!(!session.dirty);
+
+        assert!(state.toggle_node_pinned("a"));
+        assert!(
+            state
+                .add_layout_constraint("a", "b", gpui_flow::ConstraintKind::LeftOf)
+                .is_some()
+        );
+        session.refresh(&state);
+        assert!(session.dirty);
+        assert!(session.saved_layout_constraints.is_empty());
+
+        let saved = Drawing::snapshot(&state, &lib);
+        let bytes = saved.encode().unwrap();
+        session.saved(file(), saved.graph);
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert!(session.saved_nodes[0].pinned);
+        assert_eq!(session.saved_layout_constraints.len(), 1);
+
+        let (document, _) = Drawing::decode(bytes.as_bytes()).unwrap();
+        assert_eq!(
+            document.layout_constraints,
+            session.saved_layout_constraints
+        );
+        assert!(document.nodes[0].pinned);
+
+        let id = state.layout_constraints[0].id.to_string();
+        assert!(state.remove_layout_constraint(&id));
+        session.refresh(&state);
+        assert!(session.dirty);
+        assert!(state.undo());
+        session.refresh(&state);
+        assert!(!session.dirty);
+    }
+
+    #[test]
     fn layout_preview_does_not_dirty_session_until_applied() {
         let mut a = card("a", "Receive", "rectangle").size(180., 90.);
         a.position = gpui_flow::FlowPoint::new(0., 0.);
@@ -449,6 +510,7 @@ pub(super) struct Session {
     saved_paper: gpui_flow::Paper,
     saved_bookmarks: Vec<gpui_flow::ViewportBookmark>,
     saved_expanded_trunks: Vec<String>,
+    saved_layout_constraints: Vec<gpui_flow::LayoutConstraint>,
     pub(super) dirty: bool,
     pub(super) recovered: bool,
     saving: Option<u64>,
@@ -481,6 +543,7 @@ impl Session {
             || self.saved_paper != state.paper
             || self.saved_bookmarks != state.bookmarks
             || self.saved_expanded_trunks != state.expanded_trunks
+            || self.saved_layout_constraints != state.layout_constraints
             || self.saved_nodes.len() != nodes.len()
             || self.saved_edges.len() != state.edges.len()
             || self.saved_nodes.iter_mut().zip(nodes).any(|(old, n)| {
@@ -533,6 +596,7 @@ impl Session {
         self.saved_paper = graph.paper.unwrap_or_default();
         self.saved_bookmarks = graph.bookmarks;
         self.saved_expanded_trunks = graph.expanded_trunks;
+        self.saved_layout_constraints = graph.layout_constraints;
         self.dirty = false;
         self.error = None;
         self.save_failed = false;
@@ -719,25 +783,30 @@ impl Architecture {
         let paper = graph.paper.unwrap_or_default();
         let bookmarks = graph.bookmarks;
         let expanded_trunks = graph.expanded_trunks;
+        let layout_constraints = graph.layout_constraints;
         self.edit(cx, |st| {
             st.open_document(graph.nodes, graph.edges, graph.viewport);
             st.sync_boundary_collapse();
             st.paper = paper;
             st.bookmarks = bookmarks;
             st.set_expanded_trunks(expanded_trunks);
+            st.set_layout_constraints(layout_constraints.clone());
         });
         let st = self.core.state.read(cx);
         let saved_trunks = st.expanded_trunks.clone();
+        let saved_constraints = st.layout_constraints.clone();
         if let Some(file) = file {
             self.file.saved(
                 file,
                 document::Document::new(st.nodes.clone(), st.edges.clone(), st.viewport)
                     .with_paper(st.paper)
                     .with_bookmarks(st.bookmarks.clone())
-                    .with_expanded_trunks(saved_trunks),
+                    .with_expanded_trunks(saved_trunks)
+                    .with_layout_constraints(saved_constraints),
             );
         } else {
             self.file.saved_expanded_trunks = saved_trunks;
+            self.file.saved_layout_constraints = saved_constraints;
         }
         self.pending_source = Some(formats::source(st, false));
     }

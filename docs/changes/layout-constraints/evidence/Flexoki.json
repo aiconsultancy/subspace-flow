@@ -1,0 +1,1 @@
+{"title":"Layout pins and persistent relative placement in Flexoki Light","panels":[{"image":"Flexoki-before.png","label":"Before (unconstrained Hierarchical moves all 5 nodes; no pins or rules)"},{"image":"Flexoki-after.png","label":"After (API Gateway pinned with badge; Keep offset preserves Ledger DB / Audit Log spacing)"}]}

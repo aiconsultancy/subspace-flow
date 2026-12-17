@@ -14,6 +14,18 @@ impl Architecture {
         let locked_selection = selected_nodes.iter().any(|n| n.locked);
         let all_locked =
             nodes > 0 && edges == 0 && locked_selection && selected_nodes.iter().all(|n| n.locked);
+        let has_pin_targets = selected_nodes
+            .iter()
+            .any(|n| !n.locked && !n.hidden && !n.user_hidden && n.stroke_points.is_empty());
+        let pin_label = if selected_nodes
+            .iter()
+            .filter(|n| !n.locked && !n.hidden && !n.user_hidden && n.stroke_points.is_empty())
+            .any(|n| !n.pinned)
+        {
+            "Pin in layout"
+        } else {
+            "Unpin"
+        };
         let locked_ids: Vec<SharedString> = selected_nodes
             .iter()
             .filter(|n| n.locked)
@@ -241,6 +253,19 @@ impl Architecture {
                     false,
                     cx,
                     |s, _, cx| s.group(cx),
+                ));
+            }
+            if has_pin_targets {
+                panel = panel.child(Self::button(
+                    "pin-selection",
+                    pin_label,
+                    false,
+                    cx,
+                    |s, _, cx| {
+                        s.edit(cx, |s| {
+                            s.toggle_selected_pinned();
+                        });
+                    },
                 ));
             }
             if nodes >= 2 {

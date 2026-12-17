@@ -1,0 +1,1 @@
+{"title":"Layout pins and persistent relative placement in Twilight Two","panels":[{"image":"Twilight-before.png","label":"Before (unconstrained Hierarchical moves all 5 nodes; no pins or rules)"},{"image":"Twilight-after.png","label":"After (API Gateway pinned with badge; Keep offset preserves Ledger DB / Audit Log spacing)"}]}

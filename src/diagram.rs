@@ -115,6 +115,10 @@ pub struct Layout {
     #[serde(default)]
     pub parents: BTreeMap<String, Option<String>>,
     #[serde(default)]
+    pub pinned: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub layout_constraints: Option<Vec<gpui_flow::LayoutConstraint>>,
+    #[serde(default)]
     pub paper: Option<gpui_flow::Paper>,
     #[serde(default)]
     pub bookmarks: Option<Vec<gpui_flow::ViewportBookmark>>,
@@ -156,6 +160,8 @@ impl Layout {
             || !self.locked.is_empty()
             || !self.z_indices.is_empty()
             || !self.parents.is_empty()
+            || !self.pinned.is_empty()
+            || self.layout_constraints.is_some()
             || self.paper.is_some()
             || self.bookmarks.is_some()
             || self.expanded_trunks.is_some()
@@ -498,6 +504,7 @@ impl Diagram {
         state.paper = doc.paper.unwrap_or_default();
         state.bookmarks = doc.bookmarks;
         state.set_expanded_trunks(doc.expanded_trunks);
+        state.set_layout_constraints(doc.layout_constraints);
         Ok(Self {
             board,
             state,
@@ -517,7 +524,7 @@ impl Diagram {
                 "z":n.z_index,"hidden":n.hidden,"draggable":n.draggable,"connectable":n.connectable,
                 "fill":n.fill_color,"stroke":n.stroke_color,"sketch":n.sketch,
                 "shape_style":n.shape_style,
-                "user_hidden":n.user_hidden,"locked":n.locked,
+                "user_hidden":n.user_hidden,"locked":n.locked,"pinned":n.pinned,
                 "shape":n.shape,"handles":n.handles,"stroke_points":n.stroke_points
             });
             if let Some(key) = n.node_type.as_deref()
@@ -535,6 +542,7 @@ impl Diagram {
             "edges":self.state.edges,"assets":artwork,"viewport":self.state.viewport,
             "paper":self.state.paper,"bookmarks":self.state.bookmarks,
             "expanded_trunks":self.state.expanded_trunks,
+            "layout_constraints":self.state.layout_constraints,
             "trunks":Self::trunks_json(&self.state),
             "collaborators":self.state.collaborators})
     }
@@ -745,6 +753,10 @@ impl Diagram {
         let locked = std::mem::take(&mut layout.locked);
         let z_indices = std::mem::take(&mut layout.z_indices);
         let parents = std::mem::take(&mut layout.parents);
+        let pinned = std::mem::take(&mut layout.pinned);
+        let layout_constraints = layout.layout_constraints.take();
+        let removed_ids = layout.remove_nodes.clone();
+        let has_pin_edits = !pinned.is_empty() || layout_constraints.is_some();
         let has_layers = !user_hidden.is_empty()
             || !locked.is_empty()
             || !z_indices.is_empty()
@@ -769,6 +781,12 @@ impl Diagram {
         }
         if has_layers && self.board != Board::Architecture {
             return Err("Layer edits require a Draw document".into());
+        }
+        if !pinned.is_empty() && self.board != Board::Architecture {
+            return Err("Layout pins require a Draw document".into());
+        }
+        if layout_constraints.is_some() && self.board != Board::Architecture {
+            return Err("Layout constraints require a Draw document".into());
         }
         if (!layout.edge_label_layouts.is_empty() || layout.drag_label.is_some())
             && self.board != Board::Architecture
@@ -799,7 +817,9 @@ impl Diagram {
             || layout.drag_label.is_some()
             || !collapsed.is_empty()
             || has_layers;
-        if !has_other_edits && (paper.is_some() || bookmarks.is_some() || expanded_trunks.is_some())
+        if !has_other_edits
+            && !has_pin_edits
+            && (paper.is_some() || bookmarks.is_some() || expanded_trunks.is_some())
         {
             if let Some(paper) = paper {
                 self.state.paper = paper;
@@ -814,11 +834,14 @@ impl Diagram {
         }
         let rollback = (!collapsed.is_empty()
             || has_layers
-            || !layout.edge_label_layouts.is_empty())
+            || !layout.edge_label_layouts.is_empty()
+            || has_pin_edits
+            || (!removed_ids.is_empty() && layout_constraints.is_none()))
         .then(|| {
             (
                 self.state.nodes.clone(),
                 self.state.edges.clone(),
+                self.state.layout_constraints.clone(),
                 self.state.isolated_layer.clone(),
             )
         });
@@ -1068,6 +1091,7 @@ impl Diagram {
             self.apply_properties(layout, &locked)
         } else if collapsed.is_empty()
             && !has_layers
+            && !has_pin_edits
             && paper.is_none()
             && bookmarks.is_none()
             && expanded_trunks.is_none()
@@ -1084,15 +1108,30 @@ impl Diagram {
                 let mut extra = apply_boundary_collapse(&mut self.state, &collapsed, &locked)?;
                 changed.append(&mut extra);
             }
+            if !pinned.is_empty() {
+                let mut extra = apply_pin_edits(&mut self.state, pinned, &locked)?;
+                changed.append(&mut extra);
+            }
+            if let Some(constraints) = layout_constraints {
+                validate_layout_constraints(&constraints, &self.state)?;
+                self.state.set_layout_constraints(constraints);
+            } else if !removed_ids.is_empty() {
+                let existing: HashSet<gpui_flow::NodeId> =
+                    self.state.nodes.iter().map(|n| n.id.clone()).collect();
+                self.state.layout_constraints.retain(|constraint| {
+                    existing.contains(&constraint.subject) && existing.contains(&constraint.anchor)
+                });
+            }
             changed.sort_unstable();
             changed.dedup();
             Ok(changed)
         });
         if result.is_err()
-            && let Some((nodes, edges, isolated_layer)) = rollback
+            && let Some((nodes, edges, layout_constraints, isolated_layer)) = rollback
         {
             self.state.nodes = nodes;
             self.state.edges = edges;
+            self.state.layout_constraints = layout_constraints;
             self.state.isolated_layer = isolated_layer;
             self.state.rebuild_lookup();
         }
@@ -1844,6 +1883,7 @@ impl Diagram {
             "sizes": sizes_map,
             "movedCount": plan.moved_count,
             "pinnedCount": plan.pinned_count,
+            "constraintsApplied": plan.constraints_applied,
         });
         Ok((painted, preview))
     }
@@ -1885,6 +1925,70 @@ fn layer_parent<'a>(
             .get_node(&id.into())
             .and_then(|node| node.parent_id.as_deref())
     }
+}
+
+fn validate_layout_constraints(
+    constraints: &[gpui_flow::LayoutConstraint],
+    state: &FlowState,
+) -> Result<(), String> {
+    if constraints.len() > gpui_flow::MAX_LAYOUT_CONSTRAINTS {
+        return Err(format!(
+            "At most {} layout constraints are allowed",
+            gpui_flow::MAX_LAYOUT_CONSTRAINTS
+        ));
+    }
+    let mut ids = HashSet::new();
+    let mut relations = HashSet::new();
+    for constraint in constraints {
+        if !constraint.is_valid() {
+            return Err("Layout constraint is invalid".into());
+        }
+        if !ids.insert(constraint.id.as_str()) {
+            return Err("Layout constraint IDs must be unique".into());
+        }
+        if !state.nodes.iter().any(|node| node.id == constraint.subject)
+            || !state.nodes.iter().any(|node| node.id == constraint.anchor)
+        {
+            return Err("Layout constraint references an unknown node".into());
+        }
+        if !relations.insert((
+            constraint.subject.clone(),
+            constraint.anchor.clone(),
+            constraint.kind,
+        )) {
+            return Err("Layout constraints must be unique".into());
+        }
+    }
+    Ok(())
+}
+
+fn apply_pin_edits(
+    state: &mut FlowState,
+    pinned: BTreeMap<String, bool>,
+    locked_overrides: &BTreeMap<String, bool>,
+) -> Result<Vec<usize>, String> {
+    let mut updates = Vec::with_capacity(pinned.len());
+    for (id, value) in pinned {
+        let index = state
+            .nodes
+            .iter()
+            .position(|node| node.id.as_str() == id)
+            .ok_or_else(|| format!("Unknown node {id}"))?;
+        let locked = locked_overrides
+            .get(&id)
+            .copied()
+            .unwrap_or(state.nodes[index].locked);
+        if locked {
+            return Err(format!("Layer {id} is locked"));
+        }
+        updates.push((index, value));
+    }
+    let mut changed = Vec::with_capacity(updates.len());
+    for (index, value) in updates {
+        state.nodes[index].pinned = value;
+        changed.push(index);
+    }
+    Ok(changed)
 }
 
 fn apply_boundary_collapse(
@@ -2576,6 +2680,19 @@ mod tests {
             .encode()
             .unwrap();
         Diagram::decode(Board::Architecture, saved.as_bytes()).unwrap()
+    }
+
+    fn layout_edit(value: Value) -> Layout {
+        let mut body = value;
+        body["revision"] = json!("test");
+        if body.get("positions").is_none() {
+            body["positions"] = json!({});
+        }
+        serde_json::from_value(body).unwrap()
+    }
+
+    fn constraint_value(id: &str, subject: &str, anchor: &str, kind: &str) -> Value {
+        json!({"id": id, "subject": subject, "anchor": anchor, "kind": kind})
     }
 
     fn bookmark(id: &str, name: &str, zoom: f32) -> gpui_flow::ViewportBookmark {
@@ -3762,11 +3879,11 @@ Handles orders",
         assert_eq!(boundary_node["proxyCount"], json!(0));
         assert_eq!(
             scene::visibility(&diagram)["group"],
-            json!({"hidden": false, "userHidden": false, "locked": false, "collapsed": false, "z": -1, "parent": null, "childCount": 2, "proxyCount": 0})
+            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": -1, "parent": null, "childCount": 2, "proxyCount": 0})
         );
         assert_eq!(
             scene::visibility(&diagram)["a"],
-            json!({"hidden": false, "userHidden": false, "locked": false, "collapsed": false, "z": 0, "parent": "group"})
+            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group"})
         );
         assert!(scene::highlight(&mut diagram, "external").unwrap()["endpoints"].is_object());
 
@@ -3817,10 +3934,10 @@ Handles orders",
         assert_eq!(
             scene::visibility(&diagram),
             json!({
-                "group": {"hidden": false, "userHidden": false, "locked": false, "collapsed": true, "z": -1, "parent": null, "childCount": 2, "proxyCount": 1},
-                "a": {"hidden": true, "userHidden": false, "locked": false, "collapsed": false, "z": 0, "parent": "group"},
-                "b": {"hidden": true, "userHidden": false, "locked": false, "collapsed": false, "z": 0, "parent": "group"},
-                "out": {"hidden": false, "userHidden": false, "locked": false, "collapsed": false, "z": 0, "parent": null}
+                "group": {"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": true, "z": -1, "parent": null, "childCount": 2, "proxyCount": 1},
+                "a": {"hidden": true, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group"},
+                "b": {"hidden": true, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group"},
+                "out": {"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": null}
             })
         );
         let collapsed_connections = scene::connections(&diagram);
@@ -3886,7 +4003,7 @@ Handles orders",
         );
         assert_eq!(
             scene::visibility(&reopened)["group"],
-            json!({"hidden": false, "userHidden": false, "locked": false, "collapsed": false, "z": -1, "parent": null, "childCount": 2, "proxyCount": 0})
+            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": -1, "parent": null, "childCount": 2, "proxyCount": 0})
         );
         let reopened_scene = scene::describe(&reopened, "boundary");
         let boundary_node = reopened_scene["nodes"]
@@ -4080,7 +4197,7 @@ Handles orders",
         let visibility = scene::visibility(&diagram);
         assert_eq!(
             visibility["b"],
-            json!({"hidden": true, "userHidden": true, "locked": false, "collapsed": false, "z": 0, "parent": "group"})
+            json!({"hidden": true, "userHidden": true, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group"})
         );
         assert_eq!(visibility["c"]["z"], json!(7));
         assert_eq!(visibility["c"]["parent"], json!("inner"));
@@ -4819,6 +4936,243 @@ Handles orders",
         assert_eq!(lane_ys.len(), 3);
         for pair in lane_ys.windows(2) {
             assert!((pair[1] - pair[0] - gpui_flow::TRUNK_LANE_GAP).abs() < 0.1);
+        }
+    }
+
+    #[test]
+    fn pinned_and_layout_constraints_apply_atomically_and_refresh_symbols() {
+        let mut diagram = diagram_with(vec![shape("a", 0., 0.), shape("b", 320., 120.)], vec![]);
+        let before = scene::symbols(&diagram, &[0])["a"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(!before.contains(r#"data-pin="1""#));
+        let painted = diagram
+            .apply_layout(layout_edit(json!({
+                "pinned": {"a": true},
+                "layout_constraints": [constraint_value("lc-1", "a", "b", "left_of")]
+            })))
+            .unwrap();
+        assert_eq!(painted, vec![0]);
+        assert!(diagram.state.nodes[0].pinned);
+        assert!(!diagram.state.nodes[1].pinned);
+        assert_eq!(diagram.state.layout_constraints.len(), 1);
+        let after = scene::symbols(&diagram, &[0])["a"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(after.contains(r#"data-pin="1""#));
+
+        let described = diagram.describe("draw");
+        assert_eq!(described["nodes"][0]["pinned"], json!(true));
+        assert_eq!(described["nodes"][1]["pinned"], json!(false));
+        assert_eq!(
+            described["layout_constraints"],
+            json!(diagram.state.layout_constraints)
+        );
+        let scene_json = scene::describe(&diagram, "draw");
+        assert_eq!(
+            scene_json["layout_constraints"],
+            json!(diagram.state.layout_constraints)
+        );
+        assert_eq!(scene_json["constraintKinds"].as_array().unwrap().len(), 7);
+        assert_eq!(scene_json["nodes"][0]["pinned"], json!(true));
+
+        let saved = Drawing::snapshot(&diagram.state, &diagram.assets)
+            .encode()
+            .unwrap();
+        let mut reloaded = Diagram::decode(Board::Architecture, saved.as_bytes()).unwrap();
+        assert_eq!(
+            reloaded.state.layout_constraints,
+            diagram.state.layout_constraints
+        );
+        assert!(reloaded.state.nodes[0].pinned);
+        assert_eq!(scene::visibility(&reloaded)["a"]["pinned"], json!(true));
+
+        let painted = reloaded
+            .apply_layout(layout_edit(json!({"pinned": {"a": false}})))
+            .unwrap();
+        assert_eq!(painted, vec![0]);
+        let unpinned = scene::symbols(&reloaded, &[0])["a"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(!unpinned.contains(r#"data-pin="1""#));
+        assert!(!reloaded.state.nodes[0].pinned);
+    }
+
+    #[test]
+    fn locked_nodes_reject_pinning_and_invalid_updates_roll_back_atomically() {
+        let mut diagram = diagram_with(vec![shape("a", 0., 0.), shape("b", 300., 80.)], vec![]);
+        diagram.state.nodes[1].locked = true;
+        diagram.state.rebuild_lookup();
+        let err = diagram
+            .apply_layout(layout_edit(json!({"pinned": {"b": true}})))
+            .unwrap_err();
+        assert_eq!(err, "Layer b is locked");
+        assert!(!diagram.state.nodes[1].pinned);
+
+        diagram.state.nodes[1].locked = false;
+        diagram.state.rebuild_lookup();
+        let before_nodes = diagram.state.nodes.clone();
+        let err = diagram
+            .apply_layout(layout_edit(json!({
+                "locked": {"b": true},
+                "pinned": {"b": true}
+            })))
+            .unwrap_err();
+        assert_eq!(err, "Layer b is locked");
+        assert_eq!(diagram.state.nodes, before_nodes);
+
+        assert!(
+            diagram
+                .apply_layout(layout_edit(json!({
+                    "positions": {"a": {"x": 500.0, "y": 400.0}},
+                    "pinned": {"a": true},
+                    "layout_constraints": [constraint_value("lc-bad", "a", "missing", "left_of")]
+                })))
+                .is_err()
+        );
+        assert_eq!(diagram.state.nodes, before_nodes);
+        assert!(diagram.state.layout_constraints.is_empty());
+
+        assert!(
+            diagram
+                .apply_layout(layout_edit(json!({
+                    "positions": {"a": {"x": 500.0, "y": 400.0}},
+                    "pinned": {"a": true},
+                    "layout_constraints": [
+                        constraint_value("lc-1", "a", "b", "left_of"),
+                        constraint_value("lc-1", "b", "a", "above")
+                    ]
+                })))
+                .is_err()
+        );
+        assert_eq!(diagram.state.nodes, before_nodes);
+        assert!(diagram.state.layout_constraints.is_empty());
+
+        assert!(
+            diagram
+                .apply_layout(layout_edit(json!({
+                    "layout_constraints": [constraint_value("lc-self", "a", "a", "left_of")]
+                })))
+                .is_err()
+        );
+        assert_eq!(diagram.state.nodes, before_nodes);
+        assert!(diagram.state.layout_constraints.is_empty());
+
+        let mut builder = Diagram {
+            board: Board::Builder,
+            state: FlowState::new(vec![shape("x", 0., 0.)], vec![]),
+            assets: Library::new(),
+            revision: String::new(),
+        };
+        assert_eq!(
+            builder
+                .apply_layout(layout_edit(json!({"pinned": {"x": true}})))
+                .unwrap_err(),
+            "Layout pins require a Draw document"
+        );
+        assert_eq!(
+            builder
+                .apply_layout(layout_edit(json!({"layout_constraints": []})))
+                .unwrap_err(),
+            "Layout constraints require a Draw document"
+        );
+    }
+
+    #[test]
+    fn removing_nodes_prunes_dangling_constraints_unless_constraints_are_explicit() {
+        let mut diagram = diagram_with(
+            vec![shape("web-a", 0., 0.), shape("web-b", 300., 0.)],
+            vec![],
+        );
+        diagram
+            .apply_layout(layout_edit(json!({
+                "layout_constraints": [constraint_value("lc-1", "web-a", "web-b", "left_of")]
+            })))
+            .unwrap();
+        assert_eq!(diagram.state.layout_constraints.len(), 1);
+        diagram
+            .apply_layout(layout_edit(json!({"remove_nodes": ["web-a"]})))
+            .unwrap();
+        assert!(!diagram.state.nodes.iter().any(|n| n.id == "web-a"));
+        assert!(diagram.state.layout_constraints.is_empty());
+
+        let mut explicit = diagram_with(
+            vec![shape("web-a", 0., 0.), shape("web-b", 300., 0.)],
+            vec![],
+        );
+        let before = explicit.state.nodes.clone();
+        let err = explicit
+            .apply_layout(layout_edit(json!({
+                "remove_nodes": ["web-a"],
+                "layout_constraints": [constraint_value("lc-1", "web-a", "web-b", "left_of")]
+            })))
+            .unwrap_err();
+        assert_eq!(err, "Layout constraint references an unknown node");
+        assert_eq!(explicit.state.nodes, before);
+        assert!(explicit.state.layout_constraints.is_empty());
+    }
+
+    #[test]
+    fn preview_layout_honors_pins_and_constraints_and_reports_constraints_applied() {
+        let mut diagram = diagram_with(
+            vec![
+                shape("a", 0., 0.),
+                shape("b", 360., 240.),
+                shape("c", 720., 80.),
+            ],
+            vec![],
+        );
+        let offset = FlowPoint::new(-320., 180.);
+        let constraints = vec![
+            gpui_flow::LayoutConstraint::new(
+                "lc-left",
+                "a",
+                "b",
+                gpui_flow::ConstraintKind::LeftOf,
+            ),
+            gpui_flow::LayoutConstraint::new(
+                "lc-offset",
+                "b",
+                "c",
+                gpui_flow::ConstraintKind::RelativeOffset,
+            )
+            .with_offset(offset),
+        ];
+        diagram
+            .apply_layout(layout_edit(json!({
+                "pinned": {"c": true},
+                "layout_constraints": serde_json::to_value(&constraints).unwrap(),
+            })))
+            .unwrap();
+        let baseline = diagram.state.nodes.clone();
+        let pinned_pos = diagram.state.get_node(&"c".into()).unwrap().position;
+        for preset in gpui_flow::LayoutPreset::ALL {
+            diagram.state.nodes = baseline.clone();
+            diagram.state.rebuild_lookup();
+            diagram.state.sync_boundary_collapse();
+            let (_painted, preview) = diagram
+                .preview_layout(LayoutPreviewProbe { preset })
+                .unwrap();
+            assert_eq!(preview["constraintsApplied"], json!(2));
+            assert_eq!(preview["preset"], json!(preset.id()));
+            assert!(!preview["positions"].as_object().unwrap().contains_key("c"));
+            let c = diagram.state.get_node(&"c".into()).unwrap();
+            assert_eq!(c.position, pinned_pos, "{preset:?}: pinned node moved");
+            let a = diagram.state.get_node(&"a".into()).unwrap();
+            let b = diagram.state.get_node(&"b".into()).unwrap();
+            let (aw, _) = a.dimensions();
+            assert!(
+                a.position.x + aw <= b.position.x + 0.5,
+                "{preset:?}: left_of violated"
+            );
+            let (bx, by) = (b.position.x - c.position.x, b.position.y - c.position.y);
+            assert!(
+                (bx - offset.x).abs() <= 0.5 && (by - offset.y).abs() <= 0.5,
+                "{preset:?}: relative offset {bx},{by} vs {offset:?}"
+            );
         }
     }
 

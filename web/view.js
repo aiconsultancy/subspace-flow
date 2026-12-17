@@ -6,6 +6,7 @@ const trunksLayer = $("trunks"),
   trunkToggleButton = $("trunk-toggle");
 const buttons = new Map();
 const selection = new Set();
+let selectionOrder = [];
 const focus = { on: false, revealed: false };
 // The server retains deleted connectors. Diff undo edits against the
 // connector's last saved properties, even across intervening saves.
@@ -142,6 +143,9 @@ const layoutWrap = $("layout-wrap"),
   layoutBtn = $("layout-btn"),
   layoutMenu = $("layout-menu"),
   layoutList = $("layout-list"),
+  layoutPinBtn = $("layout-pin-btn"),
+  layoutRuleActions = $("layout-rule-actions"),
+  layoutConstraintsList = $("layout-constraints-list"),
   layoutBadge = $("layout-badge"),
   layoutNote = $("layout-note"),
   layoutCancel = $("layout-cancel"),
@@ -235,6 +239,17 @@ let layoutOpen = false;
 let layoutPreview = null;
 let layoutPreviewAbort = null;
 let layoutPending = false;
+let layoutConstraints = [];
+let savedLayoutConstraints = [];
+const CONSTRAINT_SHORT_LABELS = {
+  left_of: "Left of",
+  right_of: "Right of",
+  above: "Above",
+  below: "Below",
+  same_row: "Same row",
+  same_column: "Same col",
+  relative_offset: "Offset",
+};
 const layersState = {
   open: false,
   query: "",
@@ -676,6 +691,7 @@ function collaboratorInitials(name) {
 function normalizeNode(n) {
   n.userHidden = Boolean(n.userHidden ?? n.user_hidden);
   n.locked = Boolean(n.locked);
+  n.pinned = Boolean(n.pinned);
   n.z = Number.isFinite(Number(n.z)) ? Number(n.z) : 0;
   n.parent = n.parent ?? null;
   return n;
@@ -798,6 +814,7 @@ function snapshotLayers() {
       {
         userHidden: Boolean(n.userHidden),
         locked: Boolean(n.locked),
+        pinned: Boolean(n.pinned),
         z: Number(n.z ?? 0),
         parent: n.parent ?? null,
         ...(n.kind === "Boundary"
@@ -815,6 +832,7 @@ function layersChanged(before) {
     if (
       Boolean(n.userHidden) !== prev.userHidden ||
       Boolean(n.locked) !== prev.locked ||
+      Boolean(n.pinned) !== prev.pinned ||
       Number(n.z ?? 0) !== prev.z ||
       (n.parent ?? null) !== prev.parent
     )
@@ -876,6 +894,69 @@ function toggleLayerLocked(id) {
   const title = nodeTitle(node) || node.id;
   applyLayerMutation(next ? `Locked ${title}` : `Unlocked ${title}`, () => {
     node.locked = next;
+  });
+}
+
+function applyPinChange(statusMessage, mutateFn) {
+  if (!graph || editingBlocked()) return false;
+  const before = snapshotLayers();
+  mutateFn();
+  if (!layersChanged(before)) {
+    renderLayers();
+    renderLayoutMenu();
+    return false;
+  }
+  undo.push({ layers: before });
+  redo.length = 0;
+  for (const n of graph.nodes) syncLayerNodeDom(n);
+  renderLayers();
+  renderLayoutMenu();
+  if (layoutPreview) {
+    layoutPreview.baselineDirty = dirty(changes());
+    layoutPreview.pinDirty = true;
+    controls(statusMessage);
+    previewLayoutPreset(layoutPreview.preset);
+    return true;
+  }
+  controls();
+  if (statusMessage) {
+    collapseStatus = statusMessage;
+    status(statusMessage);
+    preview().then(() => {
+      if (collapseStatus === statusMessage) collapseStatus = null;
+    });
+  } else preview();
+  syncSearchAfterChange();
+  return true;
+}
+
+function toggleNodePinned(nodeId) {
+  if (!graph || editingBlocked()) return;
+  const node = graph.nodes.find((n) => n.id === nodeId);
+  if (!node) return;
+  if (node.locked) {
+    status("Layer is locked — unlock in Layers to edit");
+    renderLayers();
+    return;
+  }
+  const next = !node.pinned;
+  const title = nodeTitle(node) || node.id;
+  applyPinChange(next ? `Pinned ${title}` : `Unpinned ${title}`, () => {
+    node.pinned = next;
+  });
+}
+
+function toggleSelectedPinned() {
+  if (!graph || editingBlocked()) return;
+  const targets = orderedSelectedNodes().filter((n) => !n.locked);
+  if (!targets.length) return;
+  const pinAll = targets.some((n) => !n.pinned);
+  const title =
+    targets.length === 1
+      ? nodeTitle(targets[0]) || targets[0].id
+      : `${targets.length} nodes`;
+  applyPinChange(pinAll ? `Pinned ${title}` : `Unpinned ${title}`, () => {
+    for (const n of targets) n.pinned = pinAll;
   });
 }
 
@@ -1105,6 +1186,7 @@ const LAYER_EYE_ON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12
 const LAYER_EYE_OFF = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.8-7 10-7c2 0 3.8.6 5.3 1.5M22 12s-3.8 7-10 7c-2 0-3.8-.6-5.3-1.5"/><path d="m3 3 18 18"/></svg>`;
 const LAYER_LOCK = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>`;
 const LAYER_ISOLATE = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/></svg>`;
+const LAYER_PIN = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6Z"/><path d="M12 14v7"/></svg>`;
 
 function layerBadgeLetter(badge) {
   const text = String(badge || "?").trim();
@@ -1121,6 +1203,10 @@ function layerStateMatch(token, node, isolation) {
       return Boolean(node.locked);
     case "unlocked":
       return !node.locked;
+    case "pinned":
+      return Boolean(node.pinned);
+    case "unpinned":
+      return !node.pinned;
     case "isolated":
       return Boolean(isolation?.ids.has(node.id));
     case "collapsed":
@@ -1154,6 +1240,7 @@ function layerFilterText(node, isolation) {
     node.hidden ? "hidden" : "visible",
     node.userHidden ? "userhidden user-hidden" : "",
     node.locked ? "locked" : "unlocked",
+    node.pinned ? "pinned" : "unpinned",
     node.kind === "Boundary" ? "boundary" : "",
     node.kind === "Boundary" ? (node.collapsed ? "collapsed" : "expanded") : "",
     isolation?.ids.has(node.id) ? "isolated" : "",
@@ -1288,6 +1375,8 @@ function renderLayers() {
     const tags = [];
     if (hidden) tags.push(["hidden-tag", "Hidden", "Layer is hidden"]);
     if (node.locked) tags.push(["locked-tag", "Locked", "Layer is locked"]);
+    if (node.pinned)
+      tags.push(["pinned-tag", "Pinned", "Pinned in place during layouts"]);
     if (node.kind === "Boundary" && node.collapsed)
       tags.push(["collapsed-tag", "Collapsed", "Boundary is collapsed"]);
     if (tags.length) {
@@ -1334,6 +1423,26 @@ function renderLayers() {
       e.stopPropagation();
       toggleLayerLocked(node.id);
     };
+    const pin = document.createElement("button");
+    pin.type = "button";
+    pin.className = `layer-ctl pin ${node.pinned ? "on" : "off"}`;
+    pin.dataset.action = "pin";
+    pin.disabled = busy || Boolean(node.locked) || editingBlocked();
+    pin.setAttribute("aria-pressed", String(Boolean(node.pinned)));
+    pin.title = node.locked
+      ? "Unlock layer to pin"
+      : node.pinned
+        ? "Unpin layer"
+        : "Pin layer in place during layouts";
+    pin.setAttribute(
+      "aria-label",
+      `${node.pinned ? "Unpin" : "Pin"} layer ${title}`,
+    );
+    pin.innerHTML = LAYER_PIN;
+    pin.onclick = (e) => {
+      e.stopPropagation();
+      toggleNodePinned(node.id);
+    };
     const iso = document.createElement("button");
     iso.type = "button";
     iso.className = `layer-ctl iso ${layersState.isolatedId === node.id ? "on" : "off"}`;
@@ -1359,7 +1468,7 @@ function renderLayers() {
       toggleLayerIsolation(node.id);
     };
     row.onclick = () => selectLayer(node.id);
-    row.append(pick, vis, lock, iso);
+    row.append(pick, vis, lock, pin, iso);
     rowById.set(node.id, row);
     fragment.append(row);
   }
@@ -2455,6 +2564,7 @@ function applyVisibility(result) {
     else if (Object.hasOwn(info, "user_hidden"))
       node.userHidden = Boolean(info.user_hidden);
     if (Object.hasOwn(info, "locked")) node.locked = Boolean(info.locked);
+    if (Object.hasOwn(info, "pinned")) node.pinned = Boolean(info.pinned);
     if (Object.hasOwn(info, "z") && Number.isFinite(Number(info.z)))
       node.z = Number(info.z);
     if (Object.hasOwn(info, "parent")) node.parent = info.parent ?? null;
@@ -2480,7 +2590,9 @@ function applyVisibility(result) {
       if (node.kind === "Boundary") syncFrameToggle(node, button);
     }
   }
+  syncSelectionOrder();
   renderLayers();
+  if (layoutOpen) renderLayoutMenu();
   applySearchHighlight();
   syncSearchAfterChange();
   return true;
@@ -2650,6 +2762,7 @@ function snapshot(nodes) {
     hidden: Boolean(n.hidden),
     userHidden: Boolean(n.userHidden),
     locked: Boolean(n.locked),
+    pinned: Boolean(n.pinned),
     z: Number(n.z ?? 0),
     parent: n.parent ?? null,
     symbol: n.symbol,
@@ -2669,6 +2782,7 @@ function baselinePreview() {
     const layerChanged =
       Boolean(n.userHidden) !== Boolean(item.userHidden) ||
       Boolean(n.locked) !== Boolean(item.locked) ||
+      Boolean(n.pinned) !== Boolean(item.pinned) ||
       Number(n.z ?? 0) !== Number(item.z ?? 0) ||
       (n.parent ?? null) !== (item.parent ?? null);
     if (
@@ -2684,6 +2798,7 @@ function baselinePreview() {
       hidden: Boolean(item.hidden),
       userHidden: Boolean(item.userHidden),
       locked: Boolean(item.locked),
+      pinned: Boolean(item.pinned),
       collapsed: Boolean(item.collapsed),
       z: Number(item.z ?? 0),
       parent: item.parent ?? null,
@@ -2738,6 +2853,7 @@ function changes() {
     styles = Object.create(null),
     user_hidden = Object.create(null),
     lockedEdits = Object.create(null),
+    pinnedEdits = Object.create(null),
     z_indices = Object.create(null),
     parents = Object.create(null);
   for (const {
@@ -2751,6 +2867,7 @@ function changes() {
     appearance,
     userHidden,
     locked,
+    pinned,
     z,
     parent,
   } of original) {
@@ -2777,6 +2894,8 @@ function changes() {
       user_hidden[n.id] = Boolean(n.userHidden);
     if (Boolean(n.locked) !== Boolean(locked))
       lockedEdits[n.id] = Boolean(n.locked);
+    if (Boolean(n.pinned) !== Boolean(pinned))
+      pinnedEdits[n.id] = Boolean(n.pinned);
     if (Number(n.z ?? 0) !== Number(z ?? 0)) z_indices[n.id] = Number(n.z ?? 0);
     if ((n.parent ?? null) !== (parent ?? null))
       parents[n.id] = n.parent ?? null;
@@ -2862,13 +2981,21 @@ function changes() {
   const trunkEdits = !trunksEqual(expandedTrunks, savedExpandedTrunks)
     ? { expanded_trunks: [...expandedTrunks] }
     : {};
+  const layoutEdits = !constraintsEqual(
+    layoutConstraints,
+    savedLayoutConstraints,
+  )
+    ? { layout_constraints: cloneConstraints(layoutConstraints) }
+    : {};
   return {
     ...paper,
     ...bookmarks,
     ...trunkEdits,
+    ...layoutEdits,
     ...(Object.keys(collapsed).length ? { collapsed } : {}),
     ...(Object.keys(user_hidden).length ? { user_hidden } : {}),
     ...(Object.keys(lockedEdits).length ? { locked: lockedEdits } : {}),
+    ...(Object.keys(pinnedEdits).length ? { pinned: pinnedEdits } : {}),
     ...(Object.keys(z_indices).length ? { z_indices } : {}),
     ...(Object.keys(parents).length ? { parents } : {}),
     positions,
@@ -3010,7 +3137,8 @@ function dirty(edits) {
         : Boolean(group && Object.keys(group).length),
     ) ||
     Object.prototype.hasOwnProperty.call(edits, "bookmarks") ||
-    !trunksEqual(expandedTrunks, savedExpandedTrunks)
+    !trunksEqual(expandedTrunks, savedExpandedTrunks) ||
+    !constraintsEqual(layoutConstraints, savedLayoutConstraints)
   );
 }
 
@@ -3239,7 +3367,9 @@ function createLayout(layout, anchor) {
     graph.edges.push(edge);
   }
   selection.clear();
+  selectionOrder = [];
   for (const n of nodes) selection.add(n);
+  syncSelectionOrder();
   for (const n of graph.nodes)
     buttons.get(n.id)?.classList.toggle("chosen", selection.has(n));
   if (nodes.length) buttons.get(nodes[0].id)?.focus({ preventScroll: true });
@@ -3345,6 +3475,7 @@ function applySweep({ nodes, edges }) {
   const keep = new Set(nodes);
   for (const n of graph.nodes) if (!keep.has(n)) unmount(n);
   selection.clear();
+  selectionOrder = [];
   graph.nodes = nodes.slice();
   graph.edges = edges.slice();
   refreshBoundarySymbols();
@@ -4545,6 +4676,100 @@ function restoreLayoutSnapshot(snap) {
   renderMinimap();
 }
 
+function layoutBaselinePos(node) {
+  const item = layoutPreview?.baseline?.find((entry) => entry.n === node);
+  return item ? { x: item.x, y: item.y } : { x: node.x, y: node.y };
+}
+
+const OPPOSITE_CONSTRAINT_KINDS = {
+  left_of: "right_of",
+  right_of: "left_of",
+  above: "below",
+  below: "above",
+};
+
+function nextConstraintId() {
+  const ids = new Set(layoutConstraints.map((c) => c.id));
+  let n = 1;
+  while (ids.has(`lc-${n}`)) n++;
+  return `lc-${n}`;
+}
+
+function addConstraint(kind) {
+  if (!graph || editingBlocked()) return;
+  const ordered = orderedSelectedNodes();
+  if (ordered.length !== 2) return;
+  const [subject, anchor] = ordered;
+  let offset;
+  if (kind === "relative_offset") {
+    const subjectPos = layoutBaselinePos(subject);
+    const anchorPos = layoutBaselinePos(anchor);
+    offset = {
+      x: subjectPos.x - anchorPos.x,
+      y: subjectPos.y - anchorPos.y,
+    };
+  }
+  const previous = cloneConstraints(layoutConstraints);
+  const exactIndex = layoutConstraints.findIndex(
+    (c) =>
+      c.subject === subject.id && c.anchor === anchor.id && c.kind === kind,
+  );
+  if (exactIndex >= 0) {
+    if (!offset) {
+      renderLayoutMenu();
+      return;
+    }
+    const existing = layoutConstraints[exactIndex];
+    if (
+      existing.offset &&
+      existing.offset.x === offset.x &&
+      existing.offset.y === offset.y
+    ) {
+      renderLayoutMenu();
+      return;
+    }
+    layoutConstraints[exactIndex] = { ...existing, offset };
+  } else {
+    const opposite = OPPOSITE_CONSTRAINT_KINDS[kind];
+    if (opposite) {
+      layoutConstraints = layoutConstraints.filter((c) => {
+        const samePair =
+          (c.subject === subject.id && c.anchor === anchor.id) ||
+          (c.subject === anchor.id && c.anchor === subject.id);
+        return !(samePair && (c.kind === kind || c.kind === opposite));
+      });
+    }
+    layoutConstraints.push({
+      id: nextConstraintId(),
+      subject: subject.id,
+      anchor: anchor.id,
+      kind,
+      ...(offset ? { offset } : {}),
+    });
+  }
+  if (constraintsEqual(previous, layoutConstraints)) return;
+  undo.push({ constraints: previous });
+  redo.length = 0;
+  if (layoutPreview) layoutPreview.baselineDirty = dirty(changes());
+  renderLayoutMenu();
+  controls();
+  if (layoutPreview) previewLayoutPreset(layoutPreview.preset);
+}
+
+function removeConstraint(id) {
+  if (!graph || editingBlocked()) return;
+  const index = layoutConstraints.findIndex((c) => c.id === id);
+  if (index < 0) return;
+  const previous = cloneConstraints(layoutConstraints);
+  layoutConstraints.splice(index, 1);
+  undo.push({ constraints: previous });
+  redo.length = 0;
+  if (layoutPreview) layoutPreview.baselineDirty = dirty(changes());
+  renderLayoutMenu();
+  controls();
+  if (layoutPreview) previewLayoutPreset(layoutPreview.preset);
+}
+
 function renderLayoutMenu() {
   if (!layoutList) return;
   const active = layoutPreview?.preset ?? null;
@@ -4564,14 +4789,85 @@ function renderLayoutMenu() {
     button.onclick = () => previewLayoutPreset(preset.id);
     layoutList.append(button);
   }
+  const ordered = orderedSelectedNodes();
+  const pinTargets = ordered.filter((n) => !n.locked);
+  if (layoutPinBtn) {
+    layoutPinBtn.hidden = pinTargets.length === 0;
+    if (pinTargets.length) {
+      const allPinned = pinTargets.every((n) => Boolean(n.pinned));
+      const action = allPinned ? "Unpin" : "Pin";
+      layoutPinBtn.textContent =
+        pinTargets.length === 1 ? action : `${action} (${pinTargets.length})`;
+      layoutPinBtn.setAttribute("aria-pressed", String(allPinned));
+      layoutPinBtn.title =
+        pinTargets.length === 1
+          ? `${action} ${firstLine(pinTargets[0].label) || pinTargets[0].id} (Shift+P)`
+          : `${action} ${pinTargets.length} selected nodes (Shift+P)`;
+    } else {
+      layoutPinBtn.textContent = "Pin";
+      layoutPinBtn.setAttribute("aria-pressed", "false");
+      layoutPinBtn.removeAttribute("title");
+    }
+  }
+  const canConstrain = selection.size === 2 && ordered.length === 2;
+  if (layoutRuleActions) {
+    layoutRuleActions.hidden = !canConstrain;
+    if (canConstrain) {
+      const [subject, anchor] = ordered;
+      const subjectTitle = firstLine(subject.label) || subject.id;
+      const anchorTitle = firstLine(anchor.label) || anchor.id;
+      for (const button of layoutRuleActions.querySelectorAll(
+        "button[data-constraint-kind]",
+      )) {
+        const kind = button.dataset.constraintKind;
+        const label = CONSTRAINT_SHORT_LABELS[kind] ?? kind;
+        button.title = `${subjectTitle} ${label.toLowerCase()} ${anchorTitle}`;
+        button.onclick = () => addConstraint(kind);
+      }
+    }
+  }
+  if (layoutConstraintsList) {
+    layoutConstraintsList.replaceChildren();
+    const nodes = new Map((graph?.nodes ?? []).map((n) => [n.id, n]));
+    const titleFor = (id) => {
+      const node = nodes.get(id);
+      return firstLine(node?.label) || node?.id || id;
+    };
+    for (const constraint of layoutConstraints) {
+      const row = document.createElement("div");
+      row.className = "constraint-row";
+      row.dataset.id = constraint.id;
+      const text = document.createElement("span");
+      text.className = "constraint-text";
+      text.textContent = `${titleFor(constraint.subject)} ${CONSTRAINT_SHORT_LABELS[constraint.kind] ?? constraint.kind} ${titleFor(constraint.anchor)}`;
+      text.title = text.textContent;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "constraint-remove";
+      remove.setAttribute("aria-label", `Remove rule: ${text.textContent}`);
+      remove.title = "Remove rule";
+      remove.textContent = "×";
+      remove.onclick = (e) => {
+        e.stopPropagation();
+        removeConstraint(constraint.id);
+      };
+      row.append(text, remove);
+      layoutConstraintsList.append(row);
+    }
+  }
   if (layoutPreview) {
     const moved = layoutPreview.movedCount ?? 0;
     const pinned = layoutPreview.pinnedCount ?? 0;
+    const constraintsApplied = layoutPreview.constraintsApplied ?? 0;
     layoutBadge.hidden = false;
     layoutBadge.textContent = `${moved} moved`;
-    layoutNote.textContent = pinned
-      ? `Previewing ${layoutPreview.label} · ${pinned} pinned in place`
-      : `Previewing ${layoutPreview.label} · Apply to keep, Esc to cancel`;
+    const parts = [`Previewing ${layoutPreview.label} · ${moved} moved`];
+    if (pinned > 0) parts.push(`${pinned} pinned`);
+    if (constraintsApplied > 0)
+      parts.push(
+        `${constraintsApplied} rule${constraintsApplied === 1 ? "" : "s"}`,
+      );
+    layoutNote.textContent = parts.join(" · ");
   } else {
     layoutBadge.hidden = true;
     layoutBadge.textContent = "";
@@ -4613,18 +4909,21 @@ async function previewLayoutPreset(presetId) {
   };
   clearEdge();
   let baseline, baselineLines, baselineTrunks, baselineViewport, baselineDirty;
+  let baselinePinDirty = false;
   if (!layoutPreview) {
     baseline = captureLayoutSnapshot();
     baselineDirty = dirty(changes());
     baselineLines = plainLines;
     baselineTrunks = cloneTrunks(trunks);
     baselineViewport = { x: tx, y: ty, zoom };
+    baselinePinDirty = false;
   } else {
     baseline = layoutPreview.baseline;
     baselineLines = layoutPreview.baselineLines;
     baselineTrunks = layoutPreview.baselineTrunks;
     baselineViewport = layoutPreview.baselineViewport;
     baselineDirty = layoutPreview.baselineDirty;
+    baselinePinDirty = Boolean(layoutPreview.pinDirty);
     restoreLayoutSnapshot(baseline);
   }
   layoutPreviewAbort?.abort();
@@ -4684,11 +4983,32 @@ async function previewLayoutPreset(presetId) {
       baselineDirty,
       movedCount: layout.movedCount ?? 0,
       pinnedCount: layout.pinnedCount ?? 0,
+      constraintsApplied: Number(layout.constraintsApplied ?? 0) || 0,
+      pinDirty: baselinePinDirty,
     };
     layoutPreviewAbort = null;
     layoutPending = false;
     layoutBtn.removeAttribute("aria-busy");
     renderNodes(result, true);
+    if (layoutPreview.pinDirty) {
+      let stale = false;
+      for (const item of layoutPreview.baseline ?? []) {
+        const n = item.n;
+        const svg = result.symbols?.[n.id];
+        if (
+          typeof svg === "string" &&
+          Object.hasOwn(result.symbols, n.id) &&
+          n.width === item.width &&
+          n.height === item.height
+        ) {
+          item.symbol = svg;
+          item.preview = n.preview;
+        } else if (n.pinned) {
+          stale = true;
+        }
+      }
+      layoutPreview.pinDirty = stale;
+    }
     if (result.connections) connections(result.connections, null);
     applyTrunksResult(result);
     renderLayoutMenu();
@@ -4713,8 +5033,10 @@ function cancelLayoutPreview() {
   layoutPreviewAbort = null;
   layoutPending = false;
   if (layoutBtn) layoutBtn.removeAttribute("aria-busy");
+  let refreshPreview = false;
   if (layoutPreview) {
     const prev = layoutPreview;
+    refreshPreview = Boolean(prev.pinDirty);
     layoutPreview = null;
     restoreLayoutSnapshot(prev.baseline);
     connections(prev.baselineLines, null);
@@ -4730,6 +5052,7 @@ function cancelLayoutPreview() {
   layoutBtn.setAttribute("aria-expanded", "false");
   renderLayoutMenu();
   controls();
+  if (refreshPreview) preview();
 }
 
 function applyLayoutPreview() {
@@ -4961,17 +5284,38 @@ function openEditor({ note = false, value, box, name, placeholder, finish }) {
   );
 }
 
+function syncSelectionOrder() {
+  const present = new Set();
+  for (const n of selection) present.add(n.id);
+  selectionOrder = selectionOrder.filter((id) => present.has(id));
+  for (const n of selection)
+    if (!selectionOrder.includes(n.id)) selectionOrder.push(n.id);
+}
+
+function orderedSelectedNodes() {
+  syncSelectionOrder();
+  const byId = new Map([...selection].map((n) => [n.id, n]));
+  return selectionOrder
+    .map((id) => byId.get(id))
+    .filter((n) => n && !n.hidden && !isStroke(n.kind));
+}
+
 function select(node, toggle = false) {
   clearEdge();
-  if (!toggle) selection.clear();
+  if (!toggle) {
+    selection.clear();
+    selectionOrder = [];
+  }
   if (
     node &&
-    (node.kind === "Boundary" ||
+    !node.hidden &&
+    (graph?.board === "architecture" ||
+      node.kind === "Boundary" ||
       node.appearance ||
       node.locked ||
       (node.resize && !toggle))
   ) {
-    if (toggle)
+    if (toggle && graph?.board !== "architecture")
       for (const n of selection)
         if (!n.appearance && n.kind !== "Boundary" && !n.locked)
           selection.delete(n);
@@ -4987,8 +5331,10 @@ function select(node, toggle = false) {
   } else if (!toggle) {
     layersState.selectedId = null;
   }
+  syncSelectionOrder();
   for (const n of graph.nodes)
     buttons.get(n.id)?.classList.toggle("chosen", selection.has(n));
+  if (layoutOpen) renderLayoutMenu();
   controls();
   renderMinimap();
 }
@@ -6519,6 +6865,20 @@ function record(group) {
   controls();
 }
 
+function cloneConstraints(list) {
+  return (Array.isArray(list) ? list : []).map((c) => ({
+    id: c.id,
+    subject: c.subject,
+    anchor: c.anchor,
+    kind: c.kind,
+    ...(c.offset ? { offset: { x: c.offset.x, y: c.offset.y } } : {}),
+  }));
+}
+
+function constraintsEqual(a, b) {
+  return JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
+}
+
 function cloneUndoValue(value) {
   if (Array.isArray(value))
     return value.map((item) =>
@@ -6569,6 +6929,7 @@ function restore(from, to) {
       if (!saved) continue;
       node.userHidden = Boolean(saved.userHidden);
       node.locked = Boolean(saved.locked);
+      node.pinned = Boolean(saved.pinned);
       node.z = Number(saved.z ?? 0);
       node.parent = saved.parent ?? null;
       if (node.kind === "Boundary" && saved.width != null) {
@@ -6587,6 +6948,15 @@ function restore(from, to) {
     }
     renderLayers();
     syncLayerIsolationUI();
+    controls();
+    preview();
+    syncSearchAfterChange();
+    return;
+  }
+  if (Array.isArray(group.constraints)) {
+    to.push({ constraints: cloneConstraints(layoutConstraints) });
+    layoutConstraints = cloneConstraints(group.constraints);
+    renderLayoutMenu();
     controls();
     preview();
     syncSearchAfterChange();
@@ -6744,6 +7114,8 @@ async function save() {
     applyVisibility(result);
     renderNodes(result, true);
     original = snapshot(graph.nodes);
+    savedLayoutConstraints = cloneConstraints(layoutConstraints);
+    graph.layout_constraints = cloneConstraints(layoutConstraints);
     const current = rememberEdges();
     for (const [edge, baseline] of savedEdges)
       if (!current.has(edge)) removedEdges.set(edge, baseline);
@@ -7129,7 +7501,7 @@ canvas.onpointerdown = (e) => {
     status("Layer is locked — unlock in Layers to edit");
     return;
   }
-  if (e.shiftKey && node?.appearance) return;
+  if (e.shiftKey && node) return;
   button?.focus({ preventScroll: true });
   button?.classList.add("active");
   (button || canvas).setPointerCapture(e.pointerId);
@@ -7593,6 +7965,21 @@ document.onkeydown = (e) => {
     return;
   }
   if (
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    e.shiftKey &&
+    !e.repeat &&
+    !editor &&
+    !typing &&
+    !focus.on &&
+    (e.code === "KeyP" || e.key.toLowerCase() === "p")
+  ) {
+    e.preventDefault();
+    toggleSelectedPinned();
+    return;
+  }
+  if (
     e.shiftKey &&
     !e.metaKey &&
     !e.ctrlKey &&
@@ -7883,6 +8270,12 @@ layersBtn.onclick = () => toggleLayers();
 layoutBtn.onclick = () => setLayoutMenu(!layoutOpen);
 layoutCancel.onclick = () => cancelLayoutPreview();
 layoutApply.onclick = () => applyLayoutPreview();
+if (layoutPinBtn) layoutPinBtn.onclick = () => toggleSelectedPinned();
+if (layoutRuleActions)
+  for (const button of layoutRuleActions.querySelectorAll(
+    "[data-constraint-kind]",
+  ))
+    button.onclick = () => addConstraint(button.dataset.constraintKind);
 $("layers-close").onclick = () => closeLayersPanel(true);
 $("layers-isolated-clear").onclick = () => clearLayerIsolation();
 layersFilter.oninput = () => {
@@ -8045,8 +8438,12 @@ try {
   graph = await request("/api/scene");
   for (const node of graph.nodes ?? []) {
     normalizeNode(node);
+    node.pinned = Boolean(node.pinned);
     if (node.locked) node._wasLockedLoad = true;
   }
+  graph.layout_constraints = cloneConstraints(graph.layout_constraints ?? []);
+  layoutConstraints = cloneConstraints(graph.layout_constraints);
+  savedLayoutConstraints = cloneConstraints(graph.layout_constraints);
   graph.paper = {
     pattern: graph.paper?.pattern ?? "dots",
     tone: graph.paper?.tone ?? "theme",
