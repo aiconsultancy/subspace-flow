@@ -409,7 +409,8 @@ impl Diagram {
         }
         json!({"name":name,"board":self.board,"revision":self.revision,"nodes":nodes,
             "edges":self.state.edges,"assets":artwork,"viewport":self.state.viewport,
-            "paper":self.state.paper,"bookmarks":self.state.bookmarks})
+            "paper":self.state.paper,"bookmarks":self.state.bookmarks,
+            "collaborators":self.state.collaborators})
     }
 
     pub fn preview_arrow(&mut self, probe: Probe) -> Result<Value, String> {
@@ -2583,5 +2584,72 @@ mod tests {
             json!(gpui_flow::CAMERA_TRANSITION_MS)
         );
         assert_eq!(scene["maxBookmarks"], json!(gpui_flow::MAX_BOOKMARKS));
+    }
+
+    #[test]
+    fn scene_exposes_regions_bookmarks_and_collaborators_for_minimap() {
+        let mut region = card("region", "Region", "Boundary").size(320., 180.);
+        region.position = FlowPoint::new(40., 60.);
+        let mut child = card("child", "Child", "rectangle");
+        child.parent_id = Some("region".into());
+        child.position = FlowPoint::new(80., 110.);
+
+        let mut diagram = diagram_with(vec![region, child], vec![]);
+        assert_eq!(
+            scene::describe(&diagram, "empty")["collaborators"],
+            json!([])
+        );
+
+        let bookmarks = vec![bookmark("overview", "Overview", 1.25)];
+        let cursor = FlowPoint::new(12., 34.);
+        let viewport = gpui_flow::Viewport {
+            x: -5.,
+            y: 15.,
+            zoom: 0.75,
+        };
+        diagram.state.bookmarks = bookmarks.clone();
+        diagram
+            .state
+            .set_collaborators(vec![gpui_flow::CollaboratorPresence {
+                id: "alice".into(),
+                name: "Alice".into(),
+                color: 0x0f766e,
+                cursor: Some(cursor),
+                selection: vec!["child".into()],
+                viewport: Some(viewport),
+            }]);
+
+        let scene = scene::describe(&diagram, "minimap");
+        let region = scene["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == "region")
+            .unwrap();
+        assert_eq!(region["kind"], json!("Boundary"));
+        assert_eq!(region["label"], json!("Region"));
+        assert_eq!(region["x"], json!(40.));
+        assert_eq!(region["y"], json!(60.));
+        assert_eq!(region["width"], json!(320.));
+        assert_eq!(region["height"], json!(180.));
+        let child = scene["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == "child")
+            .unwrap();
+        assert_eq!(child["parent"], json!("region"));
+        assert_eq!(scene["bookmarks"], json!(bookmarks));
+        assert_eq!(
+            scene["collaborators"],
+            json!([{
+                "id": "alice",
+                "name": "Alice",
+                "color": 0x0f766e,
+                "cursor": {"x": 12., "y": 34.},
+                "selection": ["child"],
+                "viewport": {"x": -5., "y": 15., "zoom": 0.75}
+            }])
+        );
     }
 }
