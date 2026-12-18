@@ -502,7 +502,8 @@ impl Architecture {
         if let Some(mut draft) = self.draft_text.take() {
             if !value.trim().is_empty() {
                 draft.label = value;
-                notes::fit(&mut draft);
+                let doc_style = self.active_style(cx);
+                notes::fit_for(&mut draft, doc_style);
                 self.edit(cx, |st| place(st, draft));
             }
             cx.notify();
@@ -516,9 +517,10 @@ impl Architecture {
             let label = notes::replacement(n, &value);
             if n.label.as_ref() != label {
                 st.push_undo();
+                let doc_style = st.active_visual_style();
                 if let Some(n) = st.get_node_mut(&id) {
                     n.label = label.into();
-                    notes::fit(n);
+                    notes::fit_for(n, doc_style);
                 }
             }
         });
@@ -562,6 +564,7 @@ impl Architecture {
             }
         };
         let (cw, ch) = s.canvas_size()?;
+        let blueprint = s.active_visual_style() == gpui_flow::VisualStyle::Blueprint;
         let note = self.editing_note();
         let min_width = if note { 260. } else { 160. };
         let width = width.clamp(min_width, 380.).min(cw);
@@ -590,12 +593,22 @@ impl Architecture {
                 .rounded_md()
                 .on_mouse_down_out(cx.listener(|s, _, _, cx| s.commit_label(cx)))
                 .when(note, |el| {
-                    el.child(Textarea::new(&self.note)).child(
+                    let area = Textarea::new(&self.note);
+                    let area = if blueprint {
+                        area.text_color(rgb(0xf0f8ff)).bg(rgb(0x0d3660))
+                    } else {
+                        area
+                    };
+                    el.child(area).child(
                         div()
                             .py_1()
                             .text_center()
                             .text_xs()
-                            .text_color(t.muted)
+                            .text_color(if blueprint {
+                                rgb(0x9dd0f7).into()
+                            } else {
+                                t.muted
+                            })
                             .child(
                                 "Enter to save · Shift+Enter new line · **bold** *italic* `code`",
                             ),

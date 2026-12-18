@@ -195,7 +195,11 @@ impl Architecture {
                         s.core.state.update(cx, |st, cx| {
                             let nodes = std::mem::take(&mut st.nodes);
                             let edges = std::mem::take(&mut st.edges);
+                            let paper = st.paper;
+                            let style = st.style;
                             st.open_document(nodes, edges, st.viewport);
+                            st.paper = paper;
+                            st.style = style;
                             cx.notify();
                         });
                         s.refresh_dirty(cx);

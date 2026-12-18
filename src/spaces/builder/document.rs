@@ -31,6 +31,10 @@ pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     result
 }
 
+fn is_clean_style(style: &gpui_flow::VisualStyle) -> bool {
+    style.is_default()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Document {
@@ -40,6 +44,8 @@ pub(crate) struct Document {
     pub viewport: Viewport,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paper: Option<gpui_flow::Paper>,
+    #[serde(default, skip_serializing_if = "is_clean_style")]
+    pub style: gpui_flow::VisualStyle,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bookmarks: Vec<gpui_flow::ViewportBookmark>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -63,6 +69,7 @@ impl Document {
             edges,
             viewport,
             paper: None,
+            style: gpui_flow::VisualStyle::Clean,
             bookmarks: Vec::new(),
             expanded_trunks: Vec::new(),
             layout_constraints: Vec::new(),
@@ -72,6 +79,11 @@ impl Document {
 
     pub fn with_paper(mut self, paper: gpui_flow::Paper) -> Self {
         self.paper = (!paper.is_default()).then_some(paper);
+        self
+    }
+
+    pub fn with_style(mut self, style: gpui_flow::VisualStyle) -> Self {
+        self.style = style;
         self
     }
 
@@ -972,5 +984,40 @@ id"
             })
             .collect();
         assert!(encode(too_many).is_err());
+    }
+
+    #[test]
+    fn visual_style_round_trips_omits_clean_and_reads_legacy_documents() {
+        let nodes = vec![FlowNode::new("a", 0., 0.)];
+        let clean = Document::new(nodes.clone(), vec![], Viewport::default());
+        let clean_json = String::from_utf8(clean.encode().unwrap()).unwrap();
+        assert!(!clean_json.contains("\"style\""));
+        assert_eq!(
+            Document::decode(clean_json.as_bytes()).unwrap().style,
+            gpui_flow::VisualStyle::Clean
+        );
+
+        for style in [
+            gpui_flow::VisualStyle::Pencil,
+            gpui_flow::VisualStyle::Marker,
+            gpui_flow::VisualStyle::Notebook,
+            gpui_flow::VisualStyle::Blueprint,
+            gpui_flow::VisualStyle::Architectural,
+            gpui_flow::VisualStyle::Comic,
+        ] {
+            let document =
+                Document::new(nodes.clone(), vec![], Viewport::default()).with_style(style);
+            let bytes = document.encode().unwrap();
+            let json = String::from_utf8(bytes.clone()).unwrap();
+            assert!(json.contains(&format!("\"style\": \"{}\"", style.id())));
+            let restored = Document::decode(&bytes).unwrap();
+            assert_eq!(restored.style, style);
+            assert_eq!(restored, document);
+        }
+
+        let legacy =
+            br#"{"version":1,"nodes":[],"edges":[],"viewport":{"x":0.0,"y":0.0,"zoom":1.0}}"#;
+        let decoded = Document::decode(legacy).unwrap();
+        assert_eq!(decoded.style, gpui_flow::VisualStyle::Clean);
     }
 }

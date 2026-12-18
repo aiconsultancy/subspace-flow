@@ -236,6 +236,7 @@ impl Architecture {
         }
         let formats::DrawingPage { graph, .. } = target;
         let paper = graph.paper.unwrap_or_default();
+        let style = graph.style;
         let bookmarks = graph.bookmarks;
         let expanded_trunks = graph.expanded_trunks;
         let layout_constraints = graph.layout_constraints;
@@ -248,6 +249,7 @@ impl Architecture {
             state.open_document(nodes, edges, viewport);
             state.sync_boundary_collapse();
             state.paper = paper;
+            state.style = style;
             state.bookmarks = bookmarks;
             state.set_expanded_trunks(expanded_trunks);
             state.set_layout_constraints(layout_constraints);
@@ -297,10 +299,11 @@ impl Architecture {
             }
             n += 1;
         };
+        let current_style = self.core.state.read(cx).active_visual_style();
         self.doc_pages.push(formats::DrawingPage {
             id: id.clone(),
             name: name.clone(),
-            graph: formats::empty_page_document(),
+            graph: formats::empty_page_document().with_style(current_style),
         });
         self.sync_active_page(cx);
         let linked = !link_nodes.is_empty();

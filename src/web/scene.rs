@@ -156,8 +156,28 @@ pub(crate) fn boundary_resize_json(n: &gpui_flow::FlowNode) -> Option<Value> {
     })
 }
 
+pub fn shape_templates(diagram: &Diagram) -> Value {
+    let doc_style = diagram.state.active_visual_style();
+    let mut shapes = serde_json::Map::new();
+    for &(kind, _) in BASIC {
+        let n = card(kind, "", kind).size(160., 88.);
+        if let Some(style) = Appearance::read(&n) {
+            shapes.insert(
+                kind.into(),
+                json!({
+                    "appearance": style,
+                    "resolved": style.resolved(&n),
+                    "symbol": symbol(&n, paint::fragment_styled(&n, &diagram.assets, doc_style)),
+                }),
+            );
+        }
+    }
+    Value::Object(shapes)
+}
+
 pub fn describe(diagram: &Diagram, name: &str) -> Value {
     let state = &diagram.state;
+    let doc_style = state.active_visual_style();
     let names = page_names(diagram);
     let mut graph = diagram.describe(name);
     graph["pages"] = pages_json(diagram);
@@ -229,14 +249,61 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
             );
         }
         graph["paperPalette"] = Value::Object(tones);
-        let sketch = state.nodes.is_empty() || crate::sketch::active(state);
-        for &(kind, _) in BASIC {
-            let n = card(kind, "", kind).size(160., 88.).sketch(sketch);
-            if let Some(style) = Appearance::read(&n) {
-                graph["shapes"][kind] = json!({"appearance":style,"resolved":style.resolved(&n),
-                    "symbol":symbol(&n,paint::fragment(&n,&diagram.assets))});
+        graph["style"] = json!(doc_style.id());
+        graph["styles"] = json!(
+            gpui_flow::VisualStyle::ALL
+                .iter()
+                .map(|style| json!({
+                    "id": style.id(),
+                    "label": style.label(),
+                    "summary": style.summary(),
+                }))
+                .collect::<Vec<_>>()
+        );
+        let mut style_canvases = serde_json::Map::new();
+        for style in gpui_flow::VisualStyle::ALL {
+            let mut tones = serde_json::Map::new();
+            for tone in gpui_flow::PaperTone::ALL {
+                let key = match tone {
+                    gpui_flow::PaperTone::Theme => "theme",
+                    gpui_flow::PaperTone::Warm => "warm",
+                    gpui_flow::PaperTone::Cool => "cool",
+                };
+                let resolved = style.resolve_canvas(
+                    gpui_flow::Paper {
+                        pattern: gpui_flow::PaperPattern::Dots,
+                        tone,
+                    },
+                    0xf8fafc,
+                    0xcbd5e1,
+                );
+                let pattern = match resolved.pattern {
+                    gpui_flow::BackgroundPattern::Dots => "dots",
+                    gpui_flow::BackgroundPattern::Lines => "lines",
+                    gpui_flow::BackgroundPattern::Cross => "cross",
+                    gpui_flow::BackgroundPattern::Ruled => "ruled",
+                    gpui_flow::BackgroundPattern::Plain => "plain",
+                };
+                let margin_rule = resolved
+                    .margin_rule
+                    .map(|(x, color)| json!({"x": x, "color": format!("#{color:06x}")}))
+                    .unwrap_or(Value::Null);
+                tones.insert(
+                    key.into(),
+                    json!({
+                        "bg": format!("#{:06x}", resolved.bg),
+                        "major": format!("#{:06x}", resolved.major),
+                        "minor": format!("#{:06x}", resolved.minor),
+                        "pattern": pattern,
+                        "marginRule": margin_rule,
+                        "darkSurface": resolved.dark_surface,
+                    }),
+                );
             }
+            style_canvases.insert(style.id().into(), Value::Object(tones));
         }
+        graph["styleCanvases"] = Value::Object(style_canvases);
+        graph["shapes"] = shape_templates(diagram);
     }
     for (i, n) in state.nodes.iter().enumerate() {
         let node = &mut graph["nodes"][i];
@@ -279,15 +346,23 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
                     node["collapsed"] = json!(n.collapsed);
                     node["childCount"] = json!(child_count);
                     node["proxyCount"] = json!(proxy_count);
-                    paint::fragment_with_pages(
+                    paint::fragment_with_pages_styled(
                         n,
                         &diagram.assets,
                         child_count,
                         proxy_count,
                         Some(&names),
+                        doc_style,
                     )
                 } else {
-                    paint::fragment_with_pages(n, &diagram.assets, 0, 0, Some(&names))
+                    paint::fragment_with_pages_styled(
+                        n,
+                        &diagram.assets,
+                        0,
+                        0,
+                        Some(&names),
+                        doc_style,
+                    )
                 }
             }
             Board::Mindmap => mindmap::render::node_svg_fragment(n, state, false),
@@ -316,21 +391,30 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
 
 pub fn ink_piece(diagram: &Diagram, n: &gpui_flow::FlowNode) -> Value {
     let (width, height) = n.dimensions();
+    let doc_style = diagram.state.active_visual_style();
     json!({"x":n.position.x,"y":n.position.y,"width":width,"height":height,
-        "stroke_points":n.stroke_points,"symbol":symbol(n,paint::fragment(n,&diagram.assets))})
+        "stroke_points":n.stroke_points,"symbol":symbol(n,paint::fragment_styled(n,&diagram.assets,doc_style))})
 }
 
 pub fn symbols(diagram: &Diagram, indices: &[usize]) -> Value {
     let names = page_names(diagram);
+    let doc_style = diagram.state.active_visual_style();
     let mut result = serde_json::Map::new();
     for &i in indices {
         let n = &diagram.state.nodes[i];
         let fragment = if kind(n) == "Boundary" {
             let child_count = diagram.state.boundary_descendant_count(n.id.as_str());
             let proxy_count = diagram.state.boundary_proxy_edge_count(n.id.as_str());
-            paint::fragment_with_pages(n, &diagram.assets, child_count, proxy_count, Some(&names))
+            paint::fragment_with_pages_styled(
+                n,
+                &diagram.assets,
+                child_count,
+                proxy_count,
+                Some(&names),
+                doc_style,
+            )
         } else {
-            paint::fragment_with_pages(n, &diagram.assets, 0, 0, Some(&names))
+            paint::fragment_with_pages_styled(n, &diagram.assets, 0, 0, Some(&names), doc_style)
         };
         result.insert(n.id.to_string(), json!(symbol(n, fragment)));
     }

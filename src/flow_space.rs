@@ -341,7 +341,9 @@ pub fn next_pattern(pattern: BackgroundPattern) -> BackgroundPattern {
     match pattern {
         BackgroundPattern::Dots => BackgroundPattern::Lines,
         BackgroundPattern::Lines => BackgroundPattern::Cross,
-        BackgroundPattern::Cross | BackgroundPattern::Plain => BackgroundPattern::Dots,
+        BackgroundPattern::Cross | BackgroundPattern::Ruled | BackgroundPattern::Plain => {
+            BackgroundPattern::Dots
+        }
     }
 }
 
@@ -350,6 +352,7 @@ pub fn pattern_label(pattern: BackgroundPattern) -> &'static str {
         BackgroundPattern::Dots => "Pattern: Dots",
         BackgroundPattern::Lines => "Pattern: Lines",
         BackgroundPattern::Cross => "Pattern: Cross",
+        BackgroundPattern::Ruled => "Pattern: Ruled",
         BackgroundPattern::Plain => "Pattern: Plain",
     }
 }

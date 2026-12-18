@@ -203,6 +203,38 @@ mod tests {
     }
 
     #[test]
+    fn visual_style_changes_mark_dirty_undo_clears_dirty_and_saving_resets_saved_style() {
+        let mut state = FlowState::new(vec![card("a", "Review", "rectangle")], vec![]);
+        let lib = Library::new();
+        let mut session = Session::default();
+        let file = || File {
+            path: "Style review.json".into(),
+            revision: "saved".into(),
+        };
+        session.saved(file(), Drawing::snapshot(&state, &lib).graph);
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert_eq!(session.saved_style, gpui_flow::VisualStyle::Clean);
+
+        assert!(state.set_visual_style(gpui_flow::VisualStyle::Blueprint));
+        session.refresh(&state);
+        assert!(session.dirty);
+        assert_eq!(session.saved_style, gpui_flow::VisualStyle::Clean);
+
+        assert!(state.undo());
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert_eq!(state.style, gpui_flow::VisualStyle::Clean);
+
+        assert!(state.set_visual_style(gpui_flow::VisualStyle::Comic));
+        let saved = Drawing::snapshot(&state, &lib);
+        session.saved(file(), saved.graph);
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert_eq!(session.saved_style, gpui_flow::VisualStyle::Comic);
+    }
+
+    #[test]
     fn bookmark_changes_mark_dirty_undo_clears_dirty_and_saving_resets_saved_bookmarks() {
         let mut state = FlowState::new(vec![card("a", "Review", "rectangle")], vec![]);
         let lib = Library::new();
@@ -696,6 +728,7 @@ pub(super) struct Session {
     saved_nodes: Vec<FlowNode>,
     saved_edges: Vec<FlowEdge>,
     saved_paper: gpui_flow::Paper,
+    saved_style: gpui_flow::VisualStyle,
     saved_bookmarks: Vec<gpui_flow::ViewportBookmark>,
     saved_expanded_trunks: Vec<String>,
     saved_layout_constraints: Vec<gpui_flow::LayoutConstraint>,
@@ -716,6 +749,7 @@ impl Default for Session {
             saved_nodes: Vec::new(),
             saved_edges: Vec::new(),
             saved_paper: gpui_flow::Paper::default(),
+            saved_style: gpui_flow::VisualStyle::Clean,
             saved_bookmarks: Vec::new(),
             saved_expanded_trunks: Vec::new(),
             saved_layout_constraints: Vec::new(),
@@ -787,6 +821,7 @@ fn edges_match(saved: &[FlowEdge], live: &[FlowEdge]) -> bool {
 
 fn document_matches(live: &document::Document, saved: &document::Document) -> bool {
     live.paper == saved.paper
+        && live.style == saved.style
         && live.bookmarks == saved.bookmarks
         && live.expanded_trunks == saved.expanded_trunks
         && live.layout_constraints == saved.layout_constraints
@@ -797,6 +832,7 @@ fn document_matches(live: &document::Document, saved: &document::Document) -> bo
 
 fn state_matches(state: &FlowState, nodes: &[FlowNode], saved: &document::Document) -> bool {
     saved.paper.unwrap_or_default() == state.paper
+        && saved.style == state.style
         && saved.bookmarks == state.bookmarks
         && saved.expanded_trunks == state.expanded_trunks
         && saved.layout_constraints == state.layout_constraints
@@ -898,6 +934,7 @@ impl Session {
         self.saved_nodes = graph.nodes.clone();
         self.saved_edges = graph.edges.clone();
         self.saved_paper = graph.paper.unwrap_or_default();
+        self.saved_style = graph.style;
         self.saved_bookmarks = graph.bookmarks.clone();
         self.saved_expanded_trunks = graph.expanded_trunks.clone();
         self.saved_layout_constraints = graph.layout_constraints.clone();
@@ -1169,6 +1206,7 @@ impl Architecture {
         self.nav_forward.clear();
         self.breadcrumbs = vec![active_page_id.clone()];
         let paper = graph.paper.unwrap_or_default();
+        let style = graph.style;
         let bookmarks = graph.bookmarks;
         let expanded_trunks = graph.expanded_trunks;
         let layout_constraints = graph.layout_constraints;
@@ -1177,6 +1215,7 @@ impl Architecture {
             st.open_document(graph.nodes, graph.edges, graph.viewport);
             st.sync_boundary_collapse();
             st.paper = paper;
+            st.style = style;
             st.bookmarks = bookmarks;
             st.set_expanded_trunks(expanded_trunks);
             st.set_layout_constraints(layout_constraints.clone());

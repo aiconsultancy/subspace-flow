@@ -256,6 +256,7 @@ impl Server {
         let page_action = layout.page_action.take();
         let layout_preview = layout.layout_preview.take();
         let generate_presentation = layout.generate_presentation.take() == Some(true);
+        let style_requested = layout.style.is_some();
         let has_layout_edits = layout.has_edits();
         let preview_only = layout_preview.is_some() && !has_layout_edits;
         let mut painted = if preview_only
@@ -272,6 +273,13 @@ impl Server {
                 painted.clear();
             }
             page_action_result = Some((switched, created));
+        }
+        if style_requested
+            && !page_action_result
+                .as_ref()
+                .is_some_and(|(switched, _)| *switched)
+        {
+            painted = (0..diagram.state.nodes.len()).collect();
         }
         let mut layout_preview_response = None;
         if let Some(probe) = layout_preview {
@@ -375,6 +383,10 @@ impl Server {
             .as_deref()
             .and_then(|id| scene::highlight(&mut diagram, id));
         let mut response = json!({"revision":revision,"arrow":arrow,"split":split,"connections":connections,"trunks":trunks,"highlight":highlight,"symbols":scene::symbols(&diagram,&painted),"bounds":bounds,"layout_constraints":diagram.state.layout_constraints,"presentation_frames":diagram.state.presentation_frames});
+        if style_requested {
+            response["style"] = json!(diagram.state.active_visual_style().id());
+            response["shapes"] = scene::shape_templates(&diagram);
+        }
         if let Some(label_drag) = label_drag {
             response["labelDrag"] = label_drag;
         }
@@ -1054,5 +1066,151 @@ mod tests {
                 .is_err()
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), persisted);
+    }
+
+    #[test]
+    fn visual_style_scene_preview_and_save_round_trip_over_http() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("style-web.json");
+        let lib = Library::new();
+        let mut a = card("a", "Orders", "rectangle");
+        a.position = FlowPoint::new(0., 0.);
+        let mut b = card("b", "Ledger", "rectangle");
+        b.position = FlowPoint::new(320., 0.);
+        let mut note = card("note", "Calls `POST /orders`", "text").size(200., 44.);
+        note.position = FlowPoint::new(0., 140.);
+        let edge = FlowEdge::new("e", "a", "b");
+        let state = FlowState::new(vec![a, b, note], vec![edge]);
+        let original = Drawing::snapshot(&state, &lib).encode().unwrap();
+        std::fs::write(&path, &original).unwrap();
+        let server = Server {
+            host: String::new(),
+            board: Board::Architecture,
+            path: path.clone(),
+            history: Default::default(),
+        };
+        let load = || Diagram::load(Board::Architecture, &path).unwrap();
+        let edit = |mut body: Value| {
+            body["revision"] = json!(load().revision);
+            if body.get("positions").is_none() {
+                body["positions"] = json!({});
+            }
+            serde_json::from_value::<Layout>(body).unwrap()
+        };
+
+        let scene = reply_json(server.clone().apply(Operation::Scene).unwrap());
+        assert_eq!(scene["style"], json!("clean"));
+        let styles = scene["styles"].as_array().unwrap();
+        assert_eq!(styles.len(), 7);
+        let ids: Vec<_> = styles
+            .iter()
+            .map(|item| item["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "clean",
+                "pencil",
+                "marker",
+                "notebook",
+                "blueprint",
+                "architectural",
+                "comic"
+            ]
+        );
+        for item in styles {
+            assert!(item["label"].as_str().is_some_and(|s| !s.is_empty()));
+            assert!(item["summary"].as_str().is_some_and(|s| !s.is_empty()));
+        }
+        let canvases = &scene["styleCanvases"];
+        for id in &ids {
+            for tone in ["theme", "warm", "cool"] {
+                let canvas = &canvases[id][tone];
+                assert!(canvas["bg"].as_str().unwrap().starts_with('#'));
+                assert!(canvas["major"].as_str().unwrap().starts_with('#'));
+                assert!(canvas["minor"].as_str().unwrap().starts_with('#'));
+                assert!(canvas["pattern"].as_str().is_some());
+                assert!(canvas["darkSurface"].is_boolean());
+            }
+        }
+        assert_eq!(canvases["notebook"]["theme"]["pattern"], json!("ruled"));
+        assert_eq!(
+            canvases["notebook"]["theme"]["marginRule"]["x"],
+            json!(40.0)
+        );
+        assert!(
+            canvases["notebook"]["theme"]["marginRule"]["color"]
+                .as_str()
+                .unwrap()
+                .starts_with('#')
+        );
+        assert_eq!(canvases["blueprint"]["theme"]["darkSurface"], json!(true));
+        assert_eq!(
+            canvases["architectural"]["theme"]["pattern"],
+            json!("cross")
+        );
+        assert_eq!(canvases["clean"]["theme"]["pattern"], json!("dots"));
+        assert_eq!(canvases["clean"]["theme"]["marginRule"], Value::Null);
+        assert!(
+            scene["shapes"]["rectangle"]["symbol"]
+                .as_str()
+                .unwrap()
+                .contains(r#"data-detail="system""#)
+        );
+
+        let preview = reply_json(
+            server
+                .clone()
+                .apply(Operation::Preview(edit(json!({"style": "blueprint"}))))
+                .unwrap(),
+        );
+        assert_eq!(preview["style"], json!("blueprint"));
+        let symbol_a = preview["symbols"]["a"].as_str().unwrap();
+        assert!(symbol_a.contains("#f0f8ff"), "{symbol_a}");
+        assert!(symbol_a.contains("JetBrains Mono"), "{symbol_a}");
+        assert!(symbol_a.contains("#7cc0f5"), "{symbol_a}");
+        let symbol_note = preview["symbols"]["note"].as_str().unwrap();
+        assert!(symbol_note.contains("#f0f8ff"), "{symbol_note}");
+        assert!(symbol_note.contains("JetBrains Mono"), "{symbol_note}");
+        assert!(symbol_note.contains(r##"fill="#7cc0f5" fill-opacity="0.22""##));
+        assert!(preview["connections"].as_str().unwrap().contains("#e6f4ff"));
+        assert!(
+            preview["shapes"]["rectangle"]["symbol"]
+                .as_str()
+                .unwrap()
+                .contains("#f0f8ff")
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), original.as_bytes());
+
+        let saved = reply_json(
+            server
+                .clone()
+                .apply(Operation::Save(edit(json!({"style": "comic"}))))
+                .unwrap(),
+        );
+        assert_eq!(saved["style"], json!("comic"));
+        let persisted = std::fs::read_to_string(&path).unwrap();
+        let persisted_json: Value = serde_json::from_str(&persisted).unwrap();
+        assert_eq!(
+            persisted_json["graph"]["style"],
+            json!("comic"),
+            "{persisted}"
+        );
+        let reloaded = load();
+        assert_eq!(reloaded.state.style, gpui_flow::VisualStyle::Comic);
+        assert_eq!(
+            reloaded.state.active_visual_style(),
+            gpui_flow::VisualStyle::Comic
+        );
+        let saved_a = saved["symbols"]["a"].as_str().unwrap();
+        assert!(saved_a.contains("#111827"), "{saved_a}");
+        assert!(saved_a.contains("stroke-width=\"2.6\""), "{saved_a}");
+        assert!(saved_a.contains("Kalam"), "{saved_a}");
+        assert!(
+            saved["shapes"]["rectangle"]["symbol"]
+                .as_str()
+                .unwrap()
+                .contains("Kalam")
+        );
     }
 }

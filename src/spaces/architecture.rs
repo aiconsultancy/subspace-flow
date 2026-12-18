@@ -37,7 +37,7 @@ use crate::flow_space::{
 };
 use crate::sketch;
 use formats::{C4, SAMPLE, VISIO, arrange, card, connector, kind};
-use gpui_flow::{FlowNode, FlowPoint, FlowState};
+use gpui_flow::{FlowNode, FlowPoint, FlowState, VisualStyle};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
@@ -319,7 +319,7 @@ pub(crate) fn placement(
     p
 }
 fn place(s: &mut FlowState, mut n: FlowNode) {
-    if !s.nodes.is_empty() {
+    if !s.nodes.is_empty() && s.style == VisualStyle::Clean {
         n.sketch = sketch::active(s);
     }
     s.push_undo();
@@ -448,11 +448,12 @@ impl Architecture {
                 return;
             }
             st.push_undo();
+            let doc_style = st.active_visual_style();
             for (id, style) in updates {
                 if let Some(node) = st.nodes.iter_mut().find(|n| n.id == id) {
                     node.text_style = style;
                     if kind(node) == "text" {
-                        notes::fit(node);
+                        notes::fit_for(node, doc_style);
                     }
                 }
             }
@@ -466,12 +467,13 @@ impl Architecture {
     ) {
         self.edit(cx, |st| {
             if st.toggle_selected_text_emphasis(bold, italic) {
+                let doc_style = st.active_visual_style();
                 for node in st
                     .nodes
                     .iter_mut()
                     .filter(|n| n.selected && kind(n) == "text")
                 {
-                    notes::fit(node);
+                    notes::fit_for(node, doc_style);
                 }
             }
         });
@@ -549,11 +551,13 @@ impl Architecture {
         self.filter(cx);
         let focus = self.focus;
         let presentation_frames = graph.presentation_frames;
+        let style = graph.style;
         self.edit(cx, |s| {
             s.push_document_undo();
             s.set_nodes(graph.nodes);
             s.set_edges(graph.edges);
             s.paper = graph.paper.unwrap_or_default();
+            s.style = style;
             s.set_expanded_trunks(graph.expanded_trunks);
             s.set_layout_constraints(graph.layout_constraints);
             s.presentation_frames = presentation_frames;
@@ -579,6 +583,22 @@ impl Architecture {
             s.paper = next;
         });
     }
+    pub(crate) fn active_style(&self, cx: &Context<Self>) -> VisualStyle {
+        self.core.state.read(cx).active_visual_style()
+    }
+    pub(super) fn set_visual_style(&mut self, style: VisualStyle, cx: &mut Context<Self>) {
+        self.empty_sketch = false;
+        self.edit(cx, |s| {
+            if s.set_visual_style(style) {
+                let next = s.active_visual_style();
+                for node in &mut s.nodes {
+                    if kind(node) == "text" {
+                        notes::grow_for(node, next);
+                    }
+                }
+            }
+        });
+    }
     fn apply_label(&mut self, cx: &mut Context<Self>) {
         let Some((node, id, previous)) = self.target.clone() else {
             return;
@@ -587,6 +607,7 @@ impl Architecture {
         if text == previous {
             return;
         }
+        let doc_style = self.active_style(cx);
         self.edit(cx, |s| {
             s.push_undo();
             if node {
@@ -594,7 +615,7 @@ impl Architecture {
                     && !n.locked
                 {
                     n.label = text;
-                    notes::fit(n);
+                    notes::fit_for(n, doc_style);
                 }
             } else {
                 s.set_edge_label(&id, (!text.is_empty()).then_some(text));
@@ -614,7 +635,7 @@ impl Architecture {
                     .then_some("Ungrouped. The objects are still selected.");
             }
             let mut frame = card(&s.unique_id("group"), "Boundary", "Boundary");
-            frame.sketch = sketch::active(s);
+            frame.sketch = s.style == VisualStyle::Clean && sketch::active(s);
             s.group_selected(frame)
                 .then_some("Drag the boundary header to move its contents.")
         });
@@ -890,15 +911,20 @@ impl Architecture {
                 }
             } else {
                 for &(k, title) in if self.pane == Pane::C4 { C4 } else { VISIO } {
-                    shapes.push((
-                        k.to_owned(),
-                        title.to_owned(),
-                        String::new(),
-                        paint::glyph(k, paint::color(k), sketch::active(self.core.state.read(cx)))
-                            .w(px(36.))
-                            .h(px(19.))
-                            .into_any_element(),
-                    ));
+                    shapes.push((k.to_owned(), title.to_owned(), String::new(), {
+                        let s = self.core.state.read(cx);
+                        let legacy = s.style == VisualStyle::Clean && sketch::active(s);
+                        paint::glyph_styled(
+                            k,
+                            paint::color(k),
+                            legacy,
+                            s.active_visual_style(),
+                            t.bg.l < 0.5,
+                        )
+                        .w(px(36.))
+                        .h(px(19.))
+                        .into_any_element()
+                    }));
                 }
                 if self.pane == Pane::Visio {
                     side = side.child(Self::button(
@@ -947,11 +973,11 @@ impl Architecture {
                         )
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.select_tool("select", w, cx);
-                            let empty_sketch = this.empty_sketch;
+                            let sketch_on = this.sketch_on(cx);
                             this.edit(cx, |s| {
                                 insert(
                                     s,
-                                    card(&s.unique_id("shape"), &label, &key).sketch(empty_sketch),
+                                    card(&s.unique_id("shape"), &label, &key).sketch(sketch_on),
                                 )
                             });
                             w.focus(&this.core.flow.focus_handle(cx), cx);
@@ -1131,9 +1157,9 @@ impl Architecture {
                 w.focus(&self.core.flow.focus_handle(cx), cx);
             }
             slash::PaletteAction::Layout(entry) => {
-                let empty_sketch = self.empty_sketch;
+                let sketch_on = self.sketch_on(cx);
                 self.edit(cx, |s| {
-                    slash::place_layout(s, entry, anchor, empty_sketch);
+                    slash::place_layout(s, entry, anchor, sketch_on);
                 });
                 w.focus(&self.core.flow.focus_handle(cx), cx);
             }
@@ -1510,11 +1536,12 @@ impl Render for Architecture {
             let id = n.id.clone();
             let top = resize.direction.1 < 0;
             s.core.state.update(cx, |st, cx| {
+                let doc_style = st.active_visual_style();
                 let Some(n) = st.get_node_mut(&id) else {
                     return;
                 };
                 let height = n.dimensions().1;
-                notes::grow(n);
+                notes::grow_for(n, doc_style);
                 if top {
                     n.position.y -= n.dimensions().1 - height;
                 }
@@ -2044,6 +2071,36 @@ impl Render for Architecture {
                 this.toggle_selected_pin(w, cx);
                 return;
             }
+            if key.modifiers.shift
+                && !key.modifiers.platform
+                && !key.modifiers.control
+                && !key.modifiers.alt
+                && key.key.eq_ignore_ascii_case("y")
+                && !event.is_held
+                && !this.focus
+                && !this.presenting
+                && this.editing.is_none()
+                && this.slash.is_none()
+                && this.file_input.is_none()
+                && !this.find_open
+                && !this.pages_open
+                && !this.views_open
+                && !this.search.focus_handle(cx).is_focused(w)
+                && !this.page_input.focus_handle(cx).is_focused(w)
+                && !this.bookmark_input.focus_handle(cx).is_focused(w)
+                && !this.port_input.focus_handle(cx).is_focused(w)
+                && !this.layers_input.focus_handle(cx).is_focused(w)
+                && !this.slash_input.focus_handle(cx).is_focused(w)
+            {
+                cx.stop_propagation();
+                let current = this.active_style(cx);
+                let index = VisualStyle::ALL
+                    .iter()
+                    .position(|style| *style == current)
+                    .unwrap_or(0);
+                this.set_visual_style(VisualStyle::ALL[(index + 1) % VisualStyle::ALL.len()], cx);
+                return;
+            }
             if key.modifiers.platform
                 || key.modifiers.control
                 || key.modifiers.alt
@@ -2229,10 +2286,10 @@ impl Render for Architecture {
             {
                 let mut next = None;
                 let tool = this.tool;
-                let empty_sketch = this.empty_sketch;
+                let sketch_on = this.sketch_on(cx);
                 this.edit(cx, |st| {
                     let id = st.unique_id("shape");
-                    insert(st, card(&id, "", tool).sketch(empty_sketch));
+                    insert(st, card(&id, "", tool).sketch(sketch_on));
                     next = Some(id);
                 });
                 if let Some(id) = next {
@@ -2336,14 +2393,14 @@ impl Render for Architecture {
         .on_drop(cx.listener(|this, d: &ShapeDrag, w, cx| {
             let mouse = w.mouse_position();
             let (x, y) = this.core.flow.read(cx).canvas_origin();
-            let empty_sketch = this.empty_sketch;
+            let sketch_on = this.sketch_on(cx);
             let alt = w.modifiers().alt;
             this.edit(cx, |s| {
                 let p = s
                     .viewport
                     .screen_to_flow(mouse.x.as_f32() - x, mouse.y.as_f32() - y);
                 let mut n = card(&s.unique_id("shape"), &d.name, &d.key);
-                n.sketch = empty_sketch;
+                n.sketch = sketch_on;
                 let (width, height) = n.dimensions();
                 n.position = FlowPoint::new(p.x - width / 2., p.y - height / 2.);
                 tools::place_shape(s, n, alt);
@@ -2478,7 +2535,7 @@ impl Dashboard for Architecture {
                         }) {
                             return div().size_full().into_any_element();
                         }
-                        let (zoom, detail, child_count, proxy_count, page_names) = {
+                        let (zoom, detail, child_count, proxy_count, page_names, doc_style) = {
                             let s = state.read(cx);
                             let page_names = owner
                                 .upgrade()
@@ -2499,6 +2556,7 @@ impl Dashboard for Architecture {
                                     0
                                 },
                                 page_names,
+                                s.active_visual_style(),
                             )
                         };
                         let drill_owner = owner.clone();
@@ -2526,6 +2584,7 @@ impl Dashboard for Architecture {
                                 proxy_count,
                                 Some(state.clone()),
                                 Some(&links),
+                                doc_style,
                                 cx,
                             ))
                             .on_mouse_down(MouseButton::Left, move |e, w, cx| {
@@ -2538,7 +2597,7 @@ impl Dashboard for Architecture {
                             .into_any_element()
                     })
                     .on_edge_created(|_, id, s| {
-                        let sketch = sketch::active(s);
+                        let sketch = s.style == VisualStyle::Clean && sketch::active(s);
                         if let Some(e) = s.edges.iter_mut().find(|e| e.id == *id) {
                             connector(e);
                             e.sketch = sketch;
@@ -2707,7 +2766,7 @@ impl Dashboard for Architecture {
             space_pan: false,
             tool: "select",
             drag: None,
-            empty_sketch: true,
+            empty_sketch: false,
             show_library: false,
             core,
             library,
@@ -2786,7 +2845,6 @@ impl Dashboard for Architecture {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let sketch = self.sketch_on(cx);
         let width = window.viewport_size().width.as_f32();
         let compact = width < 1100.;
         let paper_label = width >= 1360.;
@@ -2821,20 +2879,7 @@ impl Dashboard for Architecture {
                 },
                 cx,
             ))
-            .child(tb(
-                "arch-sketch",
-                IconName::Palette,
-                "Sketch",
-                "Toggle hand-drawn shapes and lines",
-                sketch,
-                move |s, cx| {
-                    if s.core.state.read(cx).interactive {
-                        s.empty_sketch = !sketch;
-                        s.edit(cx, sketch::toggle);
-                    }
-                },
-                cx,
-            ))
+            .child(self.style_menu(cx))
             .child(self.paper_menu(paper_label, cx));
         Some(
             bar.child(tb(
@@ -2924,6 +2969,7 @@ impl Dashboard for Architecture {
                 KeyHelp::new("⇧↵", "Start / exit presentation"),
                 KeyHelp::new("⇧A", "Preview and apply layouts"),
                 KeyHelp::new("⇧P", "Pin or unpin shapes in layout"),
+                KeyHelp::new("⇧Y", "Switch visual style"),
                 KeyHelp::new("F / ⌘\\", "Toggle focus mode"),
                 KeyHelp::new("⌘F", "Find in diagram"),
                 KeyHelp::new("⌘[ / ⌘]", "Back / forward pages"),

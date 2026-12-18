@@ -69,6 +69,94 @@ pub fn weighted_contour(path: &str, fill: &str, stroke: u32, id: &str, weight: f
     svg
 }
 
+pub fn marker_contour(path: &str, fill: &str, stroke: &str, id: &str, weight: f32) -> String {
+    let seed = id
+        .bytes()
+        .fold(17u64, |s, b| s.wrapping_mul(31).wrapping_add(u64::from(b)));
+    let options = Options {
+        seed: Some(seed),
+        roughness: Some(0.72),
+        bowing: Some(0.72),
+        disable_multi_stroke: Some(true),
+        disable_multi_stroke_fill: Some(true),
+        ..Options::default()
+    };
+    let drawing = Generator::default().path::<f64>(path.to_owned(), &Some(options));
+    let width = weight.max(2.6);
+    let mut svg = format!(r##"<path d="{path}" fill="{fill}"/>"##);
+    if fill != "none" {
+        svg.push_str(&format!(
+            r##"<path d="{path}" fill="#ffffff" opacity="0.18"/>"##
+        ));
+    }
+    for set in drawing.sets {
+        if set.op_set_type != OpSetType::Path {
+            continue;
+        }
+        let mut d = String::new();
+        for op in set.ops {
+            d.push(match op.op {
+                OpType::Move => 'M',
+                OpType::LineTo => 'L',
+                OpType::BCurveTo => 'C',
+            });
+            for value in op.data {
+                write!(d, "{value:.2} ").unwrap();
+            }
+        }
+        write!(
+            svg,
+            r##"<path fill="none" stroke="{stroke}" stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round" d="{d}"/>"##
+        )
+        .unwrap();
+    }
+    svg
+}
+
+pub fn notebook_contour(path: &str, fill: &str, stroke: &str, id: &str, weight: f32) -> String {
+    let seed = id
+        .bytes()
+        .fold(17u64, |s, b| s.wrapping_mul(31).wrapping_add(u64::from(b)));
+    let mut options = Options {
+        seed: Some(seed),
+        roughness: Some(0.62),
+        bowing: Some(0.6),
+        hachure_gap: Some(9.0),
+        disable_multi_stroke: Some(true),
+        disable_multi_stroke_fill: Some(true),
+        ..Options::default()
+    };
+    if fill != "none" {
+        options.fill = options.stroke;
+    }
+    let drawing = Generator::default().path::<f64>(path.to_owned(), &Some(options));
+    let mut svg = format!(r#"<path d="{path}" fill="{fill}"/>"#);
+    for set in drawing.sets {
+        let (width, opacity) = match set.op_set_type {
+            OpSetType::Path => (weight.clamp(1.2, 4.0), 1.0),
+            OpSetType::FillSketch => (0.9, 0.16),
+            OpSetType::FillPath => continue,
+        };
+        let mut d = String::new();
+        for op in set.ops {
+            d.push(match op.op {
+                OpType::Move => 'M',
+                OpType::LineTo => 'L',
+                OpType::BCurveTo => 'C',
+            });
+            for value in op.data {
+                write!(d, "{value:.2} ").unwrap();
+            }
+        }
+        write!(
+            svg,
+            r##"<path fill="none" stroke="{stroke}" stroke-opacity="{opacity}" stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round" d="{d}"/>"##
+        )
+        .unwrap();
+    }
+    svg
+}
+
 fn source(w: f32, h: f32, content: String) -> Arc<Image> {
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}" viewBox="0 0 {w} {h}" preserveAspectRatio="none">{content}</svg>"#,
@@ -113,6 +201,16 @@ pub fn shape_ink(w: f32, h: f32, content: String) -> impl gpui_kit::IntoElement 
 pub fn frame(w: f32, h: f32, fill: &str, stroke: u32, id: &str) -> String {
     let (x, y) = ((w - 3.).max(4.), (h - 3.).max(4.));
     contour(&format!("M3 3H{x}V{y}H3Z"), fill, stroke, id)
+}
+
+pub fn marker_frame(w: f32, h: f32, stroke: &str, id: &str) -> String {
+    let (x, y) = ((w - 3.).max(4.), (h - 3.).max(4.));
+    marker_contour(&format!("M3 3H{x}V{y}H3Z"), "none", stroke, id, 2.75)
+}
+
+pub fn notebook_frame(w: f32, h: f32, stroke: &str, id: &str) -> String {
+    let (x, y) = ((w - 3.).max(4.), (h - 3.).max(4.));
+    notebook_contour(&format!("M3 3H{x}V{y}H3Z"), "none", stroke, id, 1.6)
 }
 
 pub fn panel_svg(n: &FlowNode, fill: u32, stroke: u32) -> String {

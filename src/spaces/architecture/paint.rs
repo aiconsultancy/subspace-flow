@@ -4,7 +4,7 @@ use crate::sketch;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui_flow::{
     DetailLevel, FlowNode, FlowState, FrameBackground, FrameReflow, FrameTitleStyle, RichSpan,
-    TextAlign,
+    TextAlign, VisualStyle,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -51,6 +51,433 @@ pub(super) fn default_stroke(fill: u32) -> u32 {
         0xb4d6ef
     } else {
         0x263752
+    }
+}
+
+fn is_c4_kind(k: &str) -> bool {
+    C4.iter().any(|(key, _)| *key == k)
+}
+
+fn is_special_visual(v: &str) -> bool {
+    matches!(
+        v,
+        "diamond"
+            | "ellipse"
+            | "triangle"
+            | "oval"
+            | "cylinder"
+            | "queue"
+            | "parallelogram"
+            | "document"
+            | "cloud"
+            | "hexagon"
+            | "person"
+    )
+}
+
+fn styled_fill(base: u32, k: &str, eff: VisualStyle, dark: bool) -> u32 {
+    match eff {
+        VisualStyle::Blueprint if is_c4_kind(k) => blend_hex(base, 0x124678, 0.62),
+        VisualStyle::Blueprint => blend_hex(base, 0x114170, 0.72),
+        VisualStyle::Architectural if is_c4_kind(k) => {
+            blend_hex(base, if dark { 0x24282e } else { 0xf4f2ec }, 0.68)
+        }
+        VisualStyle::Architectural => blend_hex(base, if dark { 0x24282e } else { 0xf4f2ec }, 0.42),
+        VisualStyle::Notebook if is_c4_kind(k) => {
+            blend_hex(base, if dark { 0x191d28 } else { 0xfbf7ea }, 0.10)
+        }
+        VisualStyle::Notebook => blend_hex(base, if dark { 0x191d28 } else { 0xfbf7ea }, 0.22),
+        _ => base,
+    }
+}
+
+fn styled_stroke(custom: Option<u32>, fill: u32, eff: VisualStyle, dark: bool) -> u32 {
+    custom.unwrap_or_else(|| match eff {
+        VisualStyle::Blueprint => 0xd9efff,
+        VisualStyle::Architectural => {
+            if dark {
+                0xd7dee6
+            } else {
+                0x24292f
+            }
+        }
+        VisualStyle::Notebook => {
+            if dark {
+                0x9ec5ff
+            } else {
+                0x24488a
+            }
+        }
+        VisualStyle::Comic => 0x111827,
+        _ => default_stroke(fill),
+    })
+}
+
+fn styled_ink(fill: u32, eff: VisualStyle) -> u32 {
+    match eff {
+        VisualStyle::Blueprint => 0xf0f8ff,
+        _ => gpui_flow::readable_ink(fill),
+    }
+}
+
+fn boundary_stroke(custom: Option<u32>, eff: VisualStyle, dark: bool, theme_line: u32) -> u32 {
+    custom.unwrap_or(match eff {
+        VisualStyle::Blueprint => 0xb8e0ff,
+        VisualStyle::Architectural => {
+            if dark {
+                0xd7dee6
+            } else {
+                0x24292f
+            }
+        }
+        VisualStyle::Comic => {
+            if dark {
+                0xe2e8f0
+            } else {
+                0x111827
+            }
+        }
+        VisualStyle::Notebook => {
+            if dark {
+                0x9ec5ff
+            } else {
+                0x24488a
+            }
+        }
+        VisualStyle::Marker => {
+            if dark {
+                0xf8fafc
+            } else {
+                0x111827
+            }
+        }
+        VisualStyle::Pencil | VisualStyle::Clean => theme_line,
+    })
+}
+
+fn rect_path_from(x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> String {
+    let r = r
+        .max(0.)
+        .min((x1 - x0).max(0.) / 2.)
+        .min((y1 - y0).max(0.) / 2.);
+    if r > 0. {
+        let (a, b, c) = (x0 + r, x1 - r, y1 - r);
+        format!(
+            "M{a} {y0}H{b}Q{x1} {y0} {x1} {a}V{c}Q{x1} {y1} {b} {y1}H{a}Q{x0} {y1} {x0} {c}V{a}Q{x0} {y0} {a} {y0}Z"
+        )
+    } else {
+        format!("M{x0} {y0}H{x1}V{y1}H{x0}Z")
+    }
+}
+
+fn shape_path_in_box(v: &str, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> String {
+    let cx = (x0 + x1) / 2.;
+    let cy = (y0 + y1) / 2.;
+    match v {
+        "diamond" => format!("M{cx} {y0} {x1} {cy} {cx} {y1} {x0} {cy}Z"),
+        "ellipse" => {
+            let ry = (cy - y0).max(0.) * 4. / 3.;
+            let (top, low) = (cy - ry, cy + ry);
+            format!("M{x0} {cy}C{x0} {top} {x1} {top} {x1} {cy}C{x1} {low} {x0} {low} {x0} {cy}Z")
+        }
+        "triangle" => format!("M{cx} {y0} {x1} {y1} {x0} {y1}Z"),
+        _ => rect_path_from(x0, y0, x1, y1, r),
+    }
+}
+
+fn special_shape(k: &str) -> Option<(&'static str, &'static str)> {
+    Some(match visual(k) {
+        "oval" => ("M44 1H132A43 43 0 0 1 132 87H44A43 43 0 0 1 44 1Z", ""),
+        "cylinder" => (
+            "M2 12C2 -2 174 -2 174 12V76C174 90 2 90 2 76Z",
+            "M2 12C2 26 174 26 174 12",
+        ),
+        "queue" => (
+            "M14 2H162C180 2 180 86 162 86H14C-3 86 -3 2 14 2Z",
+            "M14 2C32 2 32 86 14 86",
+        ),
+        "parallelogram" => ("M24 2H174L152 86H2Z", ""),
+        "document" => ("M2 2H174V76C116 50 60 105 2 76Z", ""),
+        "cloud" => (
+            "M34 76C-6 76 -8 28 26 28C30 8 50 4 66 12C92 -9 128 1 134 23C184 16 191 76 147 76Z",
+            "",
+        ),
+        "hexagon" => ("M24 2H152L175 44 152 86H24L1 44Z", ""),
+        "person" => (
+            "M63 26A25 25 0 1 1 113 26H155Q175 26 175 44V86H1V44Q1 26 21 26Z",
+            "",
+        ),
+        _ => return None,
+    })
+}
+
+fn styled_box(eff: VisualStyle, w: f32, h: f32, v: &str) -> (f32, f32, f32, f32) {
+    let rect_like = v == "rectangle" || !is_special_visual(v);
+    let (m, mr, mb) = match eff {
+        VisualStyle::Architectural if rect_like => (5., 5., 5.),
+        VisualStyle::Architectural => (4., 4., 4.),
+        VisualStyle::Comic => (1.5, 5.5, 5.5),
+        _ => (3., 3., 3.),
+    };
+    (m, m, (w - mr).max(m), (h - mb).max(m))
+}
+
+fn styled_local_path(
+    k: &str,
+    w: f32,
+    h: f32,
+    style: gpui_flow::ShapeStyle,
+    eff: VisualStyle,
+) -> Option<(String, String)> {
+    let v = visual(k);
+    if v == "text" {
+        return None;
+    }
+    let rect_like = v == "rectangle" || !is_special_visual(v);
+    if !rect_like && !matches!(v, "diamond" | "ellipse" | "triangle") {
+        return None;
+    }
+    let (x0, y0, x1, y1) = styled_box(eff, w, h, v);
+    let explicit = style.radius.map(f32::from);
+    let radius = if v == "rectangle" {
+        explicit.unwrap_or(0.)
+    } else if rect_like {
+        explicit.unwrap_or(match eff {
+            VisualStyle::Architectural | VisualStyle::Blueprint => 0.,
+            VisualStyle::Comic => 4.,
+            _ => 9.,
+        })
+    } else {
+        0.
+    };
+    Some((shape_path_in_box(v, x0, y0, x1, y1, radius), v.to_owned()))
+}
+
+fn arch_ticks_svg(w: f32, h: f32, stroke: u32, inset: f32) -> String {
+    let x = inset;
+    let y = inset;
+    let r = (w - inset).max(x);
+    let b = (h - inset).max(y);
+    format!(
+        r##"<g data-arch-ticks="1" fill="none" stroke="#{stroke:06x}" stroke-width="0.85" stroke-opacity="0.55"><line x1="0" y1="{y}" x2="{x}" y2="{y}"/><line x1="{x}" y1="0" x2="{x}" y2="{y}"/><line x1="{r}" y1="{y}" x2="{w}" y2="{y}"/><line x1="{r}" y1="0" x2="{r}" y2="{y}"/><line x1="0" y1="{b}" x2="{x}" y2="{b}"/><line x1="{x}" y1="{b}" x2="{x}" y2="{h}"/><line x1="{r}" y1="{b}" x2="{w}" y2="{b}"/><line x1="{r}" y1="{b}" x2="{r}" y2="{h}"/></g>"##
+    )
+}
+
+fn arch_cardinal_ticks_svg(w: f32, h: f32, stroke: u32, inset: f32) -> String {
+    let (cx, cy) = (w / 2., h / 2.);
+    format!(
+        r##"<g data-arch-ticks="1" fill="none" stroke="#{stroke:06x}" stroke-width="0.85" stroke-opacity="0.55"><line x1="{cx}" y1="0" x2="{cx}" y2="{inset}"/><line x1="{cx}" y1="{}" x2="{cx}" y2="{h}"/><line x1="0" y1="{cy}" x2="{inset}" y2="{cy}"/><line x1="{}" y1="{cy}" x2="{w}" y2="{cy}"/></g>"##,
+        (h - inset).max(0.),
+        (w - inset).max(0.)
+    )
+}
+
+fn blueprint_hairline_svg(w: f32, h: f32) -> String {
+    let iw = (w - 14.).max(0.);
+    let ih = (h - 14.).max(0.);
+    format!(
+        r##"<rect x="7" y="7" width="{iw}" height="{ih}" rx="2" fill="none" stroke="#7cc0f5" stroke-width="0.75" stroke-opacity="0.65"/>"##
+    )
+}
+
+fn blueprint_detail_svg(w: f32, h: f32, v: &str) -> String {
+    let (cx, cy) = (w / 2., h / 2.);
+    if matches!(v, "diamond" | "ellipse" | "triangle") {
+        let x0 = 7.;
+        let y0 = 7.;
+        let x1 = (w - 7.).max(x0);
+        let y1 = (h - 7.).max(y0);
+        let path = shape_path_in_box(v, x0, y0, x1, y1, 0.);
+        format!(
+            r##"<path d="{path}" fill="none" stroke="#7cc0f5" stroke-width="0.75" stroke-opacity="0.65"/><circle cx="{cx}" cy="{cy}" r="1.6" fill="#7cc0f5" fill-opacity="0.65"/><path d="M{cx} {y0}V{y1}M{x0} {cy}H{x1}" fill="none" stroke="#7cc0f5" stroke-width="0.5" stroke-opacity="0.45"/>"##
+        )
+    } else {
+        blueprint_hairline_svg(w, h)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn silhouette_styled(
+    k: &str,
+    fill: u32,
+    sketch: bool,
+    id: &str,
+    stroke: Option<u32>,
+    size: (f32, f32),
+    style: gpui_flow::ShapeStyle,
+    doc_style: VisualStyle,
+    dark: bool,
+) -> String {
+    let eff = doc_style.effective(sketch);
+    if eff == VisualStyle::Clean {
+        return silhouette(k, fill, false, id, stroke, size, style);
+    }
+    if eff == VisualStyle::Pencil {
+        return silhouette(k, fill, true, id, stroke, size, style);
+    }
+    if visual(k) == "text" {
+        return String::new();
+    }
+    let (w, h) = size;
+    let fill = styled_fill(fill, k, eff, dark);
+    let stroke_color = styled_stroke(stroke, fill, eff, dark);
+    let fill_hex = format!("#{fill:06x}");
+    let stroke_hex = format!("#{stroke_color:06x}");
+    let mut art = String::new();
+    if let Some((path, v)) = styled_local_path(k, w, h, style, eff) {
+        match eff {
+            VisualStyle::Marker => {
+                let width = style.width(2.75).max(2.6);
+                art.push_str(&sketch::marker_contour(
+                    &path,
+                    &fill_hex,
+                    &stroke_hex,
+                    id,
+                    width,
+                ));
+            }
+            VisualStyle::Notebook => {
+                let width = style.width(1.5);
+                art.push_str(&sketch::notebook_contour(
+                    &path,
+                    &fill_hex,
+                    &stroke_hex,
+                    id,
+                    width,
+                ));
+            }
+            VisualStyle::Blueprint => {
+                let width = style.width(1.5);
+                let mut detail = String::new();
+                if let Some((_, detail_path)) = special_shape(k)
+                    && !detail_path.is_empty()
+                {
+                    detail = format!(
+                        r##"<path d="{detail_path}" fill="none" stroke="{stroke_hex}" stroke-width="{width}"/>"##
+                    );
+                }
+                art.push_str(&format!(
+                    r##"<path d="{path}" fill="{fill_hex}" stroke="{stroke_hex}" stroke-width="{width}"/>{detail}{}"##,
+                    blueprint_detail_svg(w, h, &v)
+                ));
+            }
+            VisualStyle::Architectural => {
+                let width = style.width(1.25);
+                let mut detail = String::new();
+                if let Some((_, detail_path)) = special_shape(k)
+                    && !detail_path.is_empty()
+                {
+                    detail = format!(
+                        r##"<path d="{detail_path}" fill="none" stroke="{stroke_hex}" stroke-width="{width}"/>"##
+                    );
+                }
+                let ticks = if matches!(v.as_str(), "diamond" | "ellipse" | "triangle") {
+                    arch_cardinal_ticks_svg(w, h, stroke_color, 4.)
+                } else {
+                    arch_ticks_svg(w, h, stroke_color, 5.)
+                };
+                art.push_str(&format!(
+                    r##"<path d="{path}" fill="{fill_hex}" stroke="{stroke_hex}" stroke-width="{width}" stroke-linejoin="miter"/>{detail}{ticks}"##
+                ));
+            }
+            VisualStyle::Comic => {
+                let width = style.width(2.6).max(2.4);
+                let shadow = if dark { 0x090d16 } else { 0x111827 };
+                let mut detail = String::new();
+                if let Some((_, detail_path)) = special_shape(k)
+                    && !detail_path.is_empty()
+                {
+                    detail = format!(
+                        r##"<path d="{detail_path}" fill="none" stroke="{stroke_hex}" stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round"/>"##
+                    );
+                }
+                art.push_str(&format!(
+                    r##"<g transform="translate(4 4)" fill="#{shadow:06x}"><path d="{path}"/></g><path d="{path}" fill="{fill_hex}" stroke="{stroke_hex}" stroke-width="{width}" stroke-linejoin="round" stroke-linecap="round"/>{detail}"##
+                ));
+            }
+            VisualStyle::Clean | VisualStyle::Pencil => {}
+        }
+    } else if let Some((path, detail)) = special_shape(k) {
+        let v = visual(k);
+        let (inset, shift) = match eff {
+            VisualStyle::Comic => (1.5, 5.5),
+            VisualStyle::Architectural => (5., 5.),
+            _ => (0., 0.),
+        };
+        let sx = (w - inset - shift).max(1.) / 176.;
+        let sy = (h - inset - shift).max(1.) / 88.;
+        let avg = ((sx + sy) / 2.).max(0.05);
+        let inner_width = match eff {
+            VisualStyle::Marker => style.width(2.75).max(2.6) / avg,
+            VisualStyle::Notebook => style.width(1.5) / avg,
+            VisualStyle::Blueprint => style.width(1.5) / avg,
+            VisualStyle::Architectural => style.width(1.25) / avg,
+            VisualStyle::Comic => style.width(2.6).max(2.4) / avg,
+            VisualStyle::Clean | VisualStyle::Pencil => 0.,
+        };
+        let mut shape_art = match eff {
+            VisualStyle::Marker => {
+                sketch::marker_contour(path, &fill_hex, &stroke_hex, id, inner_width)
+            }
+            VisualStyle::Notebook => {
+                sketch::notebook_contour(path, &fill_hex, &stroke_hex, id, inner_width)
+            }
+            VisualStyle::Blueprint | VisualStyle::Architectural => format!(
+                r##"<path d="{path}" fill="{fill_hex}" stroke="{stroke_hex}" stroke-width="{inner_width}"/>"##
+            ),
+            VisualStyle::Comic => format!(
+                r##"<path d="{path}" fill="{fill_hex}" stroke="{stroke_hex}" stroke-width="{inner_width}" stroke-linejoin="round" stroke-linecap="round"/>"##
+            ),
+            VisualStyle::Clean | VisualStyle::Pencil => String::new(),
+        };
+        if eff == VisualStyle::Blueprint {
+            shape_art.push_str(&format!(
+                r##"<path d="{path}" fill="none" stroke="#7cc0f5" stroke-width="0.75" stroke-opacity="0.65"/><circle cx="88" cy="44" r="1.6" fill="#7cc0f5" fill-opacity="0.65"/>"##
+            ));
+        }
+        if !detail.is_empty() {
+            let detail_art = match eff {
+                VisualStyle::Marker => {
+                    sketch::marker_contour(detail, "none", &stroke_hex, id, inner_width)
+                }
+                VisualStyle::Notebook => {
+                    sketch::notebook_contour(detail, "none", &stroke_hex, id, inner_width)
+                }
+                _ => format!(
+                    r##"<path d="{detail}" fill="none" stroke="{stroke_hex}" stroke-width="{inner_width}"/>"##
+                ),
+            };
+            shape_art.push_str(&detail_art);
+        }
+        let main = if eff == VisualStyle::Comic {
+            let shadow = if dark { 0x090d16 } else { 0x111827 };
+            format!(
+                r##"<g transform="translate({} {}) scale({sx} {sy})" fill="#{shadow:06x}"><path d="{path}"/></g><g transform="translate({inset} {inset}) scale({sx} {sy})">{shape_art}</g>"##,
+                inset + 4.,
+                inset + 4.
+            )
+        } else {
+            format!(
+                r##"<g transform="translate({inset} {inset}) scale({sx} {sy})">{shape_art}</g>"##
+            )
+        };
+        art.push_str(&main);
+        match eff {
+            VisualStyle::Architectural => {
+                art.push_str(&arch_ticks_svg(w, h, stroke_color, 5.));
+            }
+            VisualStyle::Blueprint => {
+                art.push_str(&blueprint_hairline_svg(w, h));
+            }
+            _ => {
+                let _ = v;
+            }
+        }
+    }
+    if style.opacity >= 100 {
+        art
+    } else {
+        format!(r#"<g opacity="{}">{art}</g>"#, style.alpha())
     }
 }
 
@@ -131,11 +558,30 @@ fn silhouette(
         format!(r#"<g opacity="{}">{art}</g>"#, style.alpha())
     }
 }
+#[allow(dead_code)]
 pub fn glyph(k: &str, fill: u32, sketch: bool) -> Img {
     sketch::image(
         176.,
         88.,
         silhouette(k, fill, sketch, k, None, (176., 88.), Default::default()),
+    )
+}
+
+pub fn glyph_styled(k: &str, fill: u32, sketch: bool, doc_style: VisualStyle, dark: bool) -> Img {
+    sketch::image(
+        176.,
+        88.,
+        silhouette_styled(
+            k,
+            fill,
+            sketch,
+            k,
+            None,
+            (176., 88.),
+            Default::default(),
+            doc_style,
+            dark,
+        ),
     )
 }
 fn outline_size(n: &FlowNode) -> (f32, f32) {
@@ -316,12 +762,20 @@ fn render_rich_line(
     ink: Hsla,
     dark_bg: bool,
     align: TextAlign,
+    eff: VisualStyle,
     z: f32,
 ) -> AnyElement {
-    let code_bg = if dark_bg {
+    let code_bg = if eff == VisualStyle::Blueprint {
+        rgba(0x7cc0f538u32)
+    } else if dark_bg {
         rgba(0xffffff26u32)
     } else {
         rgba(0x0f172a18u32)
+    };
+    let code_ink: Hsla = if eff == VisualStyle::Blueprint {
+        rgb(0xf0f8ff).into()
+    } else {
+        ink
     };
     let row = h_flex()
         .w_full()
@@ -374,7 +828,7 @@ fn render_rich_line(
                 } else {
                     FontWeight::MEDIUM
                 })
-                .text_color(ink)
+                .text_color(code_ink)
                 .whitespace_nowrap()
                 .child(span.text.clone())
                 .into_any_element()
@@ -407,28 +861,36 @@ pub fn node(
     proxy_count: usize,
     state: Option<Entity<FlowState>>,
     links: Option<&LinkContext>,
+    doc_style: VisualStyle,
     cx: &App,
 ) -> AnyElement {
     let t = flow_tokens(cx);
     let k = kind(n);
+    let eff = doc_style.effective(n.sketch);
+    let dark = t.bg.l < 0.5;
     let label = n.label.lines().next().unwrap_or("").to_owned();
     if !n.stroke_points.is_empty() {
         let (w, h) = n.dimensions();
         return sketch::shape_ink(
             w,
             h,
-            super::ink::render(n, crate::flow_space::hsla_to_u32(t.fg_strong)),
+            super::ink::render_styled(
+                n,
+                crate::flow_space::hsla_to_u32(t.fg_strong),
+                doc_style,
+                dark,
+            ),
         )
         .into_any_element();
     }
     if k == "text" {
         let overview = detail == DetailLevel::System;
         let z = if overview { zoom.max(0.55) } else { zoom };
-        let font = notes::font_family(n);
-        let font_size = notes::size(n) * z;
-        let line_height = notes::leading(n) * z;
+        let font = notes::font_family_for(n, doc_style);
+        let font_size = notes::size_for(n, doc_style) * z;
+        let line_height = notes::leading_for(n, doc_style) * z;
         let height = px(line_height);
-        let rich = notes::rich_lines(n);
+        let rich = notes::rich_lines_for(n, doc_style);
         let shown = if overview {
             let mut first = rich.first().cloned().unwrap_or_default();
             if rich.len() > 1 {
@@ -447,13 +909,21 @@ pub fn node(
         } else {
             rich
         };
-        let ink: Hsla = n.fill_color.map_or(t.fg_strong, |c| rgb(c).into());
+        let ink: Hsla = if eff == VisualStyle::Blueprint {
+            rgb(0xf0f8ff).into()
+        } else {
+            n.fill_color.map_or(t.fg_strong, |c| rgb(c).into())
+        };
         let base_weight = if font == "Kalam" {
-            FontWeight::NORMAL
+            if matches!(eff, VisualStyle::Comic | VisualStyle::Marker) {
+                FontWeight::BOLD
+            } else {
+                FontWeight::NORMAL
+            }
         } else {
             FontWeight::SEMIBOLD
         };
-        let dark_bg = t.bg.l < 0.5;
+        let dark_bg = eff == VisualStyle::Blueprint || t.bg.l < 0.5;
         let align = n.text_style.align;
         return v_flex()
             .size_full()
@@ -483,6 +953,7 @@ pub fn node(
                         ink,
                         dark_bg,
                         align,
+                        eff,
                         z,
                     ))
             }))
@@ -529,27 +1000,49 @@ pub fn node(
     if k == "Boundary" {
         let (w, h) = n.dimensions();
         let fs = n.frame_style;
-        let boundary_font = notes::font_family(n);
+        let boundary_font = notes::font_family_for(n, doc_style);
         let boundary_spans = gpui_flow::parse_rich_line(n.label.lines().next().unwrap_or(""));
         let boundary_kalam = boundary_font == "Kalam";
         let boundary_weight = if boundary_kalam {
-            FontWeight::NORMAL
+            if matches!(eff, VisualStyle::Comic | VisualStyle::Marker) {
+                FontWeight::BOLD
+            } else {
+                FontWeight::NORMAL
+            }
         } else {
             FontWeight::SEMIBOLD
         };
-        let boundary_dark = t.bg.l < 0.5;
-        let stroke = n
-            .stroke_color
-            .unwrap_or_else(|| crate::flow_space::hsla_to_u32(t.line));
+        let boundary_dark = eff == VisualStyle::Blueprint || dark;
+        let (boundary_base_size, boundary_base_line) = notes::shape_metrics(boundary_font);
+        let boundary_ink: Hsla = match eff {
+            VisualStyle::Blueprint => rgb(0xf0f8ff).into(),
+            VisualStyle::Architectural => rgb(if dark { 0xd7dee6 } else { 0x24292f }).into(),
+            _ => t.fg_strong,
+        };
+        let boundary_sub_ink: Hsla = if eff == VisualStyle::Blueprint {
+            rgb(0x9dd0f7).into()
+        } else {
+            t.muted
+        };
+        let stroke = boundary_stroke(
+            n.stroke_color,
+            eff,
+            dark,
+            crate::flow_space::hsla_to_u32(t.line),
+        );
         if n.collapsed {
             let active_ink = super::tools::active_ink(&t);
             let accent_bar = match n.stroke_color {
                 Some(color) => rgb(color).into(),
+                None if eff != VisualStyle::Clean => rgb(stroke).into(),
                 None => t.accent.mix_oklab(t.fg_strong, 0.5),
             };
-            let border_col = match n.stroke_color {
-                Some(color) => rgb(color).into(),
-                None => t.line,
+            let border_col: Hsla = rgb(stroke).into();
+            let card_bg: Hsla = match eff {
+                VisualStyle::Blueprint => rgb(0x0f3a66).into(),
+                VisualStyle::Architectural => rgb(if dark { 0x24282e } else { 0xf4f2ec }).into(),
+                VisualStyle::Comic => rgb(if dark { 0x1c1a24 } else { 0xfffbec }).into(),
+                _ => t.surface,
             };
             let items_label = if child_count == 0 {
                 "Empty".to_owned()
@@ -578,14 +1071,15 @@ pub fn node(
                                 render_rich_line(
                                     &boundary_spans,
                                     boundary_font,
-                                    13. * z,
-                                    17. * z,
+                                    boundary_base_size * z,
+                                    boundary_base_line * z,
                                     boundary_weight,
                                     n.text_style.bold,
                                     n.text_style.italic,
-                                    t.fg_strong,
+                                    boundary_ink,
                                     boundary_dark,
                                     TextAlign::Left,
+                                    eff,
                                     z,
                                 ),
                             )),
@@ -639,7 +1133,7 @@ pub fn node(
                         .border_color(t.line)
                         .text_size(px(10. * z.max(0.85)))
                         .line_height(px(14. * z.max(0.85)))
-                        .text_color(t.muted)
+                        .text_color(boundary_sub_ink)
                         .flex_shrink_0()
                         .child(items_label),
                 )
@@ -678,9 +1172,23 @@ pub fn node(
                 .size_full()
                 .relative()
                 .overflow_hidden()
-                .rounded_lg()
-                .bg(t.surface)
-                .border_1()
+                .when(
+                    matches!(
+                        eff,
+                        VisualStyle::Architectural | VisualStyle::Blueprint | VisualStyle::Comic
+                    ),
+                    |el| el.rounded(px(2.)),
+                )
+                .when(
+                    !matches!(
+                        eff,
+                        VisualStyle::Architectural | VisualStyle::Blueprint | VisualStyle::Comic
+                    ),
+                    |el| el.rounded_lg(),
+                )
+                .bg(card_bg)
+                .when(eff == VisualStyle::Comic, |el| el.border_2())
+                .when(eff != VisualStyle::Comic, |el| el.border_1())
                 .border_color(border_col)
                 .shadow_sm()
                 .when_some(overlay, |card, color| {
@@ -708,26 +1216,42 @@ pub fn node(
                 )
                 .into_any_element();
         }
-        let border_col = match n.stroke_color {
-            Some(color) => rgb(color).into(),
-            None => t.line,
-        };
-        let bg_tint: Option<Hsla> =
-            match frame_paint_tint(fs.background, n.fill_color, n.stroke_color) {
+        let border_col: Hsla = rgb(stroke).into();
+        let bg_tint: Option<Hsla> = match eff {
+            VisualStyle::Blueprint if fs.background != FrameBackground::None => {
+                Some(rgba((0x0f3a66u32 << 8) | 0x5c).into())
+            }
+            VisualStyle::Architectural if fs.background != FrameBackground::None => {
+                Some(rgba(((if dark { 0x24282e } else { 0xf4f2ec }) << 8) | 0x48).into())
+            }
+            VisualStyle::Comic if fs.background != FrameBackground::None => {
+                Some(rgba(((if dark { 0x1c1a24 } else { 0xfffbec }) << 8) | 0x66).into())
+            }
+            _ => match frame_paint_tint(fs.background, n.fill_color, n.stroke_color) {
                 FramePaintTint::Fill(fill) => Some(rgba((fill << 8) | 0x24).into()),
                 FramePaintTint::Stroke(stroke) => Some(rgba((stroke << 8) | 0x10).into()),
                 FramePaintTint::Neutral => Some(t.button_hover.opacity(0.24)),
                 FramePaintTint::Solid => Some(t.surface),
                 FramePaintTint::None => None,
-            };
-        let solid_tint = (fs.background == FrameBackground::Solid)
-            .then_some(n.fill_color)
-            .flatten();
+            },
+        };
+        let solid_tint = (fs.background == FrameBackground::Solid
+            && !matches!(
+                eff,
+                VisualStyle::Blueprint | VisualStyle::Architectural | VisualStyle::Comic
+            ))
+        .then_some(n.fill_color)
+        .flatten();
         let dashed = n.parent_id.is_some() && fs.background != FrameBackground::Solid;
-        let outline = if n.sketch {
-            sketch::frame(w, h, "none", stroke, &n.id)
-        } else {
-            frame_outline_svg(w, h, stroke, dashed)
+        let stroke_hex = format!("#{stroke:06x}");
+        let outline = match eff {
+            VisualStyle::Clean => frame_outline_svg(w, h, stroke, dashed),
+            VisualStyle::Pencil => sketch::frame(w, h, "none", stroke, &n.id),
+            VisualStyle::Marker => sketch::marker_frame(w, h, &stroke_hex, &n.id),
+            VisualStyle::Notebook => sketch::notebook_frame(w, h, &stroke_hex, &n.id),
+            VisualStyle::Blueprint => blueprint_frame_svg(w, h),
+            VisualStyle::Architectural => architectural_frame_svg(w, h, stroke),
+            VisualStyle::Comic => comic_frame_svg(w, h, stroke, dark),
         };
         let reflow_tag = (fs.reflow != FrameReflow::None && !system)
             .then(|| reflow_label(fs.reflow))
@@ -742,7 +1266,7 @@ pub fn node(
                     .border_color(t.line)
                     .text_size(px(10.0 * z.max(0.85)))
                     .line_height(px(14.0 * z.max(0.85)))
-                    .text_color(t.muted)
+                    .text_color(boundary_sub_ink)
                     .flex_shrink_0()
                     .child(label)
             });
@@ -756,8 +1280,8 @@ pub fn node(
         } else {
             1.
         };
-        let boundary_font_px = (if boundary_kalam { 17. } else { 13. }) * boundary_boost * z;
-        let boundary_line_px = (if boundary_kalam { 22. } else { 17. }) * boundary_line_boost * z;
+        let boundary_font_px = boundary_base_size * boundary_boost * z;
+        let boundary_line_px = boundary_base_line * boundary_line_boost * z;
         let title_core = h_flex()
             .items_center()
             .gap_2()
@@ -778,9 +1302,10 @@ pub fn node(
                         boundary_weight,
                         n.text_style.bold,
                         n.text_style.italic,
-                        t.fg_strong,
+                        boundary_ink,
                         boundary_dark,
                         TextAlign::Left,
+                        eff,
                         z,
                     )),
             )
@@ -855,11 +1380,17 @@ pub fn node(
                 })
                 .child(controls),
             FrameTitleStyle::Banner => {
-                let band: Hsla = n
-                    .stroke_color
-                    .or(n.fill_color)
-                    .map(|c| rgba((c << 8) | 0x22).into())
-                    .unwrap_or_else(|| t.button_hover.opacity(0.45));
+                let band: Hsla = match eff {
+                    VisualStyle::Blueprint => rgba((0xd9efffu32 << 8) | 0x24).into(),
+                    VisualStyle::Comic => {
+                        rgba((0x111827u32 << 8) | (if dark { 0x30 } else { 0x18 })).into()
+                    }
+                    _ => n
+                        .stroke_color
+                        .or(n.fill_color)
+                        .map(|c| rgba((c << 8) | 0x22).into())
+                        .unwrap_or_else(|| t.button_hover.opacity(0.45)),
+                };
                 h_flex()
                     .w_full()
                     .h(px(36. * z))
@@ -889,7 +1420,13 @@ pub fn node(
                         .px(px(9. * z))
                         .py(px(2. * z))
                         .rounded_full()
-                        .bg(t.surface)
+                        .bg(match eff {
+                            VisualStyle::Blueprint => rgb(0x0f3a66).into(),
+                            VisualStyle::Comic => {
+                                rgb(if dark { 0x1c1a24 } else { 0xfffbec }).into()
+                            }
+                            _ => t.surface,
+                        })
                         .border_1()
                         .border_color(border_col)
                         .items_center()
@@ -913,8 +1450,21 @@ pub fn node(
                 .child(controls),
         };
         return base
-            .rounded_lg()
-            .text_color(t.fg)
+            .when(
+                matches!(
+                    eff,
+                    VisualStyle::Architectural | VisualStyle::Blueprint | VisualStyle::Comic
+                ),
+                |el| el.rounded(px(2.)),
+            )
+            .when(
+                !matches!(
+                    eff,
+                    VisualStyle::Architectural | VisualStyle::Blueprint | VisualStyle::Comic
+                ),
+                |el| el.rounded_lg(),
+            )
+            .text_color(boundary_ink)
             .when_some(bg_tint, |b, color| b.bg(color))
             .when_some(solid_tint, |b, fill| {
                 b.child(div().absolute().inset_0().bg(rgba((fill << 8) | 0x2c)))
@@ -956,13 +1506,20 @@ pub fn node(
             })
             .into_any_element();
     }
-    let fill = n.fill_color.unwrap_or_else(|| color(k));
-    let ink_hex = gpui_flow::readable_ink(fill);
+    let base_fill = n.fill_color.unwrap_or_else(|| color(k));
+    let fill = styled_fill(base_fill, k, eff, dark);
+    let ink_hex = styled_ink(fill, eff);
     let ink: Hsla = rgb(ink_hex).into();
+    let sub_ink: Hsla = if eff == VisualStyle::Blueprint {
+        rgb(0x9dd0f7).into()
+    } else {
+        ink
+    };
     let dark_bg = ink_hex == 0xffffff;
-    let resolved_font = notes::font_family(n);
+    let resolved_font = notes::font_family_for(n, doc_style);
     let kalam = resolved_font == "Kalam";
     let style_scale = n.text_style.size.scale();
+    let (shape_base, shape_line_base) = notes::shape_metrics(resolved_font);
     let boost = if boosted {
         if kalam { 19. / 17. } else { 15. / 13. }
     } else {
@@ -973,15 +1530,19 @@ pub fn node(
     } else {
         1.
     };
-    let font_px = (if kalam { 17. } else { 13. }) * style_scale * boost * z;
-    let line_px = (if kalam { 22. } else { 17. }) * style_scale * line_boost * z;
+    let font_px = shape_base * style_scale * boost * z;
+    let line_px = shape_line_base * style_scale * line_boost * z;
     let font_px = if !boosted && !kalam && n.stroke_color.is_some() {
         font_px.max(10.5)
     } else {
         font_px
     };
     let weight = if kalam {
-        FontWeight::NORMAL
+        if matches!(eff, VisualStyle::Comic | VisualStyle::Marker) {
+            FontWeight::BOLD
+        } else {
+            FontWeight::NORMAL
+        }
     } else {
         FontWeight::SEMIBOLD
     };
@@ -1006,6 +1567,7 @@ pub fn node(
             ink,
             dark_bg,
             align,
+            eff,
             z,
         ));
     if !simple(k) {
@@ -1032,9 +1594,10 @@ pub fn node(
                 FontWeight::NORMAL,
                 n.text_style.bold,
                 n.text_style.italic,
-                ink,
+                sub_ink,
                 dark_bg,
                 align,
+                eff,
                 z,
             ));
         }
@@ -1050,9 +1613,10 @@ pub fn node(
                 FontWeight::NORMAL,
                 n.text_style.bold,
                 n.text_style.italic,
-                ink,
+                sub_ink,
                 dark_bg,
                 align,
+                eff,
                 z,
             ));
         }
@@ -1060,19 +1624,26 @@ pub fn node(
     if visual(k) == "person" {
         body = body.mt(px(20. * z));
     }
-    let size = outline_size(n);
+    let size = if eff == VisualStyle::Clean || eff == VisualStyle::Pencil {
+        outline_size(n)
+    } else {
+        let (w, h) = n.dimensions();
+        (w.clamp(8., 4096.), h.clamp(8., 4096.))
+    };
     base.justify_center()
         .child(div().absolute().inset_0().child(sketch::shape_ink(
             size.0,
             size.1,
-            silhouette(
+            silhouette_styled(
                 k,
-                fill,
+                base_fill,
                 n.sketch,
                 &n.id,
                 n.stroke_color,
                 size,
                 n.shape_style,
+                doc_style,
+                dark,
             ),
         )))
         .child(body)
@@ -1102,6 +1673,7 @@ fn rich_svg_line(
     dark_bg: bool,
     extra_attrs: &str,
     measure_node: &FlowNode,
+    eff: VisualStyle,
 ) -> String {
     let weight = if base_bold { 700 } else { base_weight };
     let italic = if base_italic {
@@ -1125,7 +1697,7 @@ fn rich_svg_line(
     }
     let widths: Vec<f32> = spans
         .iter()
-        .map(|span| notes::span_width(measure_node, span, font_size))
+        .map(|span| notes::span_width_for(measure_node, span, font_size, eff))
         .collect();
     let total_width: f32 = widths.iter().sum();
     let start_x = match anchor {
@@ -1134,8 +1706,13 @@ fn rich_svg_line(
         _ => x,
     };
     let code_size = font_size * 0.90;
-    let pill_fill = if dark_bg { "#ffffff" } else { "#0f172a" };
-    let pill_opacity = if dark_bg { "0.15" } else { "0.09" };
+    let (pill_fill, pill_opacity) = if eff == VisualStyle::Blueprint {
+        ("#7cc0f5", "0.22")
+    } else if dark_bg {
+        ("#ffffff", "0.15")
+    } else {
+        ("#0f172a", "0.09")
+    };
     let mut pills = String::new();
     let mut body = String::new();
     let mut cursor = 0.;
@@ -1167,6 +1744,9 @@ fn rich_svg_line(
         if span.style.code {
             attrs.push_str(r#" font-family="JetBrains Mono, ui-monospace, monospace""#);
             attrs.push_str(&format!(r#" font-size="{code_size:.1}""#));
+            if eff == VisualStyle::Blueprint {
+                attrs.push_str(r##" fill="#f0f8ff""##);
+            }
         }
         body.push_str(&format!(r#"<tspan{attrs}>{}</tspan>"#, escape(&span.text)));
         cursor += width;
@@ -1247,6 +1827,36 @@ fn frame_outline_svg(w: f32, h: f32, stroke: u32, dashed: bool) -> String {
         (h - 2.).max(0.)
     )
 }
+fn blueprint_frame_svg(w: f32, h: f32) -> String {
+    let outer_w = (w - 2.).max(0.);
+    let outer_h = (h - 2.).max(0.);
+    let inner_w = (w - 10.).max(0.);
+    let inner_h = (h - 10.).max(0.);
+    format!(
+        r##"<rect x="1" y="1" width="{outer_w}" height="{outer_h}" rx="2" fill="none" stroke="#b8e0ff" stroke-width="1.5"/><rect x="5" y="5" width="{inner_w}" height="{inner_h}" rx="1" fill="none" stroke="#6eb6eb" stroke-width="0.75" stroke-dasharray="4 3"/>"##
+    )
+}
+
+fn architectural_frame_svg(w: f32, h: f32, stroke: u32) -> String {
+    let inner_w = (w - 10.).max(0.);
+    let inner_h = (h - 10.).max(0.);
+    let ticks = arch_ticks_svg(w, h, stroke, 5.);
+    format!(
+        r##"<rect x="5" y="5" width="{inner_w}" height="{inner_h}" fill="none" stroke="#{stroke:06x}" stroke-width="1.25"/>{ticks}"##
+    )
+}
+
+fn comic_frame_svg(w: f32, h: f32, stroke: u32, dark: bool) -> String {
+    let shadow = if dark { 0x090d16 } else { 0x111827 };
+    let inner_w = (w - 7.).max(0.);
+    let inner_h = (h - 7.).max(0.);
+    let right_x = 1.5 + inner_w;
+    let bottom_y = 1.5 + inner_h;
+    format!(
+        r##"<rect x="{right_x}" y="5.5" width="4" height="{inner_h}" fill="#{shadow:06x}"/><rect x="5.5" y="{bottom_y}" width="{inner_w}" height="4" fill="#{shadow:06x}"/><rect x="1.5" y="1.5" width="{inner_w}" height="{inner_h}" rx="2" fill="none" stroke="#{stroke:06x}" stroke-width="2.5" stroke-linejoin="round"/>"##
+    )
+}
+
 fn svg_title_width(n: &FlowNode, text: &str) -> f32 {
     let spans = gpui_flow::parse_rich_line(text);
     let font_size = if notes::font_family(n) == "Kalam" {
@@ -1266,13 +1876,15 @@ pub fn svg_with_pages(
     page_names: &HashMap<String, String>,
 ) -> Result<String, String> {
     let data = STANDARD.encode(Drawing::snapshot(state, lib).encode()?);
+    let doc_style = state.active_visual_style();
     let mut svg = state.export_svg_with_nodes(false, |n| {
-        Some(fragment_with_pages(
+        Some(fragment_with_pages_styled(
             n,
             lib,
             state.boundary_descendant_count(n.id.as_str()),
             state.boundary_proxy_edge_count(n.id.as_str()),
             Some(page_names),
+            doc_style,
         ))
     });
     svg = svg.replace(
@@ -1282,9 +1894,11 @@ pub fn svg_with_pages(
     Ok(svg)
 }
 
+#[allow(dead_code)]
 pub(crate) fn fragment(n: &FlowNode, lib: &Library) -> String {
     fragment_with_counts(n, lib, 0, 0)
 }
+#[allow(dead_code)]
 pub(crate) fn fragment_with_counts(
     n: &FlowNode,
     lib: &Library,
@@ -1293,6 +1907,7 @@ pub(crate) fn fragment_with_counts(
 ) -> String {
     fragment_with_pages(n, lib, child_count, proxy_count, None)
 }
+#[allow(dead_code)]
 pub(crate) fn fragment_with_pages(
     n: &FlowNode,
     lib: &Library,
@@ -1300,16 +1915,64 @@ pub(crate) fn fragment_with_pages(
     proxy_count: usize,
     page_names: Option<&HashMap<String, String>>,
 ) -> String {
+    fragment_with_pages_styled(
+        n,
+        lib,
+        child_count,
+        proxy_count,
+        page_names,
+        VisualStyle::Clean,
+    )
+}
+pub(crate) fn fragment_styled(n: &FlowNode, lib: &Library, doc_style: VisualStyle) -> String {
+    fragment_with_pages_styled(n, lib, 0, 0, None, doc_style)
+}
+pub(crate) fn fragment_with_pages_styled(
+    n: &FlowNode,
+    lib: &Library,
+    child_count: usize,
+    proxy_count: usize,
+    page_names: Option<&HashMap<String, String>>,
+    doc_style: VisualStyle,
+) -> String {
     let (w, h) = n.dimensions();
     let (x, y) = (n.position.x, n.position.y);
     let k = kind(n);
+    let eff = doc_style.effective(n.sketch);
     let text = escape(n.label.lines().next().unwrap_or(""));
     let cx = w / 2.;
     let content = if !n.stroke_points.is_empty() {
-        super::ink::render(n, 0x273449)
+        super::ink::render_styled(n, 0x273449, doc_style, false)
     } else if k == "Boundary" && n.collapsed {
-        let stroke = n.stroke_color.unwrap_or(0x526479);
-        let has_stroke = n.stroke_color.is_some();
+        let stroke = boundary_stroke(n.stroke_color, eff, false, 0x526479);
+        let has_stroke = n.stroke_color.is_some() || eff != VisualStyle::Clean;
+        let hard_style = matches!(
+            eff,
+            VisualStyle::Architectural | VisualStyle::Blueprint | VisualStyle::Comic
+        );
+        let card_fill = match eff {
+            VisualStyle::Blueprint => 0x0f3a66,
+            VisualStyle::Architectural => 0xf4f2ec,
+            VisualStyle::Comic => 0xfffbec,
+            _ => 0xffffff,
+        };
+        let title_ink = match eff {
+            VisualStyle::Blueprint => 0xf0f8ff,
+            VisualStyle::Architectural => 0x24292f,
+            VisualStyle::Comic => 0x111827,
+            _ => 0x182230,
+        };
+        let sub_ink = if eff == VisualStyle::Blueprint {
+            0x9dd0f7
+        } else {
+            0x526479
+        };
+        let rx = if hard_style { 2 } else { 10 };
+        let stroke_width = match eff {
+            VisualStyle::Comic => 2.5,
+            VisualStyle::Architectural => 1.25,
+            _ => 1.5,
+        };
         let summary = if child_count == 0 {
             "Empty".to_owned()
         } else {
@@ -1338,14 +2001,28 @@ pub(crate) fn fragment_with_pages(
             n.fill_color
                 .map(|fill| {
                     format!(
-                        r##"<rect x="0.5" y="0.5" width="{card_w}" height="{card_h}" rx="10" fill="#{fill:06x}" fill-opacity="0.10"/>"##
+                        r##"<rect x="0.5" y="0.5" width="{card_w}" height="{card_h}" rx="{rx}" fill="#{fill:06x}" fill-opacity="0.10"/>"##
                     )
                 })
                 .unwrap_or_default()
         } else {
             String::new()
         };
-        let collapsed_title = if !gpui_flow::has_rich_markup(&n.label) && n.text_style.is_default()
+        let collapsed_font = notes::font_family_for(n, doc_style);
+        let collapsed_svg_font = notes::svg_font_family_for(n.text_style.font, n.sketch, doc_style);
+        let collapsed_font_size = notes::shape_metrics(collapsed_font).0;
+        let collapsed_weight = if collapsed_font == "Kalam" {
+            if matches!(eff, VisualStyle::Comic | VisualStyle::Marker) {
+                700
+            } else {
+                400
+            }
+        } else {
+            600
+        };
+        let collapsed_title = if !gpui_flow::has_rich_markup(&n.label)
+            && n.text_style.is_default()
+            && eff == VisualStyle::Clean
         {
             format!(
                 r##"<text x="{title_x}" y="30" text-anchor="start" font-size="13" font-weight="600" fill="#182230" data-detail="system">{text}</text>"##
@@ -1357,63 +2034,131 @@ pub(crate) fn fragment_with_pages(
                 title_x as f32,
                 30.0,
                 "start",
-                notes::svg_font_family(n.text_style.font, n.sketch),
-                13.0,
-                600,
+                collapsed_svg_font,
+                collapsed_font_size,
+                collapsed_weight,
                 n.text_style.bold,
                 n.text_style.italic,
-                0x182230,
-                false,
+                title_ink,
+                eff == VisualStyle::Blueprint,
                 r#"data-detail="system""#,
                 n,
+                eff,
             )
         };
+        let shadow = if eff == VisualStyle::Comic {
+            format!(
+                r##"<rect x="4.5" y="4.5" width="{:.0}" height="{:.0}" fill="#111827"/>"##,
+                (w - 7.).max(0.),
+                (h - 7.).max(0.)
+            )
+        } else {
+            String::new()
+        };
         format!(
-            r##"<rect x="0.5" y="0.5" width="{card_w}" height="{card_h}" rx="10" fill="#ffffff" stroke="#{stroke:06x}" stroke-width="1.5"/><rect x="0.5" y="0.5" width="{card_w}" height="{card_h}" rx="10" fill="#{stroke:06x}" fill-opacity="0.06"/>{fill_wash}<rect x="1" y="1" width="4" height="{bar_h}" rx="2" fill="#{stroke:06x}"/>{dot}{collapsed_title}<text x="14" y="58" text-anchor="start" font-size="11" fill="#526479" data-detail="service">{summary}</text>"##
+            r##"{shadow}<rect x="0.5" y="0.5" width="{card_w}" height="{card_h}" rx="{rx}" fill="#{card_fill:06x}" stroke="#{stroke:06x}" stroke-width="{stroke_width}"/><rect x="0.5" y="0.5" width="{card_w}" height="{card_h}" rx="{rx}" fill="#{stroke:06x}" fill-opacity="0.06"/>{fill_wash}<rect x="1" y="1" width="4" height="{bar_h}" rx="2" fill="#{stroke:06x}"/>{dot}{collapsed_title}<text x="14" y="58" text-anchor="start" font-size="11" fill="#{sub_ink:06x}" data-detail="service">{summary}</text>"##
         )
     } else if k == "Boundary" {
         let fs = n.frame_style;
-        let stroke = n.stroke_color.unwrap_or(0x72859b);
+        let stroke = boundary_stroke(n.stroke_color, eff, false, 0x72859b);
+        let stroke_hex = format!("#{stroke:06x}");
         let dashed = n.parent_id.is_some() && fs.background != FrameBackground::Solid;
-        let frame = if n.sketch {
-            sketch::frame(w, h, "none", stroke, &n.id)
-        } else {
-            frame_outline_svg(w, h, stroke, dashed)
+        let frame = match eff {
+            VisualStyle::Clean => frame_outline_svg(w, h, stroke, dashed),
+            VisualStyle::Pencil => sketch::frame(w, h, "none", stroke, &n.id),
+            VisualStyle::Marker => sketch::marker_frame(w, h, &stroke_hex, &n.id),
+            VisualStyle::Notebook => sketch::notebook_frame(w, h, &stroke_hex, &n.id),
+            VisualStyle::Blueprint => blueprint_frame_svg(w, h),
+            VisualStyle::Architectural => architectural_frame_svg(w, h, stroke),
+            VisualStyle::Comic => comic_frame_svg(w, h, stroke, false),
         };
         let inner_w = (w - 2.).max(0.);
         let inner_h = (h - 2.).max(0.);
-        let bg = match fs.background {
-            FrameBackground::Tinted => match (n.fill_color, n.stroke_color) {
-                (Some(fill), _) => format!(
-                    r##"<rect x="1" y="1" width="{inner_w}" height="{inner_h}" rx="8" fill="#{fill:06x}" fill-opacity="0.14"/>"##
-                ),
-                (None, Some(stroke)) => format!(
-                    r##"<rect x="1" y="1" width="{inner_w}" height="{inner_h}" rx="8" fill="#{stroke:06x}" fill-opacity="0.06"/>"##
-                ),
-                (None, None) => format!(
-                    r##"<rect x="1" y="1" width="{inner_w}" height="{inner_h}" rx="8" fill="#f8fafc" fill-opacity="0.55"/>"##
-                ),
-            },
-            FrameBackground::Solid => {
+        let hard_rx = if matches!(
+            eff,
+            VisualStyle::Architectural | VisualStyle::Blueprint | VisualStyle::Comic
+        ) {
+            r#"2"#
+        } else {
+            r#"8"#
+        };
+        let bg = match eff {
+            VisualStyle::Blueprint if fs.background != FrameBackground::None => format!(
+                r##"<rect x="1" y="1" width="{inner_w}" height="{inner_h}" rx="{hard_rx}" fill="#0f3a66" fill-opacity="0.38"/>"##
+            ),
+            VisualStyle::Blueprint => String::new(),
+            VisualStyle::Architectural if fs.background != FrameBackground::None => format!(
+                r##"<rect x="1" y="1" width="{inner_w}" height="{inner_h}" rx="{hard_rx}" fill="#f4f2ec" fill-opacity="0.55"/>"##
+            ),
+            VisualStyle::Architectural => String::new(),
+            VisualStyle::Comic if fs.background != FrameBackground::None => {
                 let solid = n
                     .fill_color
-                    .map_or(0xffffff, |fill| blend_hex(0xffffff, fill, 0.18));
+                    .map_or(0xfffbec, |fill| blend_hex(0xfffbec, fill, 0.22));
+                let opacity = if fs.background == FrameBackground::Solid {
+                    "0.92"
+                } else {
+                    "0.22"
+                };
                 format!(
-                    r##"<rect x="1" y="1" width="{inner_w}" height="{inner_h}" rx="8" fill="#{solid:06x}"/>"##
+                    r##"<rect x="1" y="1" width="{inner_w}" height="{inner_h}" rx="{hard_rx}" fill="#{solid:06x}" fill-opacity="{opacity}"/>"##
                 )
             }
-            FrameBackground::None => String::new(),
+            VisualStyle::Comic => String::new(),
+            _ => match fs.background {
+                FrameBackground::Tinted => match (n.fill_color, n.stroke_color) {
+                    (Some(fill), _) => format!(
+                        r##"<rect x="1" y="1" width="{inner_w}" height="{inner_h}" rx="8" fill="#{fill:06x}" fill-opacity="0.14"/>"##
+                    ),
+                    (None, Some(stroke)) => format!(
+                        r##"<rect x="1" y="1" width="{inner_w}" height="{inner_h}" rx="8" fill="#{stroke:06x}" fill-opacity="0.06"/>"##
+                    ),
+                    (None, None) => format!(
+                        r##"<rect x="1" y="1" width="{inner_w}" height="{inner_h}" rx="8" fill="#f8fafc" fill-opacity="0.55"/>"##
+                    ),
+                },
+                FrameBackground::Solid => {
+                    let solid = n
+                        .fill_color
+                        .map_or(0xffffff, |fill| blend_hex(0xffffff, fill, 0.18));
+                    format!(
+                        r##"<rect x="1" y="1" width="{inner_w}" height="{inner_h}" rx="8" fill="#{solid:06x}"/>"##
+                    )
+                }
+                FrameBackground::None => String::new(),
+            },
         };
         let label_raw = n.label.lines().next().unwrap_or("");
         let title_w = svg_title_width(n, label_raw);
         let boundary_spans = gpui_flow::parse_rich_line(label_raw);
-        let boundary_svg_font = notes::svg_font_family(n.text_style.font, n.sketch);
-        let boundary_font_size = if notes::font_family(n) == "Kalam" {
-            17.0
+        let boundary_font = notes::font_family_for(n, doc_style);
+        let boundary_svg_font = notes::svg_font_family_for(n.text_style.font, n.sketch, doc_style);
+        let (boundary_font_size, _) = notes::shape_metrics(boundary_font);
+        let boundary_weight = if eff == VisualStyle::Clean {
+            600
+        } else if boundary_font == "Kalam" {
+            if matches!(eff, VisualStyle::Comic | VisualStyle::Marker) {
+                700
+            } else {
+                400
+            }
         } else {
-            13.0
+            600
         };
-        let plain_boundary = !gpui_flow::has_rich_markup(&n.label) && n.text_style.is_default();
+        let title_ink = match eff {
+            VisualStyle::Blueprint => 0xf0f8ff,
+            VisualStyle::Architectural => 0x24292f,
+            VisualStyle::Comic => 0x111827,
+            _ => 0x182230,
+        };
+        let dot_color = if eff == VisualStyle::Clean {
+            n.stroke_color
+        } else {
+            Some(stroke)
+        };
+        let plain_boundary = !gpui_flow::has_rich_markup(&n.label)
+            && n.text_style.is_default()
+            && eff == VisualStyle::Clean;
         let reflow_svg = |x: f32, center_y: f32| -> String {
             if fs.reflow == FrameReflow::None || fs.title == FrameTitleStyle::Hidden {
                 return String::new();
@@ -1425,11 +2170,17 @@ pub(crate) fn fragment_with_pages(
             let py = center_y - ph / 2.0;
             let tx = x + pw / 2.0;
             let ty = py + 11.5;
+            let (bg, border, fg) = match eff {
+                VisualStyle::Blueprint => ("#0f3a66", "#7cc0f5", "#9dd0f7"),
+                VisualStyle::Architectural => ("#f4f2ec", "#24292f", "#3f3f46"),
+                VisualStyle::Comic => ("#111827", "#111827", "#fffbec"),
+                _ => ("#e2e8f0", "#94a3b8", "#475569"),
+            };
             format!(
-                r##"<g data-detail="service" data-reflow="{key}"><rect x="{x:.1}" y="{py:.1}" width="{pw:.1}" height="{ph}" rx="8" fill="#e2e8f0" fill-opacity="0.65" stroke="#94a3b8" stroke-width="0.8"/><text x="{tx:.1}" y="{ty:.1}" text-anchor="middle" font-size="10" fill="#475569">{label}</text></g>"##
+                r##"<g data-detail="service" data-reflow="{key}"><rect x="{x:.1}" y="{py:.1}" width="{pw:.1}" height="{ph}" rx="8" fill="{bg}" fill-opacity="0.65" stroke="{border}" stroke-width="0.8"/><text x="{tx:.1}" y="{ty:.1}" text-anchor="middle" font-size="10" fill="{fg}">{label}</text></g>"##
             )
         };
-        let badge_dot = |y: f32| match n.stroke_color {
+        let badge_dot = |y: f32| match dot_color {
             Some(color) => {
                 format!(r##"<rect x="12" y="{y}" width="10" height="10" fill="#{color:06x}"/>"##)
             }
@@ -1437,7 +2188,7 @@ pub(crate) fn fragment_with_pages(
         };
         let title = match fs.title {
             FrameTitleStyle::Inline => {
-                let title_x = if n.stroke_color.is_some() { 29.0 } else { 12.0 };
+                let title_x = if dot_color.is_some() { 29.0 } else { 12.0 };
                 let badge = badge_dot(12.0);
                 let tag = reflow_svg(title_x + title_w + 8.0, 17.0);
                 let title_svg = if plain_boundary {
@@ -1455,38 +2206,53 @@ pub(crate) fn fragment_with_pages(
                             "start",
                             boundary_svg_font,
                             boundary_font_size,
-                            600,
+                            boundary_weight,
                             n.text_style.bold,
                             n.text_style.italic,
-                            0x182230,
-                            false,
+                            title_ink,
+                            eff == VisualStyle::Blueprint,
                             r#"data-detail="system""#,
                             n,
+                            eff,
                         )
                     )
                 };
                 format!("{title_svg}{tag}")
             }
             FrameTitleStyle::Banner => {
-                let band_fill = match n.stroke_color.or(n.fill_color) {
-                    Some(color) => format!(
-                        r##"<path d="M9 1H{}Q{} 1 {} 9V36H1V9Q1 1 9 1Z" fill="#{color:06x}" fill-opacity="0.15"/>"##,
+                let band_fill = match eff {
+                    VisualStyle::Blueprint => format!(
+                        r##"<path d="M9 1H{}Q{} 1 {} 9V36H1V9Q1 1 9 1Z" fill="#d9efff" fill-opacity="0.10"/>"##,
                         w - 9.,
                         w - 1.,
                         w - 1.
                     ),
-                    None => format!(
-                        r##"<path d="M9 1H{}Q{} 1 {} 9V36H1V9Q1 1 9 1Z" fill="#e2e8f0" fill-opacity="0.65"/>"##,
+                    VisualStyle::Comic => format!(
+                        r##"<path d="M9 1H{}Q{} 1 {} 9V36H1V9Q1 1 9 1Z" fill="#111827" fill-opacity="0.12"/>"##,
                         w - 9.,
                         w - 1.,
                         w - 1.
                     ),
+                    _ => match n.stroke_color.or(n.fill_color) {
+                        Some(color) => format!(
+                            r##"<path d="M9 1H{}Q{} 1 {} 9V36H1V9Q1 1 9 1Z" fill="#{color:06x}" fill-opacity="0.15"/>"##,
+                            w - 9.,
+                            w - 1.,
+                            w - 1.
+                        ),
+                        None => format!(
+                            r##"<path d="M9 1H{}Q{} 1 {} 9V36H1V9Q1 1 9 1Z" fill="#e2e8f0" fill-opacity="0.65"/>"##,
+                            w - 9.,
+                            w - 1.,
+                            w - 1.
+                        ),
+                    },
                 };
                 let divider = format!(
                     r##"<line x1="1" y1="36" x2="{}" y2="36" stroke="#{stroke:06x}" stroke-width="1" stroke-opacity="0.45"/>"##,
                     w - 1.
                 );
-                let title_x = if n.stroke_color.is_some() { 29.0 } else { 12.0 };
+                let title_x = if dot_color.is_some() { 29.0 } else { 12.0 };
                 let badge = badge_dot(12.0);
                 let tag = reflow_svg(title_x + title_w + 8.0, 18.0);
                 let title_svg = if plain_boundary {
@@ -1504,20 +2270,21 @@ pub(crate) fn fragment_with_pages(
                             "start",
                             boundary_svg_font,
                             boundary_font_size,
-                            600,
+                            boundary_weight,
                             n.text_style.bold,
                             n.text_style.italic,
-                            0x182230,
-                            false,
+                            title_ink,
+                            eff == VisualStyle::Blueprint,
                             r#"data-detail="system""#,
                             n,
+                            eff,
                         )
                     )
                 };
                 format!("{band_fill}{divider}{title_svg}{tag}")
             }
             FrameTitleStyle::Pill => {
-                let has_dot = n.stroke_color.is_some();
+                let has_dot = dot_color.is_some();
                 let text_x = if has_dot { 36.0 } else { 22.0 };
                 let tag_w = if fs.reflow != FrameReflow::None {
                     let len = reflow_label(fs.reflow).unwrap_or("").chars().count();
@@ -1527,7 +2294,7 @@ pub(crate) fn fragment_with_pages(
                 };
                 let tag_gap = if tag_w > 0.0 { 6.0 } else { 0.0 };
                 let pill_w = (text_x - 10.0) + title_w + tag_gap + tag_w + 12.0;
-                let dot = if let Some(color) = n.stroke_color {
+                let dot = if let Some(color) = dot_color {
                     format!(
                         r##"<rect x="22" y="14" width="8" height="8" rx="2" fill="#{color:06x}"/>"##
                     )
@@ -1548,28 +2315,39 @@ pub(crate) fn fragment_with_pages(
                         "middle",
                         boundary_svg_font,
                         boundary_font_size,
-                        600,
+                        boundary_weight,
                         n.text_style.bold,
                         n.text_style.italic,
-                        0x182230,
-                        false,
+                        title_ink,
+                        eff == VisualStyle::Blueprint,
                         r#"data-detail="system""#,
                         n,
+                        eff,
                     )
                 };
+                let pill_fill = match eff {
+                    VisualStyle::Blueprint => "#0f3a66",
+                    VisualStyle::Architectural => "#f4f2ec",
+                    VisualStyle::Comic => "#fffbec",
+                    _ => "#ffffff",
+                };
                 format!(
-                    r##"<rect x="10" y="6" width="{pill_w:.1}" height="24" rx="12" fill="#ffffff" stroke="#{stroke:06x}" stroke-width="1.2"/>{dot}{text_svg}{tag}"##
+                    r##"<rect x="10" y="6" width="{pill_w:.1}" height="24" rx="12" fill="{pill_fill}" stroke="#{stroke:06x}" stroke-width="1.2"/>{dot}{text_svg}{tag}"##
                 )
             }
             FrameTitleStyle::Hidden => String::new(),
         };
         format!("{bg}{frame}{title}")
     } else if k == "text" {
-        let ink = n.fill_color.unwrap_or(0x263752);
-        let lead = notes::leading(n);
-        let size = notes::size(n);
+        let ink = if eff == VisualStyle::Blueprint {
+            0xf0f8ff
+        } else {
+            n.fill_color.unwrap_or(0x263752)
+        };
+        let lead = notes::leading_for(n, doc_style);
+        let size = notes::size_for(n, doc_style);
         let plain_note = !gpui_flow::has_rich_markup(&n.label) && n.text_style.is_default();
-        if plain_note {
+        if plain_note && eff == VisualStyle::Clean {
             let lines = notes::lines(n);
             let first = (h - (lines.len() - 1) as f32 * lead) / 2. + size * 0.32;
             lines.into_iter().enumerate().map(|(i, line)| {
@@ -1580,7 +2358,7 @@ pub(crate) fn fragment_with_pages(
                 format!(r##"<text x="{cx}" y="{y}" font-size="{size}" fill="#{ink:06x}" xml:space="preserve" textLength="{width}" lengthAdjust="spacingAndGlyphs" data-detail="{tier}">{line}</text>"##)
             }).collect::<String>()
         } else {
-            let rows = notes::rich_lines(n);
+            let rows = notes::rich_lines_for(n, doc_style);
             let first = (h - rows.len().saturating_sub(1) as f32 * lead) / 2. + size * 0.32;
             let align = n.text_style.align;
             let (anchor, x) = match align {
@@ -1588,9 +2366,13 @@ pub(crate) fn fragment_with_pages(
                 TextAlign::Center => ("middle", cx),
                 TextAlign::Right => ("end", w - 8.),
             };
-            let svg_font = notes::svg_font_family(n.text_style.font, n.sketch);
-            let base_weight = if notes::font_family(n) == "Kalam" {
-                400
+            let svg_font = notes::svg_font_family_for(n.text_style.font, n.sketch, doc_style);
+            let base_weight = if notes::font_family_for(n, doc_style) == "Kalam" {
+                if matches!(eff, VisualStyle::Comic | VisualStyle::Marker) {
+                    700
+                } else {
+                    400
+                }
             } else {
                 600
             };
@@ -1615,29 +2397,46 @@ pub(crate) fn fragment_with_pages(
                         dark_bg,
                         &extra,
                         n,
+                        eff,
                     )
                 })
                 .collect::<String>()
         }
     } else if simple(k) {
-        let fill = n.fill_color.unwrap_or_else(|| color(k));
-        let ink = gpui_flow::readable_ink(fill);
-        let size = outline_size(n);
-        let outline = silhouette(
+        let base_fill = n.fill_color.unwrap_or_else(|| color(k));
+        let fill = styled_fill(base_fill, k, eff, false);
+        let ink = styled_ink(fill, eff);
+        let size = if eff == VisualStyle::Clean || eff == VisualStyle::Pencil {
+            outline_size(n)
+        } else {
+            (w.clamp(8., 4096.), h.clamp(8., 4096.))
+        };
+        let outline = silhouette_styled(
             k,
-            fill,
+            base_fill,
             n.sketch,
             &n.id,
             n.stroke_color,
             size,
             n.shape_style,
+            doc_style,
+            false,
         );
         let label_raw = n.label.lines().next().unwrap_or("");
         let spans = gpui_flow::parse_rich_line(label_raw);
-        let font = notes::font_family(n);
-        let font_size = (if font == "Kalam" { 17. } else { 13. }) * n.text_style.size.scale();
-        let svg_font = notes::svg_font_family(n.text_style.font, n.sketch);
-        let base_weight = if font == "Kalam" { 400 } else { 600 };
+        let font = notes::font_family_for(n, doc_style);
+        let (shape_size, _) = notes::shape_metrics(font);
+        let font_size = shape_size * n.text_style.size.scale();
+        let svg_font = notes::svg_font_family_for(n.text_style.font, n.sketch, doc_style);
+        let base_weight = if font == "Kalam" {
+            if matches!(eff, VisualStyle::Comic | VisualStyle::Marker) {
+                700
+            } else {
+                400
+            }
+        } else {
+            600
+        };
         let (anchor, tx) = match n.text_style.align {
             TextAlign::Left => ("start", 12.),
             TextAlign::Center => ("middle", cx),
@@ -1657,6 +2456,7 @@ pub(crate) fn fragment_with_pages(
             ink == 0xffffff,
             r#"data-detail="system""#,
             n,
+            eff,
         );
         format!(
             r##"<g transform="scale({} {})">{outline}</g>{title_svg}"##,
@@ -1671,7 +2471,8 @@ pub(crate) fn fragment_with_pages(
             h - 3.
         )
     } else {
-        let fill = n.fill_color.unwrap_or_else(|| color(k));
+        let base_fill = n.fill_color.unwrap_or_else(|| color(k));
+        let fill = styled_fill(base_fill, k, eff, false);
         let raw_title = n.label.lines().next().unwrap_or("");
         let raw_tech = n.label.lines().nth(1).unwrap_or("");
         let raw_desc = n.label.lines().nth(2).unwrap_or("");
@@ -1685,20 +2486,35 @@ pub(crate) fn fragment_with_pages(
         let det_cy = (if person { 55 } else { 44 }) - if has_desc { 7 } else { 0 };
         let det_sub_y = det_cy + 14;
         let det_desc_y = det_cy + 27;
-        let ink = gpui_flow::readable_ink(fill);
+        let ink = styled_ink(fill, eff);
+        let sub_ink = if eff == VisualStyle::Blueprint {
+            0x9dd0f7
+        } else {
+            ink
+        };
         let plain_c4 = !gpui_flow::has_rich_markup(&n.label) && n.text_style.is_default();
-        let font = notes::font_family(n);
+        let plain_clean = plain_c4 && eff == VisualStyle::Clean;
+        let font = notes::font_family_for(n, doc_style);
         let style_scale = n.text_style.size.scale();
-        let title_size = (if font == "Kalam" { 17. } else { 13. }) * style_scale;
-        let svg_font = notes::svg_font_family(n.text_style.font, n.sketch);
-        let base_weight = if font == "Kalam" { 400 } else { 600 };
+        let (shape_size, _) = notes::shape_metrics(font);
+        let title_size = shape_size * style_scale;
+        let svg_font = notes::svg_font_family_for(n.text_style.font, n.sketch, doc_style);
+        let base_weight = if font == "Kalam" {
+            if matches!(eff, VisualStyle::Comic | VisualStyle::Marker) {
+                700
+            } else {
+                400
+            }
+        } else {
+            600
+        };
         let dark_bg = ink == 0xffffff;
         let (anchor, tx) = match n.text_style.align {
             TextAlign::Left => ("start", 12.),
             TextAlign::Center => ("middle", 88.),
             TextAlign::Right => ("end", 164.),
         };
-        let title_svg = if plain_c4 {
+        let title_svg = if plain_clean {
             format!(
                 r##"<text x="88" y="{det_cy}" data-detail="system" data-y-system="{sys_cy}" data-y-service="{svc_cy}" data-y-detail="{det_cy}">{text}</text>"##
             )
@@ -1721,16 +2537,21 @@ pub(crate) fn fragment_with_pages(
                 dark_bg,
                 &extra,
                 n,
+                eff,
             )
         };
-        let sub_svg = if plain_c4 {
+        let sub_svg = if plain_clean {
             format!(
                 r##"<text x="88" y="{det_sub_y}" font-size="10" data-detail="service" data-y-service="{svc_sub_y}" data-y-detail="{det_sub_y}">{sub}</text>"##
             )
         } else {
             let spans = if raw_tech.is_empty() {
                 vec![RichSpan {
-                    text: title(k).to_owned(),
+                    text: if plain_c4 {
+                        caption(n)
+                    } else {
+                        title(k).to_owned()
+                    },
                     style: Default::default(),
                 }]
             } else {
@@ -1754,14 +2575,15 @@ pub(crate) fn fragment_with_pages(
                 400,
                 n.text_style.bold,
                 n.text_style.italic,
-                ink,
+                sub_ink,
                 dark_bg,
                 &extra,
                 n,
+                eff,
             )
         };
         let desc_svg = if has_desc {
-            if plain_c4 {
+            if plain_clean {
                 format!(
                     r##"<text x="88" y="{det_desc_y}" font-size="10" data-detail="detail">{description}</text>"##
                 )
@@ -1777,35 +2599,58 @@ pub(crate) fn fragment_with_pages(
                     400,
                     n.text_style.bold,
                     n.text_style.italic,
-                    ink,
+                    sub_ink,
                     dark_bg,
                     r#"data-detail="detail""#,
                     n,
+                    eff,
                 )
             }
         } else {
             String::new()
         };
-        format!(
-            r##"<g transform="scale({} {})" fill="#{ink:06x}">{}{title_svg}{sub_svg}{desc_svg}</g>"##,
-            w / 176.,
-            h / 88.,
-            silhouette(
+        if eff == VisualStyle::Clean || eff == VisualStyle::Pencil {
+            format!(
+                r##"<g transform="scale({} {})" fill="#{ink:06x}">{}{title_svg}{sub_svg}{desc_svg}</g>"##,
+                w / 176.,
+                h / 88.,
+                silhouette(
+                    k,
+                    base_fill,
+                    eff == VisualStyle::Pencil,
+                    &n.id,
+                    n.stroke_color,
+                    (176., 88.),
+                    n.shape_style
+                ),
+            )
+        } else {
+            let outline = silhouette_styled(
                 k,
-                fill,
+                base_fill,
                 n.sketch,
                 &n.id,
                 n.stroke_color,
-                (176., 88.),
-                n.shape_style
-            ),
-        )
+                (w.clamp(8., 4096.), h.clamp(8., 4096.)),
+                n.shape_style,
+                doc_style,
+                false,
+            );
+            format!(
+                r##"{outline}<g transform="scale({} {})" fill="#{ink:06x}">{title_svg}{sub_svg}{desc_svg}</g>"##,
+                w / 176.,
+                h / 88.,
+            )
+        }
     };
     let link = link_svg(n, w, h, k, page_names);
-    let font = if n.sketch && !lib.contains_key(k) {
-        r#" font-family="Kalam, Chalkboard SE, cursive" font-size="17""#
+    let font = if !lib.contains_key(k) && (n.sketch || eff != VisualStyle::Clean) {
+        format!(
+            r#" font-family="{}" font-size="17""#,
+            notes::svg_font_family_for(n.text_style.font, n.sketch, doc_style)
+        )
     } else {
-        ""
+        String::new()
     };
     let (lx, ly) = if k == "Boundary" {
         if n.collapsed {
@@ -2266,5 +3111,100 @@ mod tests {
         let plain_svg = fragment(&plain, &lib);
         assert!(plain_svg.contains(r#"data-detail="system">Receive</text>"#));
         assert!(!plain_svg.contains("<tspan"));
+    }
+
+    #[test]
+    fn visual_styles_render_distinct_svg_with_expected_style_signatures() {
+        use super::fragment_with_pages_styled;
+        use gpui_flow::VisualStyle;
+        let lib = Library::new();
+        let shape = card("step", "Receive", "rectangle").size(200., 96.);
+        let note = card("note", "Calls `POST /orders`", "text").size(220., 44.);
+        let frame = boundary(FrameStyle::default());
+        let render = |n: &FlowNode, style| fragment_with_pages_styled(n, &lib, 0, 0, None, style);
+        let clean = render(&shape, VisualStyle::Clean);
+        let pencil = render(&shape, VisualStyle::Pencil);
+        let marker = render(&shape, VisualStyle::Marker);
+        let notebook = render(&shape, VisualStyle::Notebook);
+        let blueprint = render(&shape, VisualStyle::Blueprint);
+        let architectural = render(&shape, VisualStyle::Architectural);
+        let comic = render(&shape, VisualStyle::Comic);
+        let all = [
+            &clean,
+            &pencil,
+            &marker,
+            &notebook,
+            &blueprint,
+            &architectural,
+            &comic,
+        ];
+        for (i, a) in all.iter().enumerate() {
+            for (j, b) in all.iter().enumerate() {
+                if i != j {
+                    assert_ne!(a, b, "styles {i} and {j} must differ");
+                }
+            }
+        }
+
+        assert!(pencil.contains("Kalam"));
+        assert!(pencil.contains("stroke-linecap=\"round\""));
+
+        assert!(marker.contains(r#"opacity="0.18""#));
+        assert!(marker.contains(r#"stroke-width="2.75""#));
+        assert!(marker.contains("Kalam"));
+        assert!(!marker.contains(r#"stroke-opacity="0.28""#));
+
+        assert!(notebook.contains("Kalam"));
+        assert!(notebook.contains(r##"stroke="#24488a""##));
+        assert!(notebook.contains(r#"stroke-opacity="0.16""#));
+
+        assert!(blueprint.contains(r##"fill="#f0f8ff""##));
+        assert!(blueprint.contains("JetBrains Mono"));
+        assert!(
+            blueprint.contains(r##"stroke="#7cc0f5" stroke-width="0.75" stroke-opacity="0.65""##)
+        );
+        assert!(blueprint.contains(r##"stroke="#d9efff" stroke-width="1.5""##));
+
+        assert!(architectural.contains("JetBrains Mono"));
+        assert!(architectural.contains(r##"stroke="#24292f" stroke-width="1.25""##));
+        assert!(architectural.contains(r#"stroke-width="0.85" stroke-opacity="0.55""#));
+        assert!(!architectural.contains("#dceaff"));
+
+        assert!(comic.contains("Kalam"));
+        assert!(comic.contains(r##"fill="#111827""##));
+        assert!(comic.contains(r##"stroke="#111827" stroke-width="2.6""##));
+        assert!(comic.contains("translate(4 4)"));
+
+        let blueprint_note = render(&note, VisualStyle::Blueprint);
+        assert!(blueprint_note.contains(r##"fill="#f0f8ff""##));
+        assert!(blueprint_note.contains("JetBrains Mono"));
+        assert!(blueprint_note.contains(r##"fill="#7cc0f5" fill-opacity="0.22""##));
+
+        let notebook_note = render(&note, VisualStyle::Notebook);
+        assert!(notebook_note.contains("Kalam"));
+        let comic_note = render(&note, VisualStyle::Comic);
+        assert!(comic_note.contains("Kalam"));
+        assert!(comic_note.contains(r#"font-weight="700""#));
+
+        let blueprint_frame = render(&frame, VisualStyle::Blueprint);
+        assert!(blueprint_frame.contains(r##"stroke="#b8e0ff" stroke-width="1.5""##));
+        assert!(
+            blueprint_frame
+                .contains(r##"stroke="#6eb6eb" stroke-width="0.75" stroke-dasharray="4 3""##)
+        );
+        assert!(blueprint_frame.contains("#0f3a66"));
+        assert!(blueprint_frame.contains(r##"fill="#f0f8ff""##));
+        assert!(blueprint_frame.contains("JetBrains Mono"));
+
+        let architectural_frame = render(&frame, VisualStyle::Architectural);
+        assert!(architectural_frame.contains("JetBrains Mono"));
+        assert!(architectural_frame.contains(r##"stroke="#24292f" stroke-width="1.25""##));
+        assert!(architectural_frame.contains(r#"stroke-width="0.85" stroke-opacity="0.55""#));
+
+        let comic_frame = render(&frame, VisualStyle::Comic);
+        assert!(comic_frame.contains("Kalam"));
+        assert!(comic_frame.contains(r##"stroke="#111827" stroke-width="2.5""##));
+        assert!(comic_frame.contains(r##"fill="#111827""##));
+        assert!(comic_frame.contains(r#"font-weight="700""#));
     }
 }

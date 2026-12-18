@@ -171,7 +171,7 @@ pub(crate) fn append_link(
     id: SharedString,
     arrow: bool,
 ) -> bool {
-    let sketch = sketch::active(s);
+    let sketch = s.style == gpui_flow::VisualStyle::Clean && sketch::active(s);
     let count = s.edges.len();
     s.add_edge_from_connection(connection, id);
     let Some(e) = s.edges.get_mut(count) else {
@@ -565,13 +565,53 @@ impl Architecture {
         })
         .into_any_element()
     }
+    pub(super) fn style_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        use gpui_flow::VisualStyle;
+        let style = self.active_style(cx);
+        let interactive = self.core.state.read(cx).interactive;
+        let owner = cx.weak_entity();
+        let label = if style.is_default() {
+            "Style"
+        } else {
+            match style {
+                VisualStyle::Architectural => "Arch",
+                _ => style.label(),
+            }
+        };
+        let trigger = action::toolbar_button(
+            "arch-style",
+            IconName::Palette,
+            "Switch visual style · ⇧Y",
+            (action::Intent::Neutral, false),
+            cx,
+        )
+        .latched(!style.is_default())
+        .dropdown_caret(true)
+        .label(label);
+        anchored::dropdown_menu(trigger, move |menu, _, _| {
+            let mut menu = menu;
+            for item in VisualStyle::ALL {
+                let owner = owner.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(item.label())
+                        .checked(style == item)
+                        .disabled(!interactive)
+                        .on_click(move |_, _, cx| {
+                            let _ = owner.update(cx, |s, cx| s.set_visual_style(item, cx));
+                        }),
+                );
+            }
+            menu
+        })
+        .into_any_element()
+    }
     pub(super) fn sketch_on(&self, cx: &App) -> bool {
         let s = self.core.state.read(cx);
-        if s.nodes.is_empty() {
-            self.empty_sketch
-        } else {
-            sketch::active(s)
+        if !self.empty_sketch && s.nodes.is_empty() {
+            return false;
         }
+        s.style == gpui_flow::VisualStyle::Clean
+            && s.active_visual_style() == gpui_flow::VisualStyle::Pencil
     }
     pub(super) fn start_text(
         &mut self,
@@ -600,9 +640,13 @@ impl Architecture {
             .screen_to_flow(pos.x.as_f32() - x, pos.y.as_f32() - y)
     }
     pub(super) fn preview(&self, a: FlowPoint, b: FlowPoint, cx: &App) -> AnyElement {
-        let (viewport, detail) = {
+        let (viewport, detail, doc_style) = {
             let state = self.core.state.read(cx);
-            (state.viewport, state.detail_level())
+            (
+                state.viewport,
+                state.detail_level(),
+                state.active_visual_style(),
+            )
         };
         if self.tool == "eraser" {
             let path = self.pen.clone();
@@ -664,6 +708,7 @@ impl Architecture {
                     0,
                     None,
                     None,
+                    doc_style,
                     cx,
                 ))
                 .into_any_element();
@@ -715,6 +760,7 @@ impl Architecture {
                 0,
                 None,
                 None,
+                doc_style,
                 cx,
             ))
             .into_any_element()
@@ -771,6 +817,7 @@ impl Architecture {
                     let (w, h) = n.dimensions();
                     let z = state.viewport.zoom;
                     let detail = state.detail_level();
+                    let doc_style = state.active_visual_style();
                     let child_count = if formats::kind(n) == "Boundary" {
                         paint::boundary_child_count(&state.nodes, n.id.as_str())
                     } else {
@@ -792,6 +839,7 @@ impl Architecture {
                                 0,
                                 None,
                                 None,
+                                doc_style,
                                 cx,
                             )),
                     )
@@ -926,12 +974,11 @@ impl Architecture {
                             return;
                         }
                         let pen = s.pen.clone();
-                        let empty_sketch = s.empty_sketch;
+                        let sketch_on = s.sketch_on(cx);
                         s.edit(cx, |st| {
                             place(
                                 st,
-                                ink::stroke(&st.unique_id("stroke"), tool, &pen)
-                                    .sketch(empty_sketch),
+                                ink::stroke(&st.unique_id("stroke"), tool, &pen).sketch(sketch_on),
                             )
                         });
                     } else if tool == "text" {
@@ -939,9 +986,10 @@ impl Architecture {
                         return;
                     } else {
                         let (p, width, height) = bounds(a, b, tool);
+                        let sketch_on = s.sketch_on(cx);
                         let mut n = card(&s.core.state.read(cx).unique_id("shape"), "", tool)
                             .size(width, height)
-                            .sketch(s.empty_sketch);
+                            .sketch(sketch_on);
                         n.position = p;
                         s.edit(cx, |st| place_shape(st, n, e.modifiers.alt));
                     }
@@ -1012,7 +1060,7 @@ pub(super) fn context(
                     "",
                     Box::new(|s| {
                         let frame = card(&s.unique_id("group"), "Boundary", "Boundary")
-                            .sketch(sketch::active(s));
+                            .sketch(s.style == gpui_flow::VisualStyle::Clean && sketch::active(s));
                         s.group_selected(frame);
                     }),
                 ))
