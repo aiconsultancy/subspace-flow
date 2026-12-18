@@ -31,7 +31,7 @@ pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     result
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Document {
     version: u32,
@@ -330,6 +330,11 @@ fn validate_node(node: &FlowNode) -> Result<(), String> {
             gpui_flow::MIN_FRAME_GAP,
             gpui_flow::MAX_FRAME_GAP
         ));
+    }
+    if let Some(page_id) = &node.link_page
+        && !gpui_flow::is_valid_page_id(page_id)
+    {
+        return Err("Invalid linked page ID".into());
     }
     if node.handles.len() > gpui_flow::MAX_NODE_HANDLES {
         return Err(format!(
@@ -837,5 +842,36 @@ id"
             .map(|i| source(&format!("p{i}")))
             .collect();
         assert!(node_with(at_cap).is_ok());
+    }
+
+    #[test]
+    fn linked_page_references_are_optional_round_trip_and_validated() {
+        let plain = FlowNode::new("plain", 0., 0.);
+        let bytes = Document::new(vec![plain], vec![], Viewport::default())
+            .encode()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(json["nodes"][0].get("link_page").is_none());
+
+        let linked = FlowNode::new("linked", 0., 0.).link_page("page-2");
+        let bytes = Document::new(vec![linked], vec![], Viewport::default())
+            .encode()
+            .unwrap();
+        let restored = Document::decode(&bytes).unwrap();
+        assert_eq!(restored.nodes[0].link_page.as_deref(), Some("page-2"));
+
+        let invalid = FlowNode::new("bad", 0., 0.).link_page("bad page!");
+        assert!(
+            Document::new(vec![invalid], vec![], Viewport::default())
+                .encode()
+                .is_err()
+        );
+        let too_long =
+            FlowNode::new("long", 0., 0.).link_page("p".repeat(gpui_flow::MAX_PAGE_ID_LEN + 1));
+        assert!(
+            Document::new(vec![too_long], vec![], Viewport::default())
+                .encode()
+                .is_err()
+        );
     }
 }

@@ -377,12 +377,14 @@ fn editable_drawing_embeds_custom_svg_without_external_files() {
     let svg = paint::svg(&state, &library).unwrap();
     roxmltree::Document::parse(&svg).unwrap();
     std::fs::write(&path, &svg).unwrap();
-    let super::files::Opened::Drawing(copy, embedded, None) =
+    let super::files::Opened::Drawing(decoded, None) =
         super::files::open_path(&path, false).unwrap()
     else {
         panic!("expected editable SVG")
     };
     std::fs::remove_file(path).unwrap();
+    let copy = decoded.graph;
+    let embedded = decoded.assets;
     assert!(embedded.contains_key(kind(&copy.nodes[0])));
     assert!(svg.contains("data:image/png;base64,"));
     assert!(svg.contains("Custom &amp; &lt;shape&gt;"));

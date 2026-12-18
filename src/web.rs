@@ -179,6 +179,9 @@ impl Server {
         if diagram.revision != layout.revision {
             return Ok(error(409, "This file changed. Reload before editing."));
         }
+        if !save && layout.page_action.is_some() {
+            return Err("Page actions require saving".into());
+        }
         let insert = layout.insert.take();
         let erase = layout.erase.clone();
         let probes = usize::from(insert.is_some())
@@ -242,14 +245,25 @@ impl Server {
             || !layout.frames.is_empty()
             || !layout.reflow_frames.is_empty()
             || !layout.ports.is_empty()
+            || !layout.link_pages.is_empty()
             || layout.layout_constraints.is_some();
+        let page_action = layout.page_action.take();
         let layout_preview = layout.layout_preview.take();
-        let preview_only = layout_preview.is_some() && !layout.has_edits();
-        let mut painted = if preview_only {
+        let has_layout_edits = layout.has_edits();
+        let preview_only = layout_preview.is_some() && !has_layout_edits;
+        let mut painted = if preview_only || (page_action.is_some() && !has_layout_edits) {
             Vec::new()
         } else {
             diagram.apply_layout(layout)?
         };
+        let mut page_action_result: Option<(bool, Option<String>)> = None;
+        if let Some(action) = page_action {
+            let (switched, created) = diagram.apply_page_action(action)?;
+            if switched {
+                painted.clear();
+            }
+            page_action_result = Some((switched, created));
+        }
         let mut layout_preview_response = None;
         if let Some(probe) = layout_preview {
             let (preview_painted, preview_json) = diagram.preview_layout(probe)?;
@@ -310,12 +324,20 @@ impl Server {
             if history.revision != diagram.revision {
                 history.removed.clear();
             }
+            diagram.revision = revision.clone();
             history.revision = revision.clone();
-            for edge in &diagram.state.edges {
-                history.removed.remove(edge.id.as_ref());
-            }
-            for edge in removed {
-                history.removed.insert(edge.id.to_string(), edge);
+            let switched = page_action_result
+                .as_ref()
+                .is_some_and(|(switched, _)| *switched);
+            if switched {
+                history.removed.clear();
+            } else {
+                for edge in &diagram.state.edges {
+                    history.removed.remove(edge.id.as_ref());
+                }
+                for edge in removed {
+                    history.removed.insert(edge.id.to_string(), edge);
+                }
             }
             revision
         } else {
@@ -351,6 +373,16 @@ impl Server {
         if has_visibility {
             response["visibility"] = scene::visibility(&diagram);
         }
+        if let Some((switched, created)) = page_action_result {
+            response["pages"] = scene::pages_json(&diagram);
+            response["activePage"] = json!(diagram.active_page);
+            if let Some(id) = created {
+                response["createdPageId"] = json!(id);
+            }
+            if switched {
+                response["scene"] = scene::describe(&diagram, &name);
+            }
+        }
         Ok(json_reply(200, response))
     }
 }
@@ -366,7 +398,7 @@ enum Operation {
 mod tests {
     use super::*;
     use crate::spaces::architecture::{
-        formats::{Drawing, card},
+        formats::{self, Drawing, DrawingPage, card},
         stencils::Library,
     };
     use gpui_flow::{FlowEdge, FlowPoint, FlowState, MarkerType};
@@ -515,5 +547,207 @@ mod tests {
             assert!(preset["label"].as_str().is_some());
             assert!(preset["summary"].as_str().is_some());
         }
+    }
+
+    fn reply_json(reply: Reply) -> Value {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let body = runtime.block_on(async {
+            http_body_util::BodyExt::collect(reply.into_body())
+                .await
+                .unwrap()
+                .to_bytes()
+        });
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    #[test]
+    fn linked_pages_page_actions_and_scene_contract_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pages-web.json");
+        let lib = Library::new();
+        let page1_state = FlowState::new(vec![card("a", "Overview", "rectangle")], vec![]);
+        let page2_state = FlowState::new(vec![card("b", "Details", "diamond")], vec![]);
+        let pages = vec![
+            DrawingPage {
+                id: formats::DEFAULT_PAGE_ID.to_owned(),
+                name: formats::DEFAULT_PAGE_NAME.to_owned(),
+                graph: formats::document(&page1_state),
+            },
+            DrawingPage {
+                id: "page-2".to_owned(),
+                name: "Details".to_owned(),
+                graph: formats::document(&page2_state),
+            },
+        ];
+        let saved = Drawing::snapshot_pages(&page1_state, &lib, &pages, formats::DEFAULT_PAGE_ID);
+        let original = saved.encode().unwrap();
+        std::fs::write(&path, &original).unwrap();
+        let server = Server {
+            host: String::new(),
+            board: Board::Architecture,
+            path: path.clone(),
+            history: Default::default(),
+        };
+        let load = || Diagram::load(Board::Architecture, &path).unwrap();
+
+        let diagram = load();
+        let scene = crate::web::scene::describe(&diagram, "draw");
+        assert_eq!(scene["activePage"], json!("page-1"));
+        assert_eq!(scene["maxPages"], json!(gpui_flow::MAX_PAGES));
+        assert_eq!(scene["pages"][0]["id"], json!("page-1"));
+        assert_eq!(scene["pages"][1]["name"], json!("Details"));
+        assert_eq!(scene["pages"][0]["nodeCount"], json!(1));
+        assert_eq!(scene["nodes"][0]["linkPage"], Value::Null);
+        assert_eq!(scene["nodes"][0]["linkEditable"], json!(true));
+
+        let mut locked = load();
+        locked.state.nodes[0].locked = true;
+        let locked_scene = crate::web::scene::describe(&locked, "draw");
+        assert_eq!(locked_scene["nodes"][0]["linkEditable"], json!(false));
+        assert_eq!(
+            crate::web::scene::visibility(&locked)["a"]["linkEditable"],
+            json!(false)
+        );
+
+        let edit = |mut body: Value| {
+            body["revision"] = json!(load().revision);
+            body["positions"] = json!({});
+            serde_json::from_value::<Layout>(body).unwrap()
+        };
+
+        let preview = reply_json(
+            server
+                .clone()
+                .apply(Operation::Preview(edit(
+                    json!({"link_pages":{"a":"page-2"}}),
+                )))
+                .unwrap(),
+        );
+        assert_eq!(preview["visibility"]["a"]["linkPage"], json!("page-2"));
+        assert_eq!(preview["visibility"]["a"]["linkEditable"], json!(true));
+        assert!(
+            preview["symbols"]["a"]
+                .as_str()
+                .unwrap()
+                .contains(r#"data-link-page="page-2""#)
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+        let error = server
+            .clone()
+            .apply(Operation::Preview(edit(
+                json!({"page_action":{"kind":"add","name":"Nope"}}),
+            )))
+            .unwrap_err();
+        assert_eq!(error, "Page actions require saving");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+        assert!(
+            server
+                .clone()
+                .apply(Operation::Preview(edit(
+                    json!({"link_pages":{"a":"missing"}}),
+                )))
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+        let saved_reply = reply_json(
+            server
+                .clone()
+                .apply(Operation::Save(edit(json!({"link_pages":{"a":"page-2"}}))))
+                .unwrap(),
+        );
+        assert_eq!(saved_reply["visibility"]["a"]["linkPage"], json!("page-2"));
+        assert_eq!(load().state.nodes[0].link_page.as_deref(), Some("page-2"));
+
+        let add_reply = reply_json(
+            server
+                .clone()
+                .apply(Operation::Save(edit(json!({
+                    "page_action": {
+                        "kind": "add",
+                        "name": "Next step",
+                        "link_node": "a",
+                        "switch": true
+                    }
+                }))))
+                .unwrap(),
+        );
+        assert_eq!(add_reply["pages"].as_array().unwrap().len(), 3);
+        assert_eq!(add_reply["activePage"], json!("page-3"));
+        assert_eq!(add_reply["createdPageId"], json!("page-3"));
+        assert_eq!(add_reply["scene"]["activePage"], json!("page-3"));
+        assert_eq!(add_reply["scene"]["revision"], add_reply["revision"]);
+        assert_eq!(add_reply["scene"]["pages"].as_array().unwrap().len(), 3);
+        assert!(add_reply["scene"]["nodes"].as_array().unwrap().is_empty());
+        let reloaded = load();
+        assert_eq!(reloaded.active_page, "page-3");
+        let page1 = reloaded
+            .pages
+            .iter()
+            .find(|page| page.id == "page-1")
+            .unwrap();
+        assert_eq!(page1.graph.nodes[0].link_page.as_deref(), Some("page-3"));
+        assert!(server.history.lock().unwrap().removed.is_empty());
+
+        let switch_reply = reply_json(
+            server
+                .clone()
+                .apply(Operation::Save(edit(json!({
+                    "page_action": {"kind": "switch", "page_id": "page-1"}
+                }))))
+                .unwrap(),
+        );
+        assert_eq!(switch_reply["activePage"], json!("page-1"));
+        assert_eq!(switch_reply["scene"]["revision"], switch_reply["revision"]);
+        assert_eq!(switch_reply["scene"]["nodes"][0]["id"], json!("a"));
+        assert_eq!(
+            switch_reply["scene"]["nodes"][0]["linkPage"],
+            json!("page-3")
+        );
+
+        let rename_reply = reply_json(
+            server
+                .clone()
+                .apply(Operation::Save(edit(json!({
+                    "page_action": {"kind": "rename", "page_id": "page-3", "name": "Renamed"}
+                }))))
+                .unwrap(),
+        );
+        assert!(
+            rename_reply["pages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|page| page["id"] == "page-3" && page["name"] == "Renamed")
+        );
+        assert!(rename_reply.get("scene").is_none());
+
+        let reorder_reply = reply_json(
+            server
+                .clone()
+                .apply(Operation::Save(edit(json!({
+                    "page_action": {"kind": "reorder", "order": ["page-1", "page-3", "page-2"]}
+                }))))
+                .unwrap(),
+        );
+        assert_eq!(reorder_reply["pages"][1]["id"], json!("page-3"));
+
+        let delete_reply = reply_json(
+            server
+                .clone()
+                .apply(Operation::Save(edit(json!({
+                    "page_action": {"kind": "delete", "page_id": "page-3"}
+                }))))
+                .unwrap(),
+        );
+        assert_eq!(delete_reply["pages"].as_array().unwrap().len(), 2);
+        assert!(delete_reply.get("scene").is_none());
+        let reloaded = load();
+        assert_eq!(reloaded.pages.len(), 2);
+        assert!(reloaded.state.nodes[0].link_page.is_none());
     }
 }

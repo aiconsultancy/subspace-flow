@@ -663,6 +663,7 @@ impl Architecture {
                     0,
                     0,
                     None,
+                    None,
                     cx,
                 ))
                 .into_any_element();
@@ -712,6 +713,7 @@ impl Architecture {
                 detail,
                 0,
                 0,
+                None,
                 None,
                 cx,
             ))
@@ -788,6 +790,7 @@ impl Architecture {
                                 detail,
                                 child_count,
                                 0,
+                                None,
                                 None,
                                 cx,
                             )),

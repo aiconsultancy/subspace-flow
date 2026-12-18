@@ -17,6 +17,7 @@ pub(crate) mod mcp;
 #[cfg(test)]
 mod mcp_evaluation;
 pub(crate) mod notes;
+mod pages;
 pub(crate) mod paint;
 pub(crate) mod palette;
 mod recent;
@@ -45,7 +46,7 @@ use gpui_kit::{
     },
     *,
 };
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use stencils::Library;
 use subspace_framework::dashboard::{Dashboard, DashboardEvent, KeyHelp, settings::BoardSettings};
 use subspace_framework::lucide::IconName;
@@ -135,6 +136,15 @@ pub struct Architecture {
     focus: bool,
     dock_revealed: bool,
     focus_panels: Option<(bool, bool)>,
+    doc_pages: Vec<formats::DrawingPage>,
+    active_page_id: String,
+    page_histories: HashMap<String, gpui_flow::PageHistory>,
+    nav_back: Vec<pages::NavEntry>,
+    nav_forward: Vec<pages::NavEntry>,
+    breadcrumbs: Vec<String>,
+    pages_open: bool,
+    page_input: Entity<InputState>,
+    renaming_page: Option<String>,
 }
 
 #[derive(Clone)]
@@ -325,6 +335,8 @@ impl Architecture {
         if on {
             self.views_open = false;
             self.renaming_bookmark = None;
+            self.pages_open = false;
+            self.renaming_page = None;
             self.layers_open = false;
             self.layers_needs_focus = false;
             self.focus_panels = Some((self.show_library, self.properties));
@@ -422,6 +434,18 @@ impl Architecture {
         self.views_open = false;
         self.renaming_bookmark = None;
         self.port_renaming = None;
+        self.pages_open = false;
+        self.renaming_page = None;
+        self.doc_pages = vec![formats::DrawingPage {
+            id: formats::DEFAULT_PAGE_ID.to_owned(),
+            name: formats::DEFAULT_PAGE_NAME.to_owned(),
+            graph: formats::empty_page_document(),
+        }];
+        self.active_page_id = formats::DEFAULT_PAGE_ID.to_owned();
+        self.page_histories.clear();
+        self.nav_back.clear();
+        self.nav_forward.clear();
+        self.breadcrumbs = vec![self.active_page_id.clone()];
         self.clear_find_state(cx);
         self.clear_layers_state(cx);
         self.library.borrow_mut().extend(assets);
@@ -1327,6 +1351,11 @@ impl Render for Architecture {
                     s.renaming_bookmark = None;
                     cx.notify();
                 }
+                if s.pages_open {
+                    s.pages_open = false;
+                    s.renaming_page = None;
+                    cx.notify();
+                }
                 // Only a press on empty graph space starts a marquee.
                 if e.click_count == 2
                     && e.modifiers == Modifiers::default()
@@ -1480,6 +1509,51 @@ impl Render for Architecture {
                 cx.stop_propagation();
                 return;
             }
+            let no_text_input = this.editing.is_none()
+                && this.slash.is_none()
+                && !this.search.focus_handle(cx).is_focused(w)
+                && !this.page_input.focus_handle(cx).is_focused(w)
+                && !this.bookmark_input.focus_handle(cx).is_focused(w)
+                && !this.port_input.focus_handle(cx).is_focused(w)
+                && !this.find_input.focus_handle(cx).is_focused(w)
+                && !this.layers_input.focus_handle(cx).is_focused(w)
+                && !this.slash_input.focus_handle(cx).is_focused(w);
+            if no_text_input && !key.modifiers.shift && !key.modifiers.control {
+                let back = (key.modifiers.platform && !key.modifiers.alt && key.key == "[")
+                    || (key.modifiers.alt && !key.modifiers.platform && key.key == "left");
+                let forward = (key.modifiers.platform && !key.modifiers.alt && key.key == "]")
+                    || (key.modifiers.alt && !key.modifiers.platform && key.key == "right");
+                let drill = key.modifiers.platform && !key.modifiers.alt && key.key == "down";
+                let up = key.modifiers.platform && !key.modifiers.alt && key.key == "up";
+                if back {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        this.navigate_back(Some(w), cx);
+                    }
+                    return;
+                }
+                if forward {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        this.navigate_forward(Some(w), cx);
+                    }
+                    return;
+                }
+                if drill && this.selected_link_target(cx).is_some() {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        this.drill_selected(Some(w), cx);
+                    }
+                    return;
+                }
+                if up && this.breadcrumbs.len() >= 2 {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        this.navigate_up(Some(w), cx);
+                    }
+                    return;
+                }
+            }
             if key.modifiers.platform
                 && !key.modifiers.alt
                 && !key.modifiers.shift
@@ -1568,6 +1642,23 @@ impl Render for Architecture {
                         cx.stop_propagation();
                     }
                     _ => {}
+                }
+                return;
+            }
+            if this.pages_open {
+                if key.key == "escape" {
+                    if this.renaming_page.is_some() {
+                        this.renaming_page = None;
+                        this.page_input
+                            .update(cx, |input, cx| input.set_value("", w, cx));
+                        cx.notify();
+                    } else {
+                        this.close_pages(w, cx);
+                    }
+                    cx.stop_propagation();
+                } else if key.key == "enter" {
+                    this.commit_page_input(w, cx);
+                    cx.stop_propagation();
                 }
                 return;
             }
@@ -1901,6 +1992,7 @@ impl Render for Architecture {
         }))
         .when_some(self.inline_editor(cx), |el, editor| el.child(editor))
         .when_some(self.slash_palette(cx), |el, palette| el.child(palette))
+        .when_some(self.breadcrumb_bar(cx), |el, bar| el.child(bar))
         .when_some(self.views_hud(cx), |el, hud| el.child(hud))
         .child(self.find_overlay(cx))
         .child(self.layers_overlay(cx))
@@ -1998,6 +2090,23 @@ impl Render for Architecture {
                         return;
                     }
                 }
+                if s.page_input.focus_handle(cx).is_focused(w) {
+                    if k.key == "enter"
+                        && !k.modifiers.platform
+                        && !k.modifiers.alt
+                        && !k.modifiers.control
+                    {
+                        cx.stop_propagation();
+                        if !e.is_held {
+                            s.commit_page_input(w, cx);
+                        }
+                        return;
+                    } else if k.key == "escape" {
+                        cx.stop_propagation();
+                        s.cancel_page_input(w, cx);
+                        return;
+                    }
+                }
                 if k.modifiers.platform && !k.modifiers.alt && !k.modifiers.control && k.key == "s"
                 {
                     cx.stop_propagation();
@@ -2086,8 +2195,12 @@ impl Dashboard for Architecture {
                         }) {
                             return div().size_full().into_any_element();
                         }
-                        let (zoom, detail, child_count, proxy_count) = {
+                        let (zoom, detail, child_count, proxy_count, page_names) = {
                             let s = state.read(cx);
+                            let page_names = owner
+                                .upgrade()
+                                .map(|editor| editor.read(cx).page_names())
+                                .unwrap_or_default();
                             let boundary = formats::kind(n) == "Boundary";
                             (
                                 s.viewport.zoom,
@@ -2102,7 +2215,22 @@ impl Dashboard for Architecture {
                                 } else {
                                     0
                                 },
+                                page_names,
                             )
+                        };
+                        let drill_owner = owner.clone();
+                        let links = paint::LinkContext {
+                            page_names,
+                            on_drill: Rc::new(move |page_id, w, cx| {
+                                let _ = drill_owner.update(cx, |s, cx| {
+                                    s.switch_page(
+                                        page_id.as_ref(),
+                                        pages::NavMode::Drill,
+                                        Some(w),
+                                        cx,
+                                    );
+                                });
+                            }),
                         };
                         div()
                             .size_full()
@@ -2114,6 +2242,7 @@ impl Dashboard for Architecture {
                                 child_count,
                                 proxy_count,
                                 Some(state.clone()),
+                                Some(&links),
                                 cx,
                             ))
                             .on_mouse_down(MouseButton::Left, move |e, w, cx| {
@@ -2230,6 +2359,13 @@ impl Dashboard for Architecture {
             }
         })
         .detach();
+        let page_input = cx.new(|cx| InputState::new(window, cx).placeholder("New page name…"));
+        cx.subscribe_in(&page_input, window, |s, _, event: &InputEvent, w, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                s.commit_page_input(w, cx);
+            }
+        })
+        .detach();
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search AWS, Azure, SQL…"));
         cx.subscribe(&search, |s, _, event: &InputEvent, cx| {
@@ -2246,7 +2382,8 @@ impl Dashboard for Architecture {
                     .layout_preview
                     .as_ref()
                     .map(|session| session.baseline_nodes.as_slice());
-                s.file.refresh_with_nodes(state, preview);
+                s.file
+                    .refresh_with_nodes(state, preview, &s.doc_pages, &s.active_page_id);
             }
             s.queue_recovery(cx);
             cx.notify();
@@ -2314,6 +2451,19 @@ impl Dashboard for Architecture {
             focus: false,
             dock_revealed: false,
             focus_panels: None,
+            doc_pages: vec![formats::DrawingPage {
+                id: formats::DEFAULT_PAGE_ID.to_owned(),
+                name: formats::DEFAULT_PAGE_NAME.to_owned(),
+                graph: formats::empty_page_document(),
+            }],
+            active_page_id: formats::DEFAULT_PAGE_ID.to_owned(),
+            page_histories: HashMap::new(),
+            nav_back: Vec::new(),
+            nav_forward: Vec::new(),
+            breadcrumbs: vec![formats::DEFAULT_PAGE_ID.to_owned()],
+            pages_open: false,
+            page_input,
+            renaming_page: None,
             packs: vec![],
             index: vec![],
             refresh: false,
@@ -2468,6 +2618,8 @@ impl Dashboard for Architecture {
                 KeyHelp::new("⇧P", "Pin or unpin shapes in layout"),
                 KeyHelp::new("F / ⌘\\", "Toggle focus mode"),
                 KeyHelp::new("⌘F", "Find in diagram"),
+                KeyHelp::new("⌘[ / ⌘]", "Back / forward pages"),
+                KeyHelp::new("⌘↓ / ⌘↑", "Drill into linked page / go up"),
                 KeyHelp::new("[ / ]", "Cycle the selected basic shape backward / forward"),
                 KeyHelp::new(
                     "⌘Enter / ⌘Arrow",

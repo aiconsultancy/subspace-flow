@@ -86,6 +86,41 @@ impl Architecture {
         } else {
             "Unpin"
         };
+        let link_nodes: Vec<SharedString> = selected_nodes
+            .iter()
+            .filter(|n| !n.locked && !n.hidden && !n.user_hidden && n.stroke_points.is_empty())
+            .map(|n| n.id.clone())
+            .collect();
+        let link_picker = edges == 0 && nodes > 0 && link_nodes.len() == nodes;
+        let none_link_active = selected_nodes.iter().all(|n| n.link_page.is_none());
+        let selected_link_target = if nodes == 0 {
+            None
+        } else {
+            let first = selected_nodes.first().and_then(|n| n.link_page.clone());
+            first.filter(|target| {
+                selected_nodes
+                    .iter()
+                    .all(|n| n.link_page.as_ref() == Some(target))
+            })
+        };
+        let link_page_options: Vec<(String, String, bool)> = self
+            .doc_pages
+            .iter()
+            .filter(|page| page.id != self.active_page_id)
+            .map(|page| {
+                let active = selected_nodes
+                    .iter()
+                    .all(|n| n.link_page.as_deref() == Some(page.id.as_str()));
+                (page.id.clone(), page.name.clone(), active)
+            })
+            .collect();
+        let link_base_name = selected_nodes
+            .iter()
+            .find_map(|n| {
+                let line = n.label.lines().next().unwrap_or("").trim();
+                (!line.is_empty()).then(|| line.to_owned())
+            })
+            .unwrap_or_default();
         let frame_target = if nodes == 1 && edges == 0 && !locked_selection {
             selected_nodes.first().and_then(|n| {
                 (kind(n) == "Boundary"
@@ -298,6 +333,76 @@ impl Architecture {
                         }),
                     ),
                 );
+            }
+            if link_picker {
+                panel = panel.child(sidebar_heading("Link to page", true, &t));
+                let mut chips = h_flex().gap_1().flex_wrap();
+                let none_ids = link_nodes.clone();
+                chips = chips.child(Self::chip(
+                    "inspector-link-page-none".into(),
+                    "None",
+                    frame_chip_width("None"),
+                    none_link_active,
+                    cx,
+                    move |s, _, cx| {
+                        let ids = none_ids.clone();
+                        s.edit(cx, |st| {
+                            for id in ids {
+                                st.set_node_link_page(&id, None);
+                            }
+                        });
+                    },
+                ));
+                for (page_id, page_label, active) in link_page_options.clone() {
+                    let ids = link_nodes.clone();
+                    let target: Option<SharedString> = Some(page_id.clone().into());
+                    chips = chips.child(Self::chip(
+                        format!("inspector-link-page-{page_id}"),
+                        page_label.clone(),
+                        frame_chip_width(&page_label),
+                        active,
+                        cx,
+                        move |s, _, cx| {
+                            let ids = ids.clone();
+                            let target = target.clone();
+                            s.edit(cx, |st| {
+                                for id in ids {
+                                    st.set_node_link_page(&id, target.clone());
+                                }
+                            });
+                        },
+                    ));
+                }
+                panel = panel.child(chips);
+                let new_name = self.unique_page_name(&link_base_name);
+                let create_ids = link_nodes.clone();
+                let mut actions = h_flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(Self::button(
+                        "inspector-new-linked-page",
+                        "+ New linked page",
+                        false,
+                        cx,
+                        move |s, w, cx| {
+                            let ids = create_ids.clone();
+                            s.add_page(new_name.clone(), true, ids, Some(w), cx);
+                        },
+                    ));
+                if let Some(target) = selected_link_target.clone() {
+                    let open_target = target.clone();
+                    actions = actions.child(Self::button(
+                        "inspector-open-linked-page",
+                        "Open ↗",
+                        false,
+                        cx,
+                        move |s, w, cx| {
+                            s.switch_page(open_target.as_ref(), pages::NavMode::Drill, Some(w), cx);
+                        },
+                    ));
+                }
+                panel = panel.child(actions);
             }
             if let Some((node_id, ports)) = node_ports.clone() {
                 panel = panel.child(sidebar_heading("Ports", true, &t));

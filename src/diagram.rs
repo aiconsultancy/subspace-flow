@@ -4,7 +4,7 @@ use crate::spaces::{
         CYCLE, Direction,
         brush::Appearance,
         change_shape, eraser,
-        formats::{BASIC, Drawing, card, kind},
+        formats::{self, BASIC, Drawing, DrawingPage, card, kind},
         ink, notes, placement, recognition,
         stencils::Library,
         tools::{self, LinkDrop},
@@ -59,7 +59,34 @@ pub struct Diagram {
     pub board: Board,
     pub state: FlowState,
     pub assets: Library,
+    pub pages: Vec<DrawingPage>,
+    pub active_page: String,
     pub revision: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PageAction {
+    Switch {
+        page_id: String,
+    },
+    Add {
+        name: String,
+        #[serde(default)]
+        link_node: Option<String>,
+        #[serde(default)]
+        switch: bool,
+    },
+    Rename {
+        page_id: String,
+        name: String,
+    },
+    Reorder {
+        order: Vec<String>,
+    },
+    Delete {
+        page_id: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -159,6 +186,10 @@ pub struct Layout {
     pub expanded_trunks: Option<Vec<String>>,
     #[serde(default)]
     pub layout_preview: Option<LayoutPreviewProbe>,
+    #[serde(default)]
+    pub link_pages: HashMap<String, Option<String>>,
+    #[serde(default)]
+    pub page_action: Option<PageAction>,
     pub focus_edge: Option<String>,
     pub pick_edge: Option<EdgePick>,
     #[serde(default)]
@@ -204,6 +235,8 @@ impl Layout {
             || self.bookmarks.is_some()
             || self.expanded_trunks.is_some()
             || self.layout_preview.is_some()
+            || !self.link_pages.is_empty()
+            || self.page_action.is_some()
             || self.focus_edge.is_some()
             || self.pick_edge.is_some()
             || self.drag_label.is_some()
@@ -651,9 +684,22 @@ impl Diagram {
     }
 
     pub fn decode(board: Board, bytes: &[u8]) -> Result<Self, String> {
-        let (doc, assets) = match board {
-            Board::Architecture => Drawing::decode(bytes)?,
-            Board::Builder | Board::Mindmap => (Document::decode(bytes)?, Library::new()),
+        let (doc, assets, pages, active_page) = match board {
+            Board::Architecture => {
+                let decoded = Drawing::decode_full(bytes)?;
+                (
+                    decoded.graph,
+                    decoded.assets,
+                    decoded.pages,
+                    decoded.active_page,
+                )
+            }
+            Board::Builder | Board::Mindmap => (
+                Document::decode(bytes)?,
+                Library::new(),
+                Vec::new(),
+                formats::DEFAULT_PAGE_ID.to_owned(),
+            ),
         };
         let mut state = FlowState::new(doc.nodes, doc.edges);
         state.sync_boundary_collapse();
@@ -666,6 +712,8 @@ impl Diagram {
             board,
             state,
             assets,
+            pages,
+            active_page,
             revision: digest(bytes),
         })
     }
@@ -683,7 +731,8 @@ impl Diagram {
                 "shape_style":n.shape_style,
                 "frame_style":n.frame_style,
                 "user_hidden":n.user_hidden,"locked":n.locked,"pinned":n.pinned,
-                "shape":n.shape,"handles":n.handles,"stroke_points":n.stroke_points
+                "shape":n.shape,"handles":n.handles,"stroke_points":n.stroke_points,
+                "link_page":n.link_page
             });
             if let Some(key) = n.node_type.as_deref()
                 && let Some(icon) = self.assets.get(key)
@@ -696,11 +745,24 @@ impl Diagram {
             }
             nodes.push(node);
         }
+        let pages: Vec<Value> = self
+            .pages
+            .iter()
+            .map(|page| {
+                let node_count = if page.id == self.active_page {
+                    self.state.nodes.len()
+                } else {
+                    page.graph.nodes.len()
+                };
+                json!({"id":page.id,"name":page.name,"nodeCount":node_count})
+            })
+            .collect();
         json!({"name":name,"board":self.board,"revision":self.revision,"nodes":nodes,
             "edges":self.state.edges,"assets":artwork,"viewport":self.state.viewport,
             "paper":self.state.paper,"bookmarks":self.state.bookmarks,
             "expanded_trunks":self.state.expanded_trunks,
             "layout_constraints":self.state.layout_constraints,
+            "pages":pages,"active_page":self.active_page,
             "trunks":Self::trunks_json(&self.state),
             "collaborators":self.state.collaborators})
     }
@@ -1011,6 +1073,8 @@ impl Diagram {
         let paper = layout.paper.take();
         let bookmarks = layout.bookmarks.take();
         let expanded_trunks = layout.expanded_trunks.take();
+        let link_pages = std::mem::take(&mut layout.link_pages);
+        let has_link_pages = !link_pages.is_empty();
         let collapsed = std::mem::take(&mut layout.collapsed);
         let user_hidden = std::mem::take(&mut layout.user_hidden);
         let locked = std::mem::take(&mut layout.locked);
@@ -1058,6 +1122,9 @@ impl Diagram {
         if layout_constraints.is_some() && self.board != Board::Architecture {
             return Err("Layout constraints require a Draw document".into());
         }
+        if has_link_pages && self.board != Board::Architecture {
+            return Err("Linked pages require a Draw document".into());
+        }
         if (!layout.edge_label_layouts.is_empty() || layout.drag_label.is_some())
             && self.board != Board::Architecture
         {
@@ -1091,7 +1158,8 @@ impl Diagram {
             || layout.pick_edge.is_some()
             || layout.drag_label.is_some()
             || !collapsed.is_empty()
-            || has_layers;
+            || has_layers
+            || has_link_pages;
         if !has_other_edits
             && !has_pin_edits
             && (paper.is_some() || bookmarks.is_some() || expanded_trunks.is_some())
@@ -1116,6 +1184,7 @@ impl Diagram {
             || has_pin_edits
             || !frames.is_empty()
             || !reflow_frames.is_empty()
+            || has_link_pages
             || (!removed_ids.is_empty() && layout_constraints.is_none()))
         .then(|| {
             (
@@ -1476,6 +1545,7 @@ impl Diagram {
             && paper.is_none()
             && bookmarks.is_none()
             && expanded_trunks.is_none()
+            && !has_link_pages
         {
             return Err("Supply edits keyed by existing node IDs".into());
         } else {
@@ -1501,6 +1571,10 @@ impl Diagram {
                     &frame_positions,
                     &frame_sizes,
                 )?;
+                changed.append(&mut extra);
+            }
+            if !link_pages.is_empty() {
+                let mut extra = self.apply_link_page_edits(link_pages)?;
                 changed.append(&mut extra);
             }
             if let Some(constraints) = layout_constraints {
@@ -2314,10 +2388,263 @@ impl Diagram {
         Ok((painted, preview))
     }
 
+    fn apply_link_page_edits(
+        &mut self,
+        edits: HashMap<String, Option<String>>,
+    ) -> Result<Vec<usize>, String> {
+        if self.board != Board::Architecture {
+            return Err("Linked pages require a Draw document".into());
+        }
+        let mut updates = Vec::with_capacity(edits.len());
+        for (node_id, target) in edits {
+            let index = self
+                .state
+                .nodes
+                .iter()
+                .position(|node| node.id.as_ref() == node_id.as_str())
+                .ok_or("Unknown node")?;
+            let node = &self.state.nodes[index];
+            if !crate::web::scene::link_editable(node) {
+                return Err("Linked page target is not editable".into());
+            }
+            let next = match target {
+                Some(page_id) => {
+                    if page_id == self.active_page {
+                        return Err("Cannot link a node to the active page".into());
+                    }
+                    if !self.pages.iter().any(|page| page.id == page_id) {
+                        return Err("Linked page does not exist".into());
+                    }
+                    Some(SharedString::from(page_id))
+                }
+                None => None,
+            };
+            updates.push((index, next));
+        }
+        let mut changed = Vec::new();
+        for (index, next) in updates {
+            let node = &mut self.state.nodes[index];
+            if node.link_page != next {
+                node.link_page = next;
+                changed.push(index);
+            }
+        }
+        Ok(changed)
+    }
+
+    fn flush_active_page(&mut self) -> Result<(), String> {
+        let graph = formats::document(&self.state);
+        let page = self
+            .pages
+            .iter_mut()
+            .find(|page| page.id == self.active_page)
+            .ok_or("Active page does not exist")?;
+        page.graph = graph;
+        Ok(())
+    }
+
+    fn load_active_page(&mut self) -> Result<(), String> {
+        let graph = self
+            .pages
+            .iter()
+            .find(|page| page.id == self.active_page)
+            .ok_or("Active page does not exist")?
+            .graph
+            .clone();
+        let paper = graph.paper.unwrap_or_default();
+        let bookmarks = graph.bookmarks;
+        let expanded_trunks = graph.expanded_trunks;
+        let layout_constraints = graph.layout_constraints;
+        let viewport = graph.viewport;
+        let nodes = graph.nodes;
+        let edges = graph.edges;
+        let state = &mut self.state;
+        state.open_document(nodes, edges, viewport);
+        state.sync_boundary_collapse();
+        state.paper = paper;
+        state.bookmarks = bookmarks;
+        state.set_expanded_trunks(expanded_trunks);
+        state.set_layout_constraints(layout_constraints);
+        Ok(())
+    }
+
+    pub fn apply_page_action(
+        &mut self,
+        action: PageAction,
+    ) -> Result<(bool, Option<String>), String> {
+        if self.board != Board::Architecture {
+            return Err("Page actions require a Draw document".into());
+        }
+        let backup_pages = self.pages.clone();
+        let backup_active = self.active_page.clone();
+        let backup_nodes = self.state.nodes.clone();
+        let backup_edges = self.state.edges.clone();
+        let backup_viewport = self.state.viewport;
+        let backup_paper = self.state.paper;
+        let backup_bookmarks = self.state.bookmarks.clone();
+        let backup_trunks = self.state.expanded_trunks.clone();
+        let backup_constraints = self.state.layout_constraints.clone();
+        let result = (|| -> Result<(bool, Option<String>), String> {
+            self.flush_active_page()?;
+            match action {
+                PageAction::Switch { page_id } => {
+                    if !self.pages.iter().any(|page| page.id == page_id) {
+                        return Err("Page does not exist".into());
+                    }
+                    if page_id == self.active_page {
+                        return Ok((false, None));
+                    }
+                    self.active_page = page_id;
+                    self.load_active_page()?;
+                    Ok((true, None))
+                }
+                PageAction::Add {
+                    name,
+                    link_node,
+                    switch,
+                } => {
+                    let name = name.trim().to_owned();
+                    if !gpui_flow::is_valid_page_name(&name) {
+                        return Err("Invalid page name".into());
+                    }
+                    if self.pages.len() >= gpui_flow::MAX_PAGES {
+                        return Err(format!(
+                            "At most {} pages are allowed",
+                            gpui_flow::MAX_PAGES
+                        ));
+                    }
+                    let mut n = 1usize;
+                    let id = loop {
+                        let candidate = format!("page-{n}");
+                        if !self.pages.iter().any(|page| page.id == candidate) {
+                            break candidate;
+                        }
+                        n += 1;
+                    };
+                    if let Some(node_id) = &link_node {
+                        let index = self
+                            .state
+                            .nodes
+                            .iter()
+                            .position(|node| node.id.as_ref() == node_id.as_str())
+                            .ok_or("Unknown linked node")?;
+                        let node = &self.state.nodes[index];
+                        if !crate::web::scene::link_editable(node) {
+                            return Err("Linked page target is not editable".into());
+                        }
+                        self.state.nodes[index].link_page = Some(SharedString::from(id.clone()));
+                        self.flush_active_page()?;
+                    }
+                    self.pages.push(DrawingPage {
+                        id: id.clone(),
+                        name,
+                        graph: formats::empty_page_document(),
+                    });
+                    if switch {
+                        self.active_page = id.clone();
+                        self.load_active_page()?;
+                        Ok((true, Some(id)))
+                    } else {
+                        Ok((false, Some(id)))
+                    }
+                }
+                PageAction::Rename { page_id, name } => {
+                    let name = name.trim().to_owned();
+                    if !gpui_flow::is_valid_page_name(&name) {
+                        return Err("Invalid page name".into());
+                    }
+                    let page = self
+                        .pages
+                        .iter_mut()
+                        .find(|page| page.id == page_id)
+                        .ok_or("Page does not exist")?;
+                    page.name = name;
+                    Ok((false, None))
+                }
+                PageAction::Reorder { order } => {
+                    if order.len() != self.pages.len() {
+                        return Err("Page order must include every page".into());
+                    }
+                    let mut seen = HashSet::new();
+                    let mut indices = Vec::with_capacity(order.len());
+                    for id in &order {
+                        if !seen.insert(id.as_str()) {
+                            return Err("Page order contains duplicates".into());
+                        }
+                        let index = self
+                            .pages
+                            .iter()
+                            .position(|page| page.id == *id)
+                            .ok_or("Page order references an unknown page")?;
+                        indices.push(index);
+                    }
+                    let mut old: Vec<Option<DrawingPage>> = std::mem::take(&mut self.pages)
+                        .into_iter()
+                        .map(Some)
+                        .collect();
+                    let mut reordered = Vec::with_capacity(old.len());
+                    for index in indices {
+                        reordered.push(old[index].take().ok_or("Page order contains duplicates")?);
+                    }
+                    self.pages = reordered;
+                    Ok((false, None))
+                }
+                PageAction::Delete { page_id } => {
+                    if self.pages.len() <= 1 {
+                        return Err("A drawing must keep at least one page".into());
+                    }
+                    let index = self
+                        .pages
+                        .iter()
+                        .position(|page| page.id == page_id)
+                        .ok_or("Page does not exist")?;
+                    let was_active = self.active_page == page_id;
+                    self.pages.remove(index);
+                    for page in &mut self.pages {
+                        for node in &mut page.graph.nodes {
+                            if node.link_page.as_deref() == Some(page_id.as_str()) {
+                                node.link_page = None;
+                            }
+                        }
+                    }
+                    if was_active {
+                        self.active_page = self.pages[0].id.clone();
+                        self.load_active_page()?;
+                        Ok((true, None))
+                    } else {
+                        for node in &mut self.state.nodes {
+                            if node.link_page.as_deref() == Some(page_id.as_str()) {
+                                node.link_page = None;
+                            }
+                        }
+                        self.flush_active_page()?;
+                        Ok((false, None))
+                    }
+                }
+            }
+        })();
+        if result.is_err() {
+            self.pages = backup_pages;
+            self.active_page = backup_active;
+            let state = &mut self.state;
+            state.open_document(backup_nodes, backup_edges, backup_viewport);
+            state.sync_boundary_collapse();
+            state.paper = backup_paper;
+            state.bookmarks = backup_bookmarks;
+            state.set_expanded_trunks(backup_trunks);
+            state.set_layout_constraints(backup_constraints);
+        }
+        result
+    }
+
     pub fn save(&self, path: &Path) -> Result<String, String> {
         let s = &self.state;
         let bytes = match self.board {
-            Board::Architecture => Drawing::snapshot(s, &self.assets).encode()?.into_bytes(),
+            Board::Architecture => {
+                Drawing::snapshot_pages(s, &self.assets, &self.pages, &self.active_page)
+                    .encode()?
+                    .into_bytes()
+            }
             Board::Builder | Board::Mindmap => {
                 Document::new(s.nodes.clone(), s.edges.clone(), s.viewport).encode()?
             }
@@ -3925,6 +4252,8 @@ mod tests {
             board: Board::Builder,
             state: FlowState::new(vec![], vec![]),
             assets: Library::new(),
+            pages: Vec::new(),
+            active_page: formats::DEFAULT_PAGE_ID.to_owned(),
             revision: String::new(),
         };
         assert_eq!(
@@ -4141,6 +4470,8 @@ mod tests {
             board: Board::Builder,
             state: FlowState::new(vec![], vec![]),
             assets: Library::new(),
+            pages: Vec::new(),
+            active_page: formats::DEFAULT_PAGE_ID.to_owned(),
             revision: String::new(),
         };
         assert_eq!(
@@ -4440,11 +4771,11 @@ Handles orders",
         assert_eq!(boundary_node["proxyCount"], json!(0));
         assert_eq!(
             scene::visibility(&diagram)["group"],
-            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": -1, "parent": null, "childCount": 2, "proxyCount": 0, "frame": {"padding": 24, "gap": gpui_flow::DEFAULT_FRAME_GAP, "title": "inline", "background": "tinted", "reflow": "none", "fill": null, "stroke": 0x147eba}, "resize": {"minWidth": 160.0, "minHeight": 96.0, "maxWidth": null, "maxHeight": null, "ratio": false}})
+            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": -1, "parent": null, "linkPage": null, "linkEditable": true, "childCount": 2, "proxyCount": 0, "frame": {"padding": 24, "gap": gpui_flow::DEFAULT_FRAME_GAP, "title": "inline", "background": "tinted", "reflow": "none", "fill": null, "stroke": 0x147eba}, "resize": {"minWidth": 160.0, "minHeight": 96.0, "maxWidth": null, "maxHeight": null, "ratio": false}})
         );
         assert_eq!(
             scene::visibility(&diagram)["a"],
-            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": true})
+            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "linkPage": null, "linkEditable": true, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": true})
         );
         assert!(scene::highlight(&mut diagram, "external").unwrap()["endpoints"].is_object());
 
@@ -4495,10 +4826,10 @@ Handles orders",
         assert_eq!(
             scene::visibility(&diagram),
             json!({
-                "group": {"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": true, "z": -1, "parent": null, "childCount": 2, "proxyCount": 1, "frame": {"padding": 24, "gap": gpui_flow::DEFAULT_FRAME_GAP, "title": "inline", "background": "tinted", "reflow": "none", "fill": null, "stroke": 0x147eba}, "resize": {"minWidth": 160.0, "minHeight": 96.0, "maxWidth": null, "maxHeight": null, "ratio": false}},
-                "a": {"hidden": true, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": false},
-                "b": {"hidden": true, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": false},
-                "out": {"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": null, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": true}
+                "group": {"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": true, "z": -1, "parent": null, "linkPage": null, "linkEditable": true, "childCount": 2, "proxyCount": 1, "frame": {"padding": 24, "gap": gpui_flow::DEFAULT_FRAME_GAP, "title": "inline", "background": "tinted", "reflow": "none", "fill": null, "stroke": 0x147eba}, "resize": {"minWidth": 160.0, "minHeight": 96.0, "maxWidth": null, "maxHeight": null, "ratio": false}},
+                "a": {"hidden": true, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "linkPage": null, "linkEditable": false, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": false},
+                "b": {"hidden": true, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "linkPage": null, "linkEditable": false, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": false},
+                "out": {"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": null, "linkPage": null, "linkEditable": true, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": true}
             })
         );
         let collapsed_connections = scene::connections(&diagram);
@@ -4564,7 +4895,7 @@ Handles orders",
         );
         assert_eq!(
             scene::visibility(&reopened)["group"],
-            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": -1, "parent": null, "childCount": 2, "proxyCount": 0, "frame": {"padding": 24, "gap": gpui_flow::DEFAULT_FRAME_GAP, "title": "inline", "background": "tinted", "reflow": "none", "fill": null, "stroke": 0x147eba}, "resize": {"minWidth": 160.0, "minHeight": 96.0, "maxWidth": null, "maxHeight": null, "ratio": false}})
+            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": -1, "parent": null, "linkPage": null, "linkEditable": true, "childCount": 2, "proxyCount": 0, "frame": {"padding": 24, "gap": gpui_flow::DEFAULT_FRAME_GAP, "title": "inline", "background": "tinted", "reflow": "none", "fill": null, "stroke": 0x147eba}, "resize": {"minWidth": 160.0, "minHeight": 96.0, "maxWidth": null, "maxHeight": null, "ratio": false}})
         );
         let reopened_scene = scene::describe(&reopened, "boundary");
         let boundary_node = reopened_scene["nodes"]
@@ -4665,6 +4996,8 @@ Handles orders",
                 board,
                 state: FlowState::new(vec![], vec![]),
                 assets: Library::new(),
+                pages: Vec::new(),
+                active_page: formats::DEFAULT_PAGE_ID.to_owned(),
                 revision: String::new(),
             };
             let error = other
@@ -4758,7 +5091,7 @@ Handles orders",
         let visibility = scene::visibility(&diagram);
         assert_eq!(
             visibility["b"],
-            json!({"hidden": true, "userHidden": true, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": false})
+            json!({"hidden": true, "userHidden": true, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "linkPage": null, "linkEditable": false, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": false})
         );
         assert_eq!(visibility["c"]["z"], json!(7));
         assert_eq!(visibility["c"]["parent"], json!("inner"));
@@ -4843,6 +5176,8 @@ Handles orders",
                 board,
                 state: FlowState::new(vec![card("x", "X", "rectangle")], vec![]),
                 assets: Library::new(),
+                pages: Vec::new(),
+                active_page: formats::DEFAULT_PAGE_ID.to_owned(),
                 revision: String::new(),
             };
             for body in [
@@ -5103,6 +5438,8 @@ Handles orders",
             board: Board::Builder,
             state: FlowState::new(vec![], vec![]),
             assets: Library::new(),
+            pages: Vec::new(),
+            active_page: formats::DEFAULT_PAGE_ID.to_owned(),
             revision: String::new(),
         };
         assert_eq!(
@@ -5350,6 +5687,8 @@ Handles orders",
             board: Board::Builder,
             state: FlowState::new(vec![], vec![]),
             assets: Library::new(),
+            pages: Vec::new(),
+            active_page: formats::DEFAULT_PAGE_ID.to_owned(),
             revision: String::new(),
         };
         assert_eq!(
@@ -5626,6 +5965,8 @@ Handles orders",
             board: Board::Builder,
             state: FlowState::new(vec![shape("x", 0., 0.)], vec![]),
             assets: Library::new(),
+            pages: Vec::new(),
+            active_page: formats::DEFAULT_PAGE_ID.to_owned(),
             revision: String::new(),
         };
         assert_eq!(
@@ -5820,6 +6161,8 @@ Handles orders",
             board: Board::Builder,
             state: FlowState::new(vec![shape("x", 0., 0.)], vec![]),
             assets: Library::new(),
+            pages: Vec::new(),
+            active_page: formats::DEFAULT_PAGE_ID.to_owned(),
             revision: String::new(),
         };
         assert_eq!(
@@ -6260,6 +6603,8 @@ Handles orders",
             board: Board::Builder,
             state: FlowState::new(vec![], vec![]),
             assets: Library::new(),
+            pages: Vec::new(),
+            active_page: formats::DEFAULT_PAGE_ID.to_owned(),
             revision: String::new(),
         };
         let err = builder
@@ -7064,6 +7409,300 @@ Handles orders",
         assert_eq!(
             scene::describe(&diagram, "draw")["nodes"][0]["handles"][2]["id"],
             json!("sql")
+        );
+    }
+
+    fn multi_page_diagram() -> (tempfile::TempDir, std::path::PathBuf, Diagram) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pages.json");
+        let lib = Library::new();
+        let page1_state = FlowState::new(vec![card("a", "Overview", "rectangle")], vec![]);
+        let page2_state = FlowState::new(vec![card("b", "Details", "diamond")], vec![]);
+        let pages = vec![
+            formats::DrawingPage {
+                id: formats::DEFAULT_PAGE_ID.to_owned(),
+                name: formats::DEFAULT_PAGE_NAME.to_owned(),
+                graph: formats::document(&page1_state),
+            },
+            formats::DrawingPage {
+                id: "page-2".to_owned(),
+                name: "Details".to_owned(),
+                graph: formats::document(&page2_state),
+            },
+        ];
+        let drawing = Drawing::snapshot_pages(&page1_state, &lib, &pages, formats::DEFAULT_PAGE_ID);
+        std::fs::write(&path, drawing.encode().unwrap()).unwrap();
+        let diagram = Diagram::load(Board::Architecture, &path).unwrap();
+        (dir, path, diagram)
+    }
+
+    #[test]
+    fn link_page_edits_validate_atomically_and_round_trip() {
+        let (_dir, path, mut diagram) = multi_page_diagram();
+        let layout = |value: Value| -> Layout {
+            let mut body = value;
+            body["revision"] = json!("test");
+            if body.get("positions").is_none() {
+                body["positions"] = json!({});
+            }
+            serde_json::from_value(body).unwrap()
+        };
+        let changed = diagram
+            .apply_layout(layout(json!({"link_pages":{"a":"page-2"}})))
+            .unwrap();
+        assert_eq!(changed, vec![0]);
+        assert_eq!(diagram.state.nodes[0].link_page.as_deref(), Some("page-2"));
+
+        diagram.save(&path).unwrap();
+        let mut reloaded = Diagram::load(Board::Architecture, &path).unwrap();
+        assert_eq!(reloaded.state.nodes[0].link_page.as_deref(), Some("page-2"));
+        assert_eq!(
+            reloaded.pages[0].graph.nodes[0].link_page.as_deref(),
+            Some("page-2")
+        );
+        assert_eq!(
+            reloaded.describe("pages")["nodes"][0]["link_page"],
+            json!("page-2")
+        );
+        assert_eq!(reloaded.describe("pages")["active_page"], json!("page-1"));
+        assert_eq!(
+            reloaded.describe("pages")["pages"][0]["id"],
+            json!("page-1")
+        );
+
+        let cleared = reloaded
+            .apply_layout(layout(json!({"link_pages":{"a": null}})))
+            .unwrap();
+        assert_eq!(cleared, vec![0]);
+        assert!(reloaded.state.nodes[0].link_page.is_none());
+
+        let before = reloaded.state.nodes[0].clone();
+        let error = reloaded
+            .apply_layout(layout(json!({
+                "positions": {"a": {"x": 400.0, "y": 200.0}},
+                "link_pages": {"a": "page-1"}
+            })))
+            .unwrap_err();
+        assert!(error.contains("active page"));
+        assert_eq!(reloaded.state.nodes[0].position, before.position);
+        assert!(reloaded.state.nodes[0].link_page.is_none());
+
+        assert!(
+            reloaded
+                .apply_layout(layout(json!({"link_pages":{"a":"missing"}})))
+                .is_err()
+        );
+        let error = reloaded
+            .apply_layout(layout(json!({"link_pages":{"a":"page-2","b":"page-2"}})))
+            .unwrap_err();
+        assert!(error.contains("Unknown node"));
+        assert!(reloaded.state.nodes[0].link_page.is_none());
+
+        reloaded.state.nodes[0].locked = true;
+        assert!(
+            reloaded
+                .apply_layout(layout(json!({"link_pages":{"a":"page-2"}})))
+                .is_err()
+        );
+        reloaded.state.nodes[0].locked = false;
+        assert_eq!(
+            reloaded
+                .apply_layout(layout(json!({"link_pages":{"a":"page-2"}})))
+                .unwrap(),
+            vec![0]
+        );
+    }
+
+    #[test]
+    fn page_actions_add_switch_rename_reorder_delete_and_rollback() {
+        let (_dir, path, mut diagram) = multi_page_diagram();
+        let (switched, created) = diagram
+            .apply_page_action(PageAction::Add {
+                name: "Sub page".into(),
+                link_node: Some("a".into()),
+                switch: true,
+            })
+            .unwrap();
+        assert!(switched);
+        let new_id = created.unwrap();
+        assert_eq!(new_id, "page-3");
+        assert_eq!(diagram.active_page, new_id);
+        assert!(diagram.state.nodes.is_empty());
+        assert_eq!(diagram.pages.len(), 3);
+        let page1 = diagram
+            .pages
+            .iter()
+            .find(|page| page.id == "page-1")
+            .unwrap();
+        assert_eq!(
+            page1.graph.nodes[0].link_page.as_deref(),
+            Some(new_id.as_str())
+        );
+
+        let (switched, created) = diagram
+            .apply_page_action(PageAction::Switch {
+                page_id: "page-1".into(),
+            })
+            .unwrap();
+        assert!(switched && created.is_none());
+        assert_eq!(diagram.active_page, "page-1");
+        assert_eq!(diagram.state.nodes[0].id.as_ref(), "a");
+        assert_eq!(
+            diagram.state.nodes[0].link_page.as_deref(),
+            Some(new_id.as_str())
+        );
+        let (switched, _) = diagram
+            .apply_page_action(PageAction::Switch {
+                page_id: "page-1".into(),
+            })
+            .unwrap();
+        assert!(!switched);
+
+        let (switched, created) = diagram
+            .apply_page_action(PageAction::Add {
+                name: "Loose".into(),
+                link_node: None,
+                switch: false,
+            })
+            .unwrap();
+        assert!(!switched);
+        let loose_id = created.unwrap();
+        assert_eq!(diagram.active_page, "page-1");
+        assert_eq!(diagram.pages.len(), 4);
+
+        let (switched, created) = diagram
+            .apply_page_action(PageAction::Rename {
+                page_id: loose_id.clone(),
+                name: "Renamed".into(),
+            })
+            .unwrap();
+        assert!(!switched && created.is_none());
+        assert!(
+            diagram
+                .pages
+                .iter()
+                .any(|page| page.id == loose_id && page.name == "Renamed")
+        );
+        assert!(
+            diagram
+                .apply_page_action(PageAction::Rename {
+                    page_id: loose_id.clone(),
+                    name: " ".into(),
+                })
+                .is_err()
+        );
+        assert!(
+            diagram
+                .pages
+                .iter()
+                .any(|page| page.id == loose_id && page.name == "Renamed")
+        );
+
+        let before: Vec<_> = diagram.pages.iter().map(|page| page.id.clone()).collect();
+        let from = before.iter().position(|id| id == &loose_id).unwrap();
+        let mut order = before.clone();
+        order.swap(from, from - 1);
+        diagram
+            .apply_page_action(PageAction::Reorder { order })
+            .unwrap();
+        let after: Vec<_> = diagram.pages.iter().map(|page| page.id.clone()).collect();
+        assert_eq!(after[from - 1], loose_id);
+        assert_eq!(after.len(), before.len());
+        assert!(
+            diagram
+                .apply_page_action(PageAction::Reorder {
+                    order: vec![before[0].clone()],
+                })
+                .is_err()
+        );
+        assert!(
+            diagram
+                .apply_page_action(PageAction::Reorder {
+                    order: vec![before[0].clone(), before[0].clone()],
+                })
+                .is_err()
+        );
+
+        diagram
+            .apply_page_action(PageAction::Switch {
+                page_id: "page-2".into(),
+            })
+            .unwrap();
+        let (switched, _) = diagram
+            .apply_page_action(PageAction::Delete {
+                page_id: "page-2".into(),
+            })
+            .unwrap();
+        assert!(switched);
+        assert_eq!(diagram.active_page, "page-1");
+        assert_eq!(diagram.state.nodes[0].id.as_ref(), "a");
+        assert!(!diagram.pages.iter().any(|page| page.id == "page-2"));
+
+        let (switched, _) = diagram
+            .apply_page_action(PageAction::Delete {
+                page_id: new_id.clone(),
+            })
+            .unwrap();
+        assert!(!switched);
+        assert!(diagram.pages.iter().all(|page| page.id != new_id));
+        assert!(diagram.state.nodes[0].link_page.is_none());
+        let page1 = diagram
+            .pages
+            .iter()
+            .find(|page| page.id == "page-1")
+            .unwrap();
+        assert!(page1.graph.nodes[0].link_page.is_none());
+
+        diagram.save(&path).unwrap();
+        let reloaded = Diagram::load(Board::Architecture, &path).unwrap();
+        assert_eq!(reloaded.active_page, "page-1");
+        assert_eq!(reloaded.pages.len(), diagram.pages.len());
+        assert!(reloaded.state.nodes[0].link_page.is_none());
+
+        let pages_before = diagram.pages.clone();
+        let active_before = diagram.active_page.clone();
+        let nodes_before = diagram.state.nodes.clone();
+        let error = diagram
+            .apply_page_action(PageAction::Add {
+                name: "Bad".into(),
+                link_node: Some("missing".into()),
+                switch: true,
+            })
+            .unwrap_err();
+        assert!(error.contains("Unknown linked node"));
+        assert_eq!(diagram.pages, pages_before);
+        assert_eq!(diagram.active_page, active_before);
+        assert_eq!(diagram.state.nodes, nodes_before);
+
+        while diagram.pages.len() > 1 {
+            let id = diagram.pages.last().unwrap().id.clone();
+            diagram
+                .apply_page_action(PageAction::Delete { page_id: id })
+                .unwrap();
+        }
+        let only = diagram.pages[0].id.clone();
+        assert!(
+            diagram
+                .apply_page_action(PageAction::Delete { page_id: only })
+                .is_err()
+        );
+        assert_eq!(diagram.pages.len(), 1);
+
+        let mut builder = Diagram {
+            board: Board::Builder,
+            state: FlowState::new(vec![], vec![]),
+            assets: Library::new(),
+            pages: Vec::new(),
+            active_page: formats::DEFAULT_PAGE_ID.to_owned(),
+            revision: String::new(),
+        };
+        assert!(
+            builder
+                .apply_page_action(PageAction::Switch {
+                    page_id: "page-1".into()
+                })
+                .unwrap_err()
+                .contains("Draw document")
         );
     }
 }

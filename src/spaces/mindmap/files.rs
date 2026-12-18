@@ -35,6 +35,8 @@ pub(super) fn freeform(state: &gpui_flow::FlowState) -> formats::Drawing {
     formats::Drawing {
         graph: Document::new(nodes, edges, state.viewport),
         assets: vec![],
+        pages: Vec::new(),
+        active_page: None,
     }
 }
 

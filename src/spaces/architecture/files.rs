@@ -10,8 +10,8 @@ pub(super) enum Source {
 
 pub(super) enum Opened {
     Shapes(Library),
-    Json(document::Document, Library, canvas_file::File),
-    Drawing(document::Document, Library, Option<String>),
+    Json(formats::DecodedDrawing, canvas_file::File),
+    Drawing(formats::DecodedDrawing, Option<String>),
 }
 pub(super) fn open_path(path: &Path, stencil: bool) -> Result<Opened, String> {
     let ext = stencils::extension(path);
@@ -34,14 +34,13 @@ pub(super) fn open_path(path: &Path, stencil: bool) -> Result<Opened, String> {
         64 * 1024 * 1024,
     )?;
     let native = |bytes: &[u8]| {
-        formats::Drawing::decode(bytes).map(|(g, lib)| Opened::Drawing(g, lib, None))
+        formats::Drawing::decode_full(bytes).map(|decoded| Opened::Drawing(decoded, None))
     };
     match ext.as_str() {
         "json" => {
-            let (graph, lib) = formats::Drawing::decode(&bytes)?;
+            let decoded = formats::Drawing::decode_full(&bytes)?;
             Ok(Opened::Json(
-                graph,
-                lib,
+                decoded,
                 canvas_file::File {
                     path: path.to_owned(),
                     revision: crate::diagram::digest(&bytes),
@@ -60,8 +59,12 @@ pub(super) fn open_path(path: &Path, stencil: bool) -> Result<Opened, String> {
         "d2" | "mmd" | "mermaid" | "c4" | "txt" => {
             let source = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
             Ok(Opened::Drawing(
-                formats::parse(source)?,
-                Library::new(),
+                formats::DecodedDrawing {
+                    graph: formats::parse(source)?,
+                    assets: Library::new(),
+                    pages: Vec::new(),
+                    active_page: formats::DEFAULT_PAGE_ID.to_owned(),
+                },
                 Some(source.to_owned()),
             ))
         }
@@ -214,18 +217,25 @@ impl Architecture {
                     return;
                 }
                 match result {
-                    Ok(Opened::Json(graph, lib, file)) => {
+                    Ok(Opened::Json(decoded, file)) => {
                         if s.core.state.read(cx).interactive {
                             s.update_recent(recent::Change::Remember(file.path.clone()), cx);
-                            s.start_document(Some(file), graph, lib, cx);
+                            s.start_document(
+                                Some(file),
+                                decoded.graph,
+                                decoded.assets,
+                                decoded.pages,
+                                decoded.active_page,
+                                cx,
+                            );
                             s.toast = "Drawing opened.".into();
                         }
                     }
-                    Ok(Opened::Drawing(graph, lib, source)) => {
+                    Ok(Opened::Drawing(decoded, source)) => {
                         if s.core.state.read(cx).interactive {
                             s.clear_recovery(cx);
                             s.file = Default::default();
-                            s.replace(graph, lib, source.is_none(), cx);
+                            s.replace(decoded.graph, decoded.assets, source.is_none(), cx);
                             s.pending_source =
                                 Some(source.unwrap_or_else(|| {
                                     formats::source(s.core.state.read(cx), false)
@@ -271,9 +281,10 @@ impl Architecture {
         .detach();
     }
     pub(super) fn export(&mut self, ext: &'static str, cx: &mut Context<Self>) {
+        let page_names = self.page_names();
         let state = self.core.state.read(cx);
         let result = match ext {
-            "svg" => paint::svg(state, &self.library.borrow()),
+            "svg" => paint::svg_with_pages(state, &self.library.borrow(), &page_names),
             _ => Ok(formats::source(state, ext == "mmd")),
         };
         let source = match result {

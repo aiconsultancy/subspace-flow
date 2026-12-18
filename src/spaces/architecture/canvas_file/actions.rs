@@ -54,10 +54,7 @@ fn rename(mut file: File, to: PathBuf) -> Result<File, String> {
     Ok(file)
 }
 
-fn duplicate(
-    path: PathBuf,
-    drawing: formats::Drawing,
-) -> Result<(File, document::Document), String> {
+fn duplicate(path: PathBuf, drawing: formats::Drawing) -> Result<(File, formats::Drawing), String> {
     let json = drawing.encode()?;
     let _target = lock(&path)?;
     let mut temp = tempfile::NamedTempFile::new_in(path.parent().ok_or("Missing folder.")?)
@@ -71,7 +68,7 @@ fn duplicate(
             path,
             revision: digest(json.as_bytes()),
         },
-        drawing.graph,
+        drawing,
     ))
 }
 
@@ -141,9 +138,11 @@ impl Architecture {
         let to = destination(&from, name);
         let snapshot = match action {
             FileAction::Rename => None,
-            FileAction::Duplicate => Some(formats::Drawing::snapshot(
+            FileAction::Duplicate => Some(formats::Drawing::snapshot_pages(
                 self.core.state.read(cx),
                 &self.library.borrow(),
+                &self.doc_pages,
+                &self.active_page_id,
             )),
         };
         self.request += 1;
@@ -156,7 +155,9 @@ impl Architecture {
                 .background_spawn(async move {
                     match snapshot {
                         None => rename(file, to?).map(|f| (f, None)),
-                        Some(drawing) => duplicate(to?, drawing).map(|(f, g)| (f, Some(g))),
+                        Some(drawing) => {
+                            duplicate(to?, drawing).map(|(f, drawing)| (f, Some(drawing)))
+                        }
                     }
                 })
                 .await;
@@ -176,9 +177,20 @@ impl Architecture {
                         );
                         s.file.current = Some(file);
                     }
-                    Ok((file, Some(graph))) => {
+                    Ok((file, Some(drawing))) => {
                         s.update_recent(recent::Change::Remember(file.path.clone()), cx);
-                        s.file.saved(file, graph);
+                        let formats::Drawing {
+                            graph,
+                            pages,
+                            active_page,
+                            ..
+                        } = drawing;
+                        s.file.saved_with_pages(
+                            file,
+                            graph,
+                            pages,
+                            active_page.unwrap_or_default(),
+                        );
                         // Keep edits made during the write, but start a new undo history.
                         s.core.state.update(cx, |st, cx| {
                             let nodes = std::mem::take(&mut st.nodes);
@@ -186,7 +198,7 @@ impl Architecture {
                             st.open_document(nodes, edges, st.viewport);
                             cx.notify();
                         });
-                        s.file.refresh(s.core.state.read(cx));
+                        s.refresh_dirty(cx);
                         s.queue_recovery(cx);
                     }
                     Err(e) => {

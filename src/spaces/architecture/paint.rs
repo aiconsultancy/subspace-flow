@@ -5,11 +5,18 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui_flow::{DetailLevel, FlowNode, FlowState, FrameBackground, FrameReflow, FrameTitleStyle};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    component::{Colorize as _, Icon, h_flex, v_flex},
+    component::{Colorize as _, Icon, h_flex, tooltip::Tooltip, v_flex},
     *,
 };
+use std::collections::HashMap;
+use std::rc::Rc;
 use subspace_framework::dashboard::Tokens;
 use subspace_framework::lucide::IconName;
+
+pub struct LinkContext {
+    pub page_names: HashMap<String, String>,
+    pub on_drill: Rc<dyn Fn(SharedString, &mut Window, &mut App)>,
+}
 
 pub fn color(k: &str) -> u32 {
     match k {
@@ -190,6 +197,88 @@ fn corner_badges(n: &FlowNode, t: Tokens, z: f32) -> Option<AnyElement> {
             .into_any_element(),
     )
 }
+fn link_chip(
+    n: &FlowNode,
+    links: Option<&LinkContext>,
+    detail: DetailLevel,
+    t: Tokens,
+    z: f32,
+) -> Option<AnyElement> {
+    let target = n.link_page.as_ref()?;
+    let links = links?;
+    let label = links
+        .page_names
+        .get(target.as_ref())
+        .cloned()
+        .unwrap_or_else(|| target.to_string());
+    let overview = detail == DetailLevel::System;
+    let scale = z;
+    let target_id: SharedString = target.clone();
+    let handler = links.on_drill.clone();
+    let tip = format!("Open page: {label} · ⌘↓");
+    let ink = t.accent.mix_oklab(t.fg_strong, 0.45);
+    let bg = t.surface.mix_oklab(t.accent, 0.88);
+    let hover_bg = t.surface.mix_oklab(t.accent, 0.78);
+    let border = t.accent.opacity(0.6);
+    let accent = t.accent;
+    Some(
+        h_flex()
+            .id(format!("link-badge-{}", n.id))
+            .role(Role::Button)
+            .aria_label(tip.clone())
+            .items_center()
+            .gap(px(2. * scale))
+            .rounded_full()
+            .border_1()
+            .border_color(border)
+            .bg(bg)
+            .shadow_xs()
+            .px(px(6. * scale))
+            .py(px(1.5 * scale))
+            .flex_shrink_0()
+            .cursor_pointer()
+            .hover(move |el| el.bg(hover_bg).border_color(accent))
+            .child(
+                Icon::new(IconName::ArrowUpRight)
+                    .size(px(10. * scale))
+                    .text_color(ink),
+            )
+            .when(!overview, |el| {
+                el.child(
+                    div()
+                        .max_w(px(96. * scale))
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(10. * scale))
+                        .line_height(px(14. * scale))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ink)
+                        .child(label),
+                )
+            })
+            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |_, w, cx| handler(target_id.clone(), w, cx))
+            .into_any_element(),
+    )
+}
+fn corner_link_badge(
+    n: &FlowNode,
+    links: Option<&LinkContext>,
+    detail: DetailLevel,
+    t: Tokens,
+    z: f32,
+) -> Option<AnyElement> {
+    let chip = link_chip(n, links, detail, t, z)?;
+    Some(
+        div()
+            .absolute()
+            .bottom(px(4. * z))
+            .right(px(6. * z))
+            .child(chip)
+            .into_any_element(),
+    )
+}
 pub(crate) fn boundary_child_count(nodes: &[FlowNode], boundary_id: &str) -> usize {
     nodes
         .iter()
@@ -221,6 +310,7 @@ pub fn node(
     child_count: usize,
     proxy_count: usize,
     state: Option<Entity<FlowState>>,
+    links: Option<&LinkContext>,
     cx: &App,
 ) -> AnyElement {
     let t = flow_tokens(cx);
@@ -271,6 +361,9 @@ pub fn node(
                     .child(line)
             }))
             .when_some(corner_badges(n, t, 1.), |el, badges| el.child(badges))
+            .when_some(corner_link_badge(n, links, detail, t, 1.), |el, badge| {
+                el.child(badge)
+            })
             .into_any_element();
     }
     let z = zoom.clamp(0.5, 1.4);
@@ -426,6 +519,9 @@ pub fn node(
                                 if proxy_count == 1 { "link" } else { "links" }
                             )),
                     )
+                })
+                .when_some(link_chip(n, links, detail, t, z), |row, chip| {
+                    row.child(chip)
                 });
             let overlay = if fs.background != FrameBackground::None {
                 match (n.fill_color, n.stroke_color) {
@@ -582,6 +678,9 @@ pub fn node(
                 .justify_between()
                 .gap_2()
                 .child(title_core.flex_1())
+                .when_some(link_chip(n, links, detail, t, z), |row, chip| {
+                    row.child(chip)
+                })
                 .child(controls),
             FrameTitleStyle::Banner => {
                 let band: Hsla = n
@@ -601,6 +700,9 @@ pub fn node(
                     .border_color(border_col)
                     .bg(band)
                     .child(title_core.flex_1())
+                    .when_some(link_chip(n, links, detail, t, z), |row, chip| {
+                        row.child(chip)
+                    })
                     .child(controls)
             }
             FrameTitleStyle::Pill => h_flex()
@@ -621,14 +723,21 @@ pub fn node(
                         .items_center()
                         .gap_1p5()
                         .min_w_0()
-                        .child(title_core),
+                        .child(title_core)
+                        .when_some(link_chip(n, links, detail, t, z), |row, chip| {
+                            row.child(chip)
+                        }),
                 )
                 .child(controls.mt(px(6. * z)).mr(px(8. * z))),
             FrameTitleStyle::Hidden => h_flex()
                 .w_full()
                 .justify_end()
+                .gap_2()
                 .px(px(6. * z))
                 .pt(px(4. * z))
+                .when_some(link_chip(n, links, detail, t, z), |row, chip| {
+                    row.child(chip)
+                })
                 .child(controls),
         };
         return base
@@ -670,6 +779,9 @@ pub fn node(
                     .px_1(),
             )
             .when_some(corner_badges(n, t, z), |el, badges| el.child(badges))
+            .when_some(corner_link_badge(n, links, detail, t, z), |el, badge| {
+                el.child(badge)
+            })
             .into_any_element();
     }
     let fill = n.fill_color.unwrap_or_else(|| color(k));
@@ -723,6 +835,9 @@ pub fn node(
         )))
         .child(body)
         .when_some(corner_badges(n, t, z), |el, badges| el.child(badges))
+        .when_some(corner_link_badge(n, links, detail, t, z), |el, badge| {
+            el.child(badge)
+        })
         .into_any_element()
 }
 fn escape(s: &str) -> String {
@@ -806,13 +921,22 @@ fn svg_title_width(n: &FlowNode, text: &str) -> f32 {
     notes::width(n, text) * scale
 }
 pub fn svg(state: &FlowState, lib: &Library) -> Result<String, String> {
+    svg_with_pages(state, lib, &HashMap::new())
+}
+
+pub fn svg_with_pages(
+    state: &FlowState,
+    lib: &Library,
+    page_names: &HashMap<String, String>,
+) -> Result<String, String> {
     let data = STANDARD.encode(Drawing::snapshot(state, lib).encode()?);
     let mut svg = state.export_svg_with_nodes(false, |n| {
-        Some(fragment_with_counts(
+        Some(fragment_with_pages(
             n,
             lib,
             state.boundary_descendant_count(n.id.as_str()),
             state.boundary_proxy_edge_count(n.id.as_str()),
+            Some(page_names),
         ))
     });
     svg = svg.replace(
@@ -830,6 +954,15 @@ pub(crate) fn fragment_with_counts(
     lib: &Library,
     child_count: usize,
     proxy_count: usize,
+) -> String {
+    fragment_with_pages(n, lib, child_count, proxy_count, None)
+}
+pub(crate) fn fragment_with_pages(
+    n: &FlowNode,
+    lib: &Library,
+    child_count: usize,
+    proxy_count: usize,
+    page_names: Option<&HashMap<String, String>>,
 ) -> String {
     let (w, h) = n.dimensions();
     let (x, y) = (n.position.x, n.position.y);
@@ -1073,6 +1206,7 @@ pub(crate) fn fragment_with_counts(
             ),
         )
     };
+    let link = link_svg(n, w, h, k, page_names);
     let font = if n.sketch && !lib.contains_key(k) {
         r#" font-family="Kalam, Chalkboard SE, cursive" font-size="17""#
     } else {
@@ -1098,17 +1232,110 @@ pub(crate) fn fragment_with_counts(
     } else {
         String::new()
     };
-    format!(r#"<g transform="translate({x} {y})"{font}>{content}{pin}{lock}</g>"#)
+    format!(r#"<g transform="translate({x} {y})"{font}>{content}{link}{pin}{lock}</g>"#)
+}
+
+fn link_label(name: &str) -> String {
+    const MAX: usize = 18;
+    if name.chars().count() > MAX {
+        let mut short: String = name.chars().take(MAX - 1).collect();
+        short.push('…');
+        short
+    } else {
+        name.to_owned()
+    }
+}
+
+fn link_svg(
+    n: &FlowNode,
+    w: f32,
+    h: f32,
+    k: &str,
+    page_names: Option<&HashMap<String, String>>,
+) -> String {
+    let Some(target) = n.link_page.as_ref() else {
+        return String::new();
+    };
+    let target = target.as_ref();
+    let name = page_names
+        .and_then(|names| names.get(target))
+        .map(String::as_str)
+        .unwrap_or(target);
+    let label = format!("↗ {}", link_label(name));
+    let pill_w = (label.chars().count() as f32 * 5.8 + 14.0).max(32.0);
+    let pill_h = 16.0;
+    let (px_, py) = if k == "Boundary" {
+        if n.collapsed {
+            ((w - pill_w - 10.0).max(0.0), (h - 8.0 - pill_h).max(0.0))
+        } else {
+            let fs = n.frame_style;
+            let label_raw = n.label.lines().next().unwrap_or("");
+            let title_w = svg_title_width(n, label_raw);
+            let tag_w = if fs.reflow != FrameReflow::None && fs.title != FrameTitleStyle::Hidden {
+                let len = reflow_label(fs.reflow).unwrap_or("").chars().count();
+                len as f32 * 5.6 + 12.0 + 6.0
+            } else {
+                0.0
+            };
+            match fs.title {
+                FrameTitleStyle::Inline => {
+                    let title_x = if n.stroke_color.is_some() { 29.0 } else { 12.0 };
+                    let x =
+                        (title_x + title_w + 8.0 + tag_w + 6.0).min((w - pill_w - 8.0).max(0.0));
+                    (x, 8.0)
+                }
+                FrameTitleStyle::Banner => {
+                    let title_x = if n.stroke_color.is_some() { 29.0 } else { 12.0 };
+                    let x =
+                        (title_x + title_w + 8.0 + tag_w + 6.0).min((w - pill_w - 8.0).max(0.0));
+                    (x, 10.0)
+                }
+                FrameTitleStyle::Pill => {
+                    let has_dot = n.stroke_color.is_some();
+                    let text_x = if has_dot { 36.0 } else { 22.0 };
+                    let tag_w_only = if fs.reflow != FrameReflow::None {
+                        let len = reflow_label(fs.reflow).unwrap_or("").chars().count();
+                        len as f32 * 5.6 + 12.0
+                    } else {
+                        0.0
+                    };
+                    let tag_gap = if tag_w_only > 0.0 { 6.0 } else { 0.0 };
+                    let pill_width = (text_x - 10.0) + title_w + tag_gap + tag_w_only + 12.0;
+                    let x = (10.0 + pill_width + 6.0).min((w - pill_w - 8.0).max(0.0));
+                    (x, 10.0)
+                }
+                FrameTitleStyle::Hidden => {
+                    let reserve = 8.0
+                        + if n.locked { 20.0 } else { 0.0 }
+                        + if n.pinned { 20.0 } else { 0.0 }
+                        + 24.0;
+                    ((w - pill_w - reserve).max(0.0), 4.0)
+                }
+            }
+        }
+    } else {
+        ((w - pill_w - 6.0).max(0.0), (h - 4.0 - pill_h).max(0.0))
+    };
+    let tx = px_ + pill_w / 2.0;
+    let ty = py + 11.5;
+    format!(
+        r##"<g data-link-page="{}" data-detail="service"><rect x="{px_:.1}" y="{py:.1}" width="{pill_w:.1}" height="{pill_h}" rx="8" fill="#e8f2fb" fill-opacity="0.95" stroke="#226698" stroke-width="0.8"/><text x="{tx:.1}" y="{ty:.1}" text-anchor="middle" font-size="10" fill="#184e88">{}</text></g>"##,
+        escape(target),
+        escape(&label)
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        FramePaintTint, blend_hex, fragment, fragment_with_counts, frame_outline_svg,
-        frame_paint_tint, reflow_label,
+        FramePaintTint, blend_hex, fragment, fragment_with_counts, fragment_with_pages,
+        frame_outline_svg, frame_paint_tint, reflow_label, svg, svg_with_pages,
     };
     use crate::spaces::architecture::{formats::card, stencils::Library};
-    use gpui_flow::{FlowNode, FrameBackground, FrameReflow, FrameStyle, FrameTitleStyle};
+    use gpui_flow::{
+        FlowNode, FlowState, FrameBackground, FrameReflow, FrameStyle, FrameTitleStyle,
+    };
+    use std::collections::HashMap;
 
     fn boundary(style: FrameStyle) -> FlowNode {
         card("frame", "Storefront", "Boundary")
@@ -1289,5 +1516,59 @@ mod tests {
         assert!(svg.contains("1 link"));
         node.frame_style.background = FrameBackground::None;
         assert!(!fragment_with_counts(&node, &lib, 2, 1).contains(r##"fill="#226698""##));
+    }
+
+    #[test]
+    fn linked_pages_emit_svg_badges_for_shapes_and_boundaries() {
+        let lib = Library::new();
+        let mut names = HashMap::new();
+        names.insert("page-2".to_owned(), "Details & rules".to_owned());
+
+        let linked = card("card", "Orders", "rectangle").link_page("page-2");
+        let badge = fragment_with_pages(&linked, &lib, 0, 0, Some(&names));
+        assert!(badge.contains(r#"data-link-page="page-2""#));
+        assert!(badge.contains(r#"data-detail="service""#));
+        assert!(badge.contains("↗ Details &amp; rules"));
+        assert!(badge.contains(r#"rx="8""#));
+
+        let fallback = fragment_with_counts(&linked, &lib, 0, 0);
+        assert!(fallback.contains(r#"data-link-page="page-2""#));
+        assert!(fallback.contains("↗ page-2"));
+
+        for title in [
+            FrameTitleStyle::Inline,
+            FrameTitleStyle::Banner,
+            FrameTitleStyle::Pill,
+            FrameTitleStyle::Hidden,
+        ] {
+            let node = card("frame", "Storefront", "Boundary")
+                .size(360., 240.)
+                .frame_style(FrameStyle {
+                    title,
+                    ..Default::default()
+                })
+                .link_page("page-2");
+            let svg = fragment_with_pages(&node, &lib, 0, 0, Some(&names));
+            assert!(svg.contains(r#"data-link-page="page-2""#));
+            assert!(svg.contains("↗ Details &amp; rules"));
+        }
+
+        let mut collapsed = card("group", "Storefront", "Boundary")
+            .size(
+                gpui_flow::COLLAPSED_BOUNDARY_WIDTH,
+                gpui_flow::COLLAPSED_BOUNDARY_HEIGHT,
+            )
+            .link_page("page-2");
+        collapsed.collapsed = true;
+        let badge = fragment_with_pages(&collapsed, &lib, 2, 1, Some(&names));
+        assert!(badge.contains(r#"data-link-page="page-2""#));
+        assert!(badge.contains("2 items"));
+
+        let state = FlowState::new(vec![linked], vec![]);
+        let exported = svg_with_pages(&state, &lib, &names).unwrap();
+        assert!(exported.contains(r#"data-link-page="page-2""#));
+        assert!(exported.contains("Details &amp; rules"));
+        let plain = svg(&state, &lib).unwrap();
+        assert!(plain.contains(r#"data-link-page="page-2""#));
     }
 }

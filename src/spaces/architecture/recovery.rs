@@ -20,6 +20,8 @@ struct Draft {
     slot: Slot,
     graph: document::Document,
     assets: Library,
+    pages: Vec<formats::DrawingPage>,
+    active_page: String,
 }
 
 // A running window owns its slot for the entire editing session. The OS
@@ -103,13 +105,15 @@ fn latest(root: &Path) -> Result<Option<Draft>, String> {
         let Ok(Some(bytes)) = read(&slot.path) else {
             continue;
         };
-        let Ok((graph, assets)) = formats::Drawing::decode(&bytes) else {
+        let Ok(decoded) = formats::Drawing::decode_full(&bytes) else {
             continue;
         };
         return Ok(Some(Draft {
             slot,
-            graph,
-            assets,
+            graph: decoded.graph,
+            assets: decoded.assets,
+            pages: decoded.pages,
+            active_page: decoded.active_page,
         }));
     }
     Ok(None)
@@ -158,7 +162,12 @@ impl Architecture {
                 {
                     return;
                 }
-                let drawing = formats::Drawing::snapshot(state, &s.library.borrow());
+                let drawing = formats::Drawing::snapshot_pages(
+                    state,
+                    &s.library.borrow(),
+                    &s.doc_pages,
+                    &s.active_page_id,
+                );
                 if s.recovery.active.is_none() {
                     match directory().and_then(|root| Slot::create(&root)) {
                         Ok(slot) => s.recovery.active = Some(Arc::new(Mutex::new(slot))),
@@ -305,11 +314,13 @@ impl Architecture {
                                     slot,
                                     graph,
                                     assets,
+                                    pages,
+                                    active_page,
                                 }) = s.recovery.available.take()
                                 else {
                                     return;
                                 };
-                                s.start_document(None, graph, assets, cx);
+                                s.start_document(None, graph, assets, pages, active_page, cx);
                                 s.file.recovered = true;
                                 s.file.dirty = true;
                                 s.recovery.active = Some(Arc::new(Mutex::new(slot)));
@@ -355,6 +366,8 @@ mod tests {
         let json = formats::Drawing {
             graph,
             assets: vec![],
+            pages: Vec::new(),
+            active_page: None,
         }
         .encode()
         .unwrap();
