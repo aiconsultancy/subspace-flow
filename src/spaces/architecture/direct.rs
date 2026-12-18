@@ -640,6 +640,7 @@ impl Architecture {
     }
 
     pub(super) fn selection_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let min_top = if self.has_task_tray(cx) { 116. } else { 76. };
         let state = self.core.state.read(cx);
         if !state.interactive
             || state.selection_box.is_some()
@@ -677,12 +678,12 @@ impl Architecture {
             let left = (x + (w * z - width) / 2.).clamp(8., (cw - width - 12.).max(8.));
             let above = y - 50.;
             let below = y + h * z + 12.;
-            let top = if above > 76. && below + 48. > ch {
+            let top = if above > min_top && below + 48. > ch {
                 above
             } else {
                 below.min(ch - 48.)
             };
-            let top = top.clamp(76., (ch - 48.).max(76.));
+            let top = top.clamp(min_top, (ch - 48.).max(min_top));
             let t = flow_tokens(cx);
             let unlock_id = id.clone();
             return Some(
@@ -779,13 +780,13 @@ impl Architecture {
                 ox < left + width && ox + ow * z > left && oy < top + 40. && oy + oh * z > top
             })
         };
-        let top = if above > 76. && (below + 48. > ch || !covers_node(above) || covers_node(below))
-        {
-            above
-        } else {
-            below.min(ch - 48.)
-        };
-        let top = top.clamp(76., (ch - 48.).max(76.));
+        let top =
+            if above > min_top && (below + 48. > ch || !covers_node(above) || covers_node(below)) {
+                above
+            } else {
+                below.min(ch - 48.)
+            };
+        let top = top.clamp(min_top, (ch - 48.).max(min_top));
         let t = flow_tokens(cx);
         let mut bar = h_flex()
             .absolute()

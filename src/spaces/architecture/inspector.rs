@@ -1049,18 +1049,19 @@ impl Architecture {
                 panel = panel.child(sidebar_heading("Align", true, &t)).child(
                     h_flex().gap_1().children(
                         [
-                            (
-                                "Left",
-                                FlowState::align_selected_left as fn(&mut FlowState) -> usize,
-                            ),
-                            ("Top", FlowState::align_selected_top),
-                            ("Row", FlowState::align_selected_row),
+                            ("Left", gpui_flow::AlignAction::Left),
+                            ("Center", gpui_flow::AlignAction::CenterX),
+                            ("Top", gpui_flow::AlignAction::Top),
+                            ("Mid", gpui_flow::AlignAction::MiddleY),
+                            ("Row", gpui_flow::AlignAction::Row),
+                            ("Dist H", gpui_flow::AlignAction::DistributeH),
+                            ("Dist V", gpui_flow::AlignAction::DistributeV),
                         ]
                         .map(|(label, action)| {
                             Self::button(label, label, false, cx, move |s, _, cx| {
                                 s.edit(cx, |s| {
-                                    action(s);
-                                })
+                                    s.apply_alignment(action);
+                                });
                             })
                         }),
                     ),

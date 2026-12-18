@@ -188,9 +188,27 @@ pub(crate) fn append_link(
 }
 
 pub(super) fn connect(s: &mut FlowState, connection: Connection, arrow: bool) {
+    connect_with_defaults(s, connection, arrow, &task_tray::ToolDefaults::default());
+}
+
+pub(super) fn connect_with_defaults(
+    s: &mut FlowState,
+    connection: Connection,
+    arrow: bool,
+    defaults: &task_tray::ToolDefaults,
+) {
     let id = s.unique_id("link");
+    let index = s.edges.len();
     s.push_undo();
-    append_link(s, &connection, id.clone(), arrow);
+    if append_link(s, &connection, id.clone(), arrow)
+        && let Some(e) = s.edges.get_mut(index)
+    {
+        e.edge_type = defaults.connector_route.to_edge_type();
+        e.dashed = defaults.connector_dashed;
+        let (start, end) = defaults.markers_for(arrow);
+        e.marker_start = start;
+        e.marker_end = end;
+    }
     for n in &mut s.nodes {
         n.selected = false;
     }
@@ -402,6 +420,18 @@ impl Architecture {
             self.renaming_bookmark = None;
             self.components_open = false;
             self.component_renaming = None;
+            self.core.state.update(cx, |st, cx| {
+                let mut changed = false;
+                for edge in &mut st.edges {
+                    if edge.selected {
+                        edge.selected = false;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    cx.notify();
+                }
+            });
         }
         self.pause = Default::default();
         self.branch = None;
@@ -656,6 +686,7 @@ impl Architecture {
             .size(width, height)
             .sketch(self.sketch_on(cx));
         draft.position = p;
+        self.tool_defaults.apply_to_note(&mut draft);
         self.select_tool("select", w, cx);
         self.draft_text = Some(draft);
         self.begin_label(id, w, cx);
@@ -721,7 +752,8 @@ impl Architecture {
                 .into_any_element();
         }
         if self.tool == "pencil" && !self.pen.is_empty() {
-            let n = ink::stroke("preview", "pencil", &self.pen);
+            let mut n = ink::stroke("preview", "pencil", &self.pen);
+            self.tool_defaults.apply_to_ink(&mut n);
             let (x, y) = viewport.flow_to_screen(n.position);
             let (w, h) = n.dimensions();
             return div()
@@ -769,13 +801,14 @@ impl Architecture {
         }
         let (p, w, h) = bounds(a, b, self.tool);
         let (x, y) = viewport.flow_to_screen(p);
-        let n = card(
+        let mut n = card(
             "preview",
             if self.tool == "text" { "Text" } else { "" },
             self.tool,
         )
         .size(w, h)
         .sketch(self.sketch_on(cx));
+        self.tool_defaults.apply_to_shape(&mut n);
         div()
             .absolute()
             .left(px(x))
@@ -828,7 +861,11 @@ impl Architecture {
         } else if tool == "pencil" {
             "Draw a loop and pause to make a shape · Option keeps ink"
         } else if tool == "eraser" {
-            "Sweep to cut ink or remove links · Shift to erase whole strokes"
+            if self.tool_defaults.eraser_whole {
+                "Sweep to erase whole ink strokes and links · Partial to cut"
+            } else {
+                "Sweep to cut ink or remove links · Shift to erase whole strokes"
+            }
         } else if matches!(tool, "rectangle" | "diamond" | "ellipse" | "triangle") {
             "Click a link to insert · Option to bypass · Enter to place and label · Shift for equal sides"
         } else {
@@ -992,9 +1029,13 @@ impl Architecture {
                     } else if tool == "eraser" {
                         s.pen.push(b);
                         let pen = s.pen.clone();
-                        s.edit(cx, |st| eraser::erase(st, &pen, e.modifiers.shift));
+                        let whole = e.modifiers.shift || s.tool_defaults.eraser_whole;
+                        s.edit(cx, |st| eraser::erase(st, &pen, whole));
                     } else if let Some(LinkDrop::Attached(connection)) = drop {
-                        s.edit(cx, |st| connect(st, connection, tool == "arrow"));
+                        let defaults = s.tool_defaults;
+                        s.edit(cx, move |st| {
+                            connect_with_defaults(st, connection, tool == "arrow", &defaults)
+                        });
                     } else if matches!(drop, Some(LinkDrop::Blocked)) {
                         cx.notify();
                         return;
@@ -1009,11 +1050,12 @@ impl Architecture {
                         }
                         let pen = s.pen.clone();
                         let sketch_on = s.sketch_on(cx);
+                        let defaults = s.tool_defaults;
                         s.edit(cx, |st| {
-                            place(
-                                st,
-                                ink::stroke(&st.unique_id("stroke"), tool, &pen).sketch(sketch_on),
-                            )
+                            let mut node =
+                                ink::stroke(&st.unique_id("stroke"), tool, &pen).sketch(sketch_on);
+                            defaults.apply_to_ink(&mut node);
+                            place(st, node);
                         });
                     } else if tool == "text" {
                         s.start_text(a, b, w, cx);
@@ -1021,11 +1063,15 @@ impl Architecture {
                     } else {
                         let (p, width, height) = bounds(a, b, tool);
                         let sketch_on = s.sketch_on(cx);
-                        let mut n = card(&s.core.state.read(cx).unique_id("shape"), "", tool)
-                            .size(width, height)
-                            .sketch(sketch_on);
-                        n.position = p;
-                        s.edit(cx, |st| place_shape(st, n, e.modifiers.alt));
+                        let id = s.core.state.read(cx).unique_id("shape");
+                        let defaults = s.tool_defaults;
+                        let bypass = e.modifiers.alt;
+                        s.edit(cx, |st| {
+                            let mut n = card(&id, "", tool).size(width, height).sketch(sketch_on);
+                            n.position = p;
+                            defaults.apply_to_shape(&mut n);
+                            place_shape(st, n, bypass);
+                        });
                     }
                     s.select_tool(
                         if s.keep_tool || matches!(tool, "pencil" | "eraser") {

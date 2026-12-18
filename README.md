@@ -6,6 +6,8 @@ Run `cargo run --bin subspace-diagrams` for Draw and Mind Map. `cargo run --bin 
 
 **Draw** opens on a blank canvas. Choose **Try an example** for an editable C4 drawing. Click to place a shape or drag to size it. Hold Shift for equal sides or to snap a line to 45° increments. The padlock on the tool strip keeps a tool active. Pencil stays active until you switch tools.
 
+While a drawing tool is active or multiple shapes are selected, a compact task-contextual tray appears directly beneath the floating tool dock with only the controls for the current task — shape fill and outline width, connector route, dashes and markers, pencil ink and width, eraser mode, note typography, or selection alignment and actions. The familiar tool dock, top toolbar and bottom HUD stay fixed and never move, resize or reorder when the task changes.
+
 | Select | Rectangle | Diamond | Ellipse | Triangle | Arrow | Line | Text | Pencil |
 |---|---|---|---|---|---|---|---|---|
 | V / Esc | R | D | O | Y | A | L | T | P |
