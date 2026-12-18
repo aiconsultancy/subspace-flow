@@ -77,6 +77,7 @@ pub struct Architecture {
     file: canvas_file::Session,
     paint_channel: palette::Channel,
     show_style: bool,
+    show_frame: bool,
     copied_style: Option<brush::Appearance>,
     branch: Option<branches::Branch>,
     pen: Vec<FlowPoint>,
@@ -151,6 +152,49 @@ impl Render for ShapeDrag {
             .text_sm()
             .child(self.name.clone())
     }
+}
+
+pub(super) const FRAME_BAR_BACKGROUNDS: [(&str, gpui_flow::FrameBackground); 3] = [
+    ("Tint", gpui_flow::FrameBackground::Tinted),
+    ("Solid", gpui_flow::FrameBackground::Solid),
+    ("None", gpui_flow::FrameBackground::None),
+];
+pub(super) const FRAME_BAR_TITLES: [(&str, gpui_flow::FrameTitleStyle); 4] = [
+    ("Inline", gpui_flow::FrameTitleStyle::Inline),
+    ("Banner", gpui_flow::FrameTitleStyle::Banner),
+    ("Pill", gpui_flow::FrameTitleStyle::Pill),
+    ("Hide", gpui_flow::FrameTitleStyle::Hidden),
+];
+pub(super) const FRAME_BAR_PADDINGS: [(&str, u16); 3] = [("12", 12), ("24", 24), ("40", 40)];
+pub(super) const FRAME_BAR_REFLOWS: [(&str, gpui_flow::FrameReflow); 4] = [
+    ("Free", gpui_flow::FrameReflow::None),
+    ("Row", gpui_flow::FrameReflow::Row),
+    ("Col", gpui_flow::FrameReflow::Column),
+    ("Grid", gpui_flow::FrameReflow::Grid),
+];
+pub(super) const FRAME_INSPECTOR_BACKGROUNDS: [(&str, gpui_flow::FrameBackground); 3] = [
+    ("Tinted", gpui_flow::FrameBackground::Tinted),
+    ("Solid", gpui_flow::FrameBackground::Solid),
+    ("None", gpui_flow::FrameBackground::None),
+];
+pub(super) const FRAME_INSPECTOR_TITLES: [(&str, gpui_flow::FrameTitleStyle); 4] = [
+    ("Inline", gpui_flow::FrameTitleStyle::Inline),
+    ("Banner", gpui_flow::FrameTitleStyle::Banner),
+    ("Pill", gpui_flow::FrameTitleStyle::Pill),
+    ("Hidden", gpui_flow::FrameTitleStyle::Hidden),
+];
+pub(super) const FRAME_INSPECTOR_PADDINGS: [(&str, u16); 5] =
+    [("0", 0), ("12", 12), ("24", 24), ("36", 36), ("48", 48)];
+pub(super) const FRAME_INSPECTOR_GAPS: [(&str, u16); 3] = [("20", 20), ("40", 40), ("64", 64)];
+pub(super) const FRAME_INSPECTOR_REFLOWS: [(&str, gpui_flow::FrameReflow); 4] = [
+    ("Free", gpui_flow::FrameReflow::None),
+    ("Row", gpui_flow::FrameReflow::Row),
+    ("Column", gpui_flow::FrameReflow::Column),
+    ("Grid", gpui_flow::FrameReflow::Grid),
+];
+
+pub(super) fn frame_chip_width(label: &str) -> f32 {
+    (label.chars().count() as f32 * 5.2 + 12.0).max(26.0)
 }
 
 fn target(s: &FlowState) -> Option<(bool, SharedString, SharedString)> {
@@ -438,6 +482,41 @@ impl Architecture {
             .px_2()
             .py_1()
             .text_xs()
+            .text_color(if active { t.fg_strong } else { t.fg })
+            .border_1()
+            .border_color(if active { t.accent } else { t.line })
+            .focus_visible(|s| s.border_color(t.fg_strong))
+            .bg(if active { t.button_on } else { t.pane })
+            .hover(|s| s.bg(t.button_hover))
+            .on_click(cx.listener(move |this, _, w, cx| click(this, w, cx)))
+            .child(name)
+            .into_any_element()
+    }
+    fn chip(
+        id: String,
+        name: impl Into<SharedString>,
+        width: f32,
+        active: bool,
+        cx: &mut Context<Self>,
+        click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let name: SharedString = name.into();
+        let t = flow_tokens(cx);
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(name.clone())
+            .focusable()
+            .tab_stop(true)
+            .cursor_pointer()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .w(px(width))
+            .h(px(24.))
+            .rounded_md()
+            .text_size(px(10.0))
             .text_color(if active { t.fg_strong } else { t.fg })
             .border_1()
             .border_color(if active { t.accent } else { t.line })
@@ -851,6 +930,15 @@ impl Architecture {
             slash::PaletteAction::Shape(entry) => {
                 if entry.kind == "text" {
                     self.start_text(anchor, anchor, w, cx);
+                } else if entry.kind == "Boundary" {
+                    let id = self.core.state.read(cx).unique_id("group");
+                    let mut node = card(&id, "Frame", "Boundary")
+                        .size(entry.width, entry.height)
+                        .sketch(self.sketch_on(cx));
+                    node.position =
+                        FlowPoint::new(anchor.x - entry.width * 0.5, anchor.y - entry.height * 0.5);
+                    self.edit(cx, |s| place(s, node));
+                    self.begin_label(id, w, cx);
                 } else {
                     let id = self.core.state.read(cx).unique_id("shape");
                     let mut node = card(&id, "", entry.kind)
@@ -1132,6 +1220,7 @@ impl Render for Architecture {
         if self.target != selected {
             self.paint_channel = palette::Channel::Fill;
             self.show_style = false;
+            self.show_frame = false;
             self.target = selected;
             let text = self
                 .target
@@ -2107,6 +2196,7 @@ impl Dashboard for Architecture {
             file: Default::default(),
             paint_channel: palette::Channel::Fill,
             show_style: false,
+            show_frame: false,
             copied_style: None,
             branch: None,
             inline,

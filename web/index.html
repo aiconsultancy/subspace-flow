@@ -298,6 +298,104 @@
       <button id="copy" title="Copy style (⌥⌘C)">Copy style</button>
       <button id="paste" title="Paste style (⌥⌘V)">Paste style</button>
       <button id="brush" aria-pressed="false">Brush</button>
+      <div id="frame-controls" hidden>
+        <button
+          id="frame-mode-toggle"
+          type="button"
+          aria-pressed="false"
+          aria-controls="frame-style-pane frame-color-pane"
+          title="Edit frame fill and stroke"
+        >
+          Colours
+        </button>
+        <button
+          id="frame-collapse-btn"
+          type="button"
+          aria-label="Collapse frame"
+          title="Collapse frame"
+        >
+          <span id="frame-collapse-icon" aria-hidden="true">▾</span>
+          <span class="frame-collapse-label">Collapse</span>
+        </button>
+        <div id="frame-style-pane">
+          <div class="frame-group" data-frame-bg>
+            <span class="frame-label">Bg</span>
+            <span class="frame-seg" role="group" aria-label="Frame background">
+              <button type="button" data-value="tinted" aria-pressed="true">
+                Tint
+              </button>
+              <button type="button" data-value="solid" aria-pressed="false">
+                Solid
+              </button>
+              <button type="button" data-value="none" aria-pressed="false">
+                None
+              </button>
+            </span>
+          </div>
+          <div class="frame-group" data-frame-title>
+            <span class="frame-label">Title</span>
+            <span class="frame-seg" role="group" aria-label="Frame title style">
+              <button type="button" data-value="inline" aria-pressed="true">
+                Inline
+              </button>
+              <button type="button" data-value="banner" aria-pressed="false">
+                Banner
+              </button>
+              <button type="button" data-value="pill" aria-pressed="false">
+                Pill
+              </button>
+              <button type="button" data-value="hidden" aria-pressed="false">
+                Hide
+              </button>
+            </span>
+          </div>
+          <div class="frame-group" data-frame-pad>
+            <span class="frame-label">Pad</span>
+            <span class="frame-seg" role="group" aria-label="Frame padding">
+              <button type="button" data-value="12" aria-pressed="false">
+                12
+              </button>
+              <button type="button" data-value="24" aria-pressed="true">
+                24
+              </button>
+              <button type="button" data-value="40" aria-pressed="false">
+                40
+              </button>
+            </span>
+          </div>
+          <div class="frame-group" data-frame-reflow>
+            <span class="frame-label">Reflow</span>
+            <span class="frame-seg" role="group" aria-label="Frame reflow">
+              <button type="button" data-value="none" aria-pressed="true">
+                Free
+              </button>
+              <button type="button" data-value="row" aria-pressed="false">
+                Row
+              </button>
+              <button type="button" data-value="column" aria-pressed="false">
+                Col
+              </button>
+              <button type="button" data-value="grid" aria-pressed="false">
+                Grid
+              </button>
+            </span>
+          </div>
+        </div>
+        <div id="frame-color-pane" hidden>
+          <button type="button" id="frame-target-fill" aria-pressed="true">
+            Fill
+          </button>
+          <button type="button" id="frame-target-stroke" aria-pressed="false">
+            Stroke
+          </button>
+          <div
+            id="frame-swatches"
+            role="group"
+            aria-label="Frame colours"
+          ></div>
+          <button type="button" id="frame-color-reset">Reset</button>
+        </div>
+      </div>
     </div>
     <div id="minimap-wrap" hidden>
       <button

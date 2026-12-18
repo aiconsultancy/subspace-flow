@@ -26,6 +26,18 @@ impl Architecture {
         } else {
             "Unpin"
         };
+        let frame_target = if nodes == 1 && edges == 0 && !locked_selection {
+            selected_nodes.first().and_then(|n| {
+                (kind(n) == "Boundary"
+                    && !n.locked
+                    && !n.hidden
+                    && !n.user_hidden
+                    && n.stroke_points.is_empty())
+                .then(|| (n.id.clone(), n.frame_style, n.fill_color, n.stroke_color))
+            })
+        } else {
+            None
+        };
         let locked_ids: Vec<SharedString> = selected_nodes
             .iter()
             .filter(|n| n.locked)
@@ -168,7 +180,19 @@ impl Architecture {
                 .nodes
                 .iter()
                 .any(|n| n.selected && !kind(n).starts_with("icon:"));
-            if paintable || edges > 0 {
+            if let Some((frame_id, frame_style, frame_fill, frame_stroke)) = frame_target.clone() {
+                panel = panel
+                    .child(sidebar_heading("Color", true, &t))
+                    .child(Self::frame_colour_controls(
+                        frame_id.clone(),
+                        frame_style,
+                        frame_fill,
+                        frame_stroke,
+                        cx,
+                    ))
+                    .child(sidebar_heading("Frame", true, &t))
+                    .child(Self::frame_option_controls(frame_id, frame_style, cx));
+            } else if paintable || edges > 0 {
                 panel = panel.child(sidebar_heading("Color", true, &t)).child(
                     h_flex().gap_1().children(
                         [
@@ -381,5 +405,253 @@ impl Architecture {
                     )),
             )
             .into_any_element()
+    }
+
+    fn frame_colour_controls(
+        id: SharedString,
+        _style: gpui_flow::FrameStyle,
+        fill: Option<u32>,
+        stroke: Option<u32>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = flow_tokens(cx);
+        let mut panel = v_flex().gap_1();
+        for (caption, channel, colors, current) in [
+            ("Fill", palette::Channel::Fill, &palette::FILLS[..], fill),
+            (
+                "Stroke",
+                palette::Channel::Stroke,
+                &palette::STROKES[..],
+                stroke,
+            ),
+        ] {
+            let mut row = h_flex().items_center().gap_1();
+            row = row.child(
+                div()
+                    .w(px(34.))
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(t.muted)
+                    .child(caption),
+            );
+            for &(name, color) in colors {
+                let node_id = id.clone();
+                row = row.child(
+                    div()
+                        .id(format!("inspector-frame-{}-{name}", caption.to_lowercase()))
+                        .role(Role::Button)
+                        .aria_label(format!("{caption}: {name}"))
+                        .focusable()
+                        .tab_stop(true)
+                        .cursor_pointer()
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .size(px(20.))
+                        .rounded_full()
+                        .bg(rgb(color))
+                        .border_1()
+                        .border_color(if current == Some(color) {
+                            t.fg_strong
+                        } else {
+                            t.line
+                        })
+                        .text_xs()
+                        .text_color(rgb(gpui_flow::readable_ink(color)))
+                        .when(current == Some(color), |el| el.child("✓"))
+                        .hover(|el| el.border_color(t.fg_strong))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            let node_id = node_id.clone();
+                            s.edit(cx, |st| {
+                                let Some(n) = st.get_node(&node_id) else {
+                                    return;
+                                };
+                                if n.locked || kind(n) != "Boundary" {
+                                    return;
+                                }
+                                let mut next_style = n.frame_style;
+                                let (next_fill, next_stroke) = match channel {
+                                    palette::Channel::Fill => {
+                                        if next_style.background == gpui_flow::FrameBackground::None
+                                        {
+                                            next_style.background =
+                                                gpui_flow::FrameBackground::Tinted;
+                                        }
+                                        (Some(color), n.stroke_color)
+                                    }
+                                    palette::Channel::Stroke => (n.fill_color, Some(color)),
+                                };
+                                let _ = st.set_frame_appearance(
+                                    &node_id,
+                                    next_fill,
+                                    next_stroke,
+                                    next_style,
+                                );
+                            });
+                        })),
+                );
+            }
+            let reset_id = id.clone();
+            row = row.child(Self::chip(
+                format!("inspector-frame-reset-{}", caption.to_lowercase()),
+                "Reset",
+                frame_chip_width("Reset"),
+                false,
+                cx,
+                move |s, _, cx| {
+                    let node_id = reset_id.clone();
+                    s.edit(cx, |st| {
+                        let Some(n) = st.get_node(&node_id) else {
+                            return;
+                        };
+                        if n.locked || kind(n) != "Boundary" {
+                            return;
+                        }
+                        let (next_fill, next_stroke) = match channel {
+                            palette::Channel::Fill => (None, n.stroke_color),
+                            palette::Channel::Stroke => (n.fill_color, None),
+                        };
+                        let _ = st.set_frame_appearance(
+                            &node_id,
+                            next_fill,
+                            next_stroke,
+                            n.frame_style,
+                        );
+                    });
+                },
+            ));
+            panel = panel.child(row);
+        }
+        panel.into_any_element()
+    }
+
+    fn frame_option_controls(
+        id: SharedString,
+        style: gpui_flow::FrameStyle,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = flow_tokens(cx);
+        let caption =
+            |name: &'static str| div().text_size(px(10.0)).text_color(t.muted).child(name);
+        let mut panel = v_flex().gap_1();
+        let mut background = h_flex().gap_1().flex_wrap();
+        for (label, value) in FRAME_INSPECTOR_BACKGROUNDS {
+            let node_id = id.clone();
+            background = background.child(Self::chip(
+                format!("inspector-frame-bg-{label}"),
+                label,
+                frame_chip_width(label),
+                style.background == value,
+                cx,
+                move |s, _, cx| {
+                    let node_id = node_id.clone();
+                    s.edit(cx, |st| {
+                        let Some(style) = st.get_node(&node_id).map(|n| n.frame_style) else {
+                            return;
+                        };
+                        let mut next = style;
+                        next.background = value;
+                        let _ = st.set_frame_style(&node_id, next);
+                    });
+                },
+            ));
+        }
+        panel = panel.child(caption("Background")).child(background);
+        let mut title = h_flex().gap_1().flex_wrap();
+        for (label, value) in FRAME_INSPECTOR_TITLES {
+            let node_id = id.clone();
+            title = title.child(Self::chip(
+                format!("inspector-frame-title-{label}"),
+                label,
+                frame_chip_width(label),
+                style.title == value,
+                cx,
+                move |s, _, cx| {
+                    let node_id = node_id.clone();
+                    s.edit(cx, |st| {
+                        let Some(style) = st.get_node(&node_id).map(|n| n.frame_style) else {
+                            return;
+                        };
+                        let mut next = style;
+                        next.title = value;
+                        let _ = st.set_frame_style(&node_id, next);
+                    });
+                },
+            ));
+        }
+        panel = panel.child(caption("Title")).child(title);
+        let mut padding = h_flex().gap_1().flex_wrap();
+        for (label, value) in FRAME_INSPECTOR_PADDINGS {
+            let node_id = id.clone();
+            padding = padding.child(Self::chip(
+                format!("inspector-frame-pad-{label}"),
+                label,
+                frame_chip_width(label),
+                style.padding == value,
+                cx,
+                move |s, _, cx| {
+                    let node_id = node_id.clone();
+                    s.edit(cx, |st| {
+                        let Some(style) = st.get_node(&node_id).map(|n| n.frame_style) else {
+                            return;
+                        };
+                        let mut next = style;
+                        next.padding = value;
+                        let _ = st.set_frame_style(&node_id, next);
+                    });
+                },
+            ));
+        }
+        panel = panel.child(caption("Padding")).child(padding);
+        if style.reflow != gpui_flow::FrameReflow::None {
+            let mut gap = h_flex().gap_1().flex_wrap();
+            for (label, value) in FRAME_INSPECTOR_GAPS {
+                let node_id = id.clone();
+                gap = gap.child(Self::chip(
+                    format!("inspector-frame-gap-{label}"),
+                    label,
+                    frame_chip_width(label),
+                    style.gap == value,
+                    cx,
+                    move |s, _, cx| {
+                        let node_id = node_id.clone();
+                        s.edit(cx, |st| {
+                            let Some(style) = st.get_node(&node_id).map(|n| n.frame_style) else {
+                                return;
+                            };
+                            let mut next = style;
+                            next.gap = value;
+                            let _ = st.set_frame_style(&node_id, next);
+                        });
+                    },
+                ));
+            }
+            panel = panel.child(caption("Gap")).child(gap);
+        }
+        let mut reflow = h_flex().gap_1().flex_wrap();
+        for (label, value) in FRAME_INSPECTOR_REFLOWS {
+            let node_id = id.clone();
+            reflow = reflow.child(Self::chip(
+                format!("inspector-frame-reflow-{label}"),
+                label,
+                frame_chip_width(label),
+                style.reflow == value,
+                cx,
+                move |s, _, cx| {
+                    let node_id = node_id.clone();
+                    s.edit(cx, |st| {
+                        let Some(style) = st.get_node(&node_id).map(|n| n.frame_style) else {
+                            return;
+                        };
+                        let mut next = style;
+                        next.reflow = value;
+                        let _ = st.set_frame_style(&node_id, next);
+                    });
+                },
+            ));
+        }
+        panel = panel.child(caption("Reflow")).child(reflow);
+        panel.into_any_element()
     }
 }

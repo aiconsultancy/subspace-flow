@@ -487,7 +487,7 @@ main:focus-visible {
 }
 #lines {
   pointer-events: none;
-  z-index: -2147483648;
+  z-index: 0;
 }
 .node {
   display: flex;
@@ -628,6 +628,9 @@ body[data-detail-tier="system"] .node.icon span {
 #format {
   bottom: 12px;
   max-width: calc(100% - 16px);
+}
+#format {
+  max-width: calc(100vw - 16px);
 }
 #route:not([hidden]),
 #route button {
@@ -933,6 +936,285 @@ body[data-detail-tier="system"] .node.icon span {
     height: 21px;
   }
 }
+#format[hidden],
+#frame-controls[hidden],
+#frame-style-pane[hidden],
+#frame-color-pane[hidden] {
+  display: none !important;
+}
+#format.frame-mode:not([hidden]) {
+  width: max-content;
+  max-width: calc(100vw - 16px);
+}
+#frame-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 6px;
+  width: max-content;
+  max-width: 100%;
+  min-width: 0;
+  padding: 1px;
+}
+#frame-style-pane,
+#frame-color-pane {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+#frame-mode-toggle,
+#frame-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: #334155;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+#frame-mode-toggle:hover,
+#frame-collapse-btn:hover {
+  background: #e9f2f4;
+  border-color: #c3d0de;
+}
+#frame-mode-toggle[aria-pressed="true"] {
+  background: #e9f2f4;
+  border-color: #93cfc3;
+  color: var(--accent);
+}
+#frame-mode-toggle:disabled,
+#frame-collapse-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+#frame-collapse-icon {
+  font-size: 10px;
+  line-height: 1;
+}
+.frame-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.frame-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #586b81;
+  white-space: nowrap;
+}
+.frame-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 1px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #f8fafc;
+}
+.frame-seg button {
+  min-height: 22px;
+  padding: 2px 7px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #526479;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.frame-seg button:hover {
+  background: #e9f2f4;
+  color: #21344b;
+}
+.frame-seg button[aria-pressed="true"] {
+  background: #e9f2f4;
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px #93cfc3;
+}
+.frame-seg button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+#frame-target-fill,
+#frame-target-stroke {
+  min-height: 26px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: #526479;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+#frame-target-fill:hover,
+#frame-target-stroke:hover {
+  background: #e9f2f4;
+  border-color: #c3d0de;
+}
+#frame-target-fill[aria-pressed="true"],
+#frame-target-stroke[aria-pressed="true"] {
+  background: #e9f2f4;
+  border-color: #93cfc3;
+  color: var(--accent);
+}
+#frame-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  margin-inline: 2px;
+  max-width: 100%;
+  min-width: 0;
+}
+#frame-swatches .swatch {
+  padding: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid #21344b38;
+  background: var(--colour);
+  font-weight: 700;
+  line-height: 1;
+}
+#frame-swatches .swatch:hover {
+  box-shadow:
+    0 0 0 2px white,
+    0 0 0 3px var(--accent);
+}
+#frame-swatches .swatch[aria-pressed="true"]::after {
+  content: "✓";
+}
+#frame-swatches[data-channel="stroke"] {
+  color: white;
+}
+#frame-color-reset {
+  min-height: 26px;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: #526479;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+#frame-color-reset:hover {
+  background: #e9f2f4;
+  border-color: #c3d0de;
+  color: #21344b;
+}
+#frame-color-reset:disabled,
+#frame-swatches .swatch:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+#frame-color-pane {
+  padding-left: 4px;
+  border-left: 1px solid var(--line);
+}
+@media (max-width: 760px) {
+  #format:not([hidden]) {
+    max-width: calc(100vw - 16px);
+  }
+}
+@media (max-width: 680px) {
+  #format:not([hidden]) {
+    max-width: calc(100vw - 16px);
+  }
+  #format.frame-mode:not([hidden]) {
+    width: max-content;
+    max-width: calc(100vw - 16px);
+  }
+  #frame-controls {
+    width: min(100%, calc(100vw - 24px));
+  }
+  #frame-swatches .swatch {
+    width: 21px;
+    height: 21px;
+  }
+}
+@media (max-width: 480px) {
+  #format.frame-mode:not([hidden]) {
+    width: calc(100vw - 16px);
+    max-width: calc(100vw - 16px);
+  }
+  #frame-controls {
+    width: 100%;
+    gap: 3px 4px;
+    padding: 0;
+  }
+  #frame-style-pane,
+  #frame-color-pane {
+    width: 100%;
+    gap: 3px 6px;
+  }
+  #frame-color-pane {
+    padding: 4px 0 0;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+  .frame-seg button {
+    padding: 2px 6px;
+  }
+  .frame-collapse-label {
+    display: none;
+  }
+  #frame-collapse-btn {
+    padding-inline: 8px;
+  }
+}
+@media (max-width: 360px) {
+  #format.frame-mode:not([hidden]) {
+    width: calc(100vw - 16px);
+    max-width: calc(100vw - 16px);
+  }
+  #frame-controls {
+    gap: 3px;
+  }
+  #frame-style-pane,
+  #frame-color-pane {
+    gap: 3px 4px;
+  }
+  .frame-seg button {
+    padding: 2px 5px;
+    font-size: 10px;
+  }
+  .frame-label {
+    font-size: 9px;
+  }
+  #frame-mode-toggle,
+  #frame-collapse-btn,
+  #frame-target-fill,
+  #frame-target-stroke,
+  #frame-color-reset {
+    padding-inline: 7px;
+    font-size: 10px;
+  }
+  #frame-swatches .swatch {
+    width: 20px;
+    height: 20px;
+  }
+}
 #shape-picker {
   position: fixed;
   inset: auto;
@@ -1144,6 +1426,7 @@ main:not(.drawing) .node:hover,
   inset: 0 0 auto;
   height: min(36px, 100%);
   pointer-events: auto;
+  z-index: 1;
 }
 .node.frame.collapsed {
   pointer-events: auto;

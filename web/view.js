@@ -204,6 +204,13 @@ const defaultSlashShapes = [
     width: 160,
     height: 44,
   },
+  {
+    id: "frame",
+    kind: "Boundary",
+    title: "Frame",
+    subtitle: "Container with padding, title & reflow",
+    keywords: "frame boundary group container section box panel reflow",
+  },
 ];
 const DEFAULT_LAYOUT_PRESETS = [
   {
@@ -291,6 +298,12 @@ const detailModes = ["auto", "system", "service", "detail"];
 let generation = 0,
   previewing = false,
   pending;
+let previewWaiters = [];
+const pendingReflowFrames = new Map();
+let frameStyling = false,
+  frameChannel = "fill",
+  frameControlsId = null,
+  nextFrameId = 1;
 let collapseStatus = null;
 const searchState = { open: false, query: "", matches: [], active: -1 };
 let searchHighlight = {
@@ -688,12 +701,80 @@ function collaboratorInitials(name) {
     .join("");
   return letters || "?";
 }
+function defaultFrameStyle() {
+  return {
+    padding: 24,
+    gap: 40,
+    title: "inline",
+    background: "tinted",
+    reflow: "none",
+    fill: null,
+    stroke: null,
+  };
+}
+
+function cloneFrame(frame) {
+  const fallback = defaultFrameStyle();
+  const source = frame || {};
+  return {
+    padding: Number.isFinite(Number(source.padding))
+      ? Number(source.padding)
+      : fallback.padding,
+    gap: Number.isFinite(Number(source.gap))
+      ? Number(source.gap)
+      : fallback.gap,
+    title: source.title ?? fallback.title,
+    background: source.background ?? fallback.background,
+    reflow: source.reflow ?? fallback.reflow,
+    fill: source.fill ?? null,
+    stroke: source.stroke ?? null,
+  };
+}
+
+function sameFrame(a, b) {
+  const left = cloneFrame(a);
+  const right = cloneFrame(b);
+  return (
+    left.padding === right.padding &&
+    left.gap === right.gap &&
+    left.title === right.title &&
+    left.background === right.background &&
+    left.reflow === right.reflow &&
+    left.fill === right.fill &&
+    left.stroke === right.stroke
+  );
+}
+
+function defaultFrameResize() {
+  return {
+    minWidth: 160,
+    minHeight: 96,
+    maxWidth: null,
+    maxHeight: null,
+    ratio: false,
+  };
+}
+
+function isReflowFrame(node) {
+  return Boolean(
+    node &&
+    node.kind === "Boundary" &&
+    !node.collapsed &&
+    !node.locked &&
+    !node.hidden &&
+    !node.userHidden &&
+    cloneFrame(node.frame).reflow !== "none",
+  );
+}
+
 function normalizeNode(n) {
   n.userHidden = Boolean(n.userHidden ?? n.user_hidden);
   n.locked = Boolean(n.locked);
   n.pinned = Boolean(n.pinned);
   n.z = Number.isFinite(Number(n.z)) ? Number(n.z) : 0;
   n.parent = n.parent ?? null;
+  if (n.kind === "Boundary")
+    n.frame = { ...defaultFrameStyle(), ...cloneFrame(n.frame) };
   return n;
 }
 
@@ -711,8 +792,10 @@ const SIMPLE_LAYER_KINDS = new Set([
 ]);
 
 function ensureUnlockedMetadata(node) {
-  if (!node || !node._wasLockedLoad || node.locked || node.hidden || node.asset)
-    return;
+  if (!node) return;
+  if (node.kind === "Boundary" && !node.locked && !node.hidden && !node.resize)
+    node.resize = defaultFrameResize();
+  if (!node._wasLockedLoad || node.locked || node.hidden || node.asset) return;
   const stroke = Boolean(node.stroke_points?.length);
   const icon = String(node.kind ?? "").startsWith("icon:");
   if (!stroke && !icon && node.draggable !== false && !node.editableLabel)
@@ -817,9 +900,12 @@ function snapshotLayers() {
         pinned: Boolean(n.pinned),
         z: Number(n.z ?? 0),
         parent: n.parent ?? null,
-        ...(n.kind === "Boundary"
-          ? { x: n.x, y: n.y, width: n.width, height: n.height }
-          : {}),
+        x: n.x,
+        y: n.y,
+        width: n.width,
+        height: n.height,
+        frame: n.kind === "Boundary" ? cloneFrame(n.frame) : null,
+        resize: n.resize ? { ...n.resize } : null,
       },
     ]),
   );
@@ -846,10 +932,13 @@ function syncLayerNodeDom(n) {
   if (!button) return;
   button.style.zIndex = String(Number(n.z ?? 0));
   button.classList.toggle("locked", Boolean(n.locked));
-  if (n.kind === "Boundary") syncFrameToggle(n, button);
+  if (n.kind === "Boundary") {
+    ensureUnlockedMetadata(n);
+    syncFrameToggle(n, button);
+  }
 }
 
-function applyLayerMutation(statusMessage, mutateFn) {
+function applyLayerMutation(statusMessage, mutateFn, reflowFrames = null) {
   if (!graph || saving || conflict || drag) return false;
   const before = snapshotLayers();
   mutateFn();
@@ -857,19 +946,27 @@ function applyLayerMutation(statusMessage, mutateFn) {
     renderLayers();
     return false;
   }
-  undo.push({ layers: before });
+  const entry = { layers: before, layersAfter: null };
+  undo.push(entry);
   redo.length = 0;
   for (const n of graph.nodes) syncLayerNodeDom(n);
   renderLayers();
   syncLayerIsolationUI();
   controls();
+  const reflow = reflowFrames?.length ? reflowFrames : null;
+  const finish = () => {
+    entry.layersAfter = snapshotLayers();
+  };
   if (statusMessage) {
     collapseStatus = statusMessage;
     status(statusMessage);
-    preview().then(() => {
+    preview(reflow).then(() => {
+      finish();
       if (collapseStatus === statusMessage) collapseStatus = null;
     });
-  } else preview();
+  } else {
+    preview(reflow).then(finish);
+  }
   syncSearchAfterChange();
   return true;
 }
@@ -1064,13 +1161,23 @@ function reparentLayer(id, nextParent) {
       return;
     }
   }
+  const oldParentId = node.parent ?? null;
+  const reflowFrames = [];
+  const oldParent = oldParentId ? byId.get(oldParentId) : null;
+  const newParent = parentId ? byId.get(parentId) : null;
+  if (isReflowFrame(oldParent)) reflowFrames.push({ id: oldParentId });
+  if (isReflowFrame(newParent)) reflowFrames.push({ id: parentId });
   const title = nodeTitle(node) || node.id;
   const message = parentId
     ? `Moved ${title} into ${nodeTitle(byId.get(parentId)) || parentId}`
     : `Moved ${title} to top level`;
-  applyLayerMutation(message, () => {
-    node.parent = parentId;
-  });
+  applyLayerMutation(
+    message,
+    () => {
+      node.parent = parentId;
+    },
+    reflowFrames,
+  );
 }
 
 function toggleLayerIsolation(id) {
@@ -2489,7 +2596,7 @@ function mount(node) {
       label.textContent = node.label.split("\n")[0];
       button.append(label);
     }
-  } else {
+  } else if (node.kind !== "Boundary") {
     button.classList.add("card");
     button.classList.toggle("sketch", node.sketch);
     const category = document.createElement("small");
@@ -2570,7 +2677,11 @@ function applyVisibility(result) {
     if (Object.hasOwn(info, "parent")) node.parent = info.parent ?? null;
     if (Object.hasOwn(info, "editableLabel"))
       node.editableLabel = Boolean(info.editableLabel);
-    if (Object.hasOwn(info, "resize")) node.resize = info.resize ?? node.resize;
+    if (Object.hasOwn(info, "resize"))
+      node.resize =
+        info.resize ?? (node.kind === "Boundary" ? null : node.resize);
+    if (Object.hasOwn(info, "frame") && info.frame)
+      node.frame = cloneFrame(info.frame);
     if (Object.hasOwn(info, "appearance"))
       node.appearance = info.appearance ?? node.appearance;
     if (typeof info.childCount === "number") node.childCount = info.childCount;
@@ -2768,6 +2879,7 @@ function snapshot(nodes) {
     symbol: n.symbol,
     childCount: n.childCount,
     proxyCount: n.proxyCount,
+    frame: n.kind === "Boundary" ? cloneFrame(n.frame) : null,
   }));
 }
 
@@ -2808,6 +2920,7 @@ function baselinePreview() {
       ...(typeof item.proxyCount === "number"
         ? { proxyCount: item.proxyCount }
         : {}),
+      ...(item.frame ? { frame: cloneFrame(item.frame) } : {}),
     };
     bounds[n.id] = {
       x: n.x,
@@ -2855,7 +2968,8 @@ function changes() {
     lockedEdits = Object.create(null),
     pinnedEdits = Object.create(null),
     z_indices = Object.create(null),
-    parents = Object.create(null);
+    parents = Object.create(null),
+    frames = Object.create(null);
   for (const {
     n,
     kind,
@@ -2870,6 +2984,7 @@ function changes() {
     pinned,
     z,
     parent,
+    frame,
   } of original) {
     if (!added.delete(n)) {
       remove_nodes.push(n.id);
@@ -2899,6 +3014,8 @@ function changes() {
     if (Number(n.z ?? 0) !== Number(z ?? 0)) z_indices[n.id] = Number(n.z ?? 0);
     if ((n.parent ?? null) !== (parent ?? null))
       parents[n.id] = n.parent ?? null;
+    if (n.kind === "Boundary" && !sameFrame(n.frame, frame))
+      frames[n.id] = cloneFrame(n.frame);
   }
   const add_nodes = Array.from(added, nodeDraft);
   const removed = new Set(savedEdges.keys());
@@ -2998,6 +3115,7 @@ function changes() {
     ...(Object.keys(pinnedEdits).length ? { pinned: pinnedEdits } : {}),
     ...(Object.keys(z_indices).length ? { z_indices } : {}),
     ...(Object.keys(parents).length ? { parents } : {}),
+    ...(Object.keys(frames).length ? { frames } : {}),
     positions,
     kinds,
     sizes,
@@ -3126,6 +3244,7 @@ function nodeDraft(n) {
     text: n.label,
     sketch: n.sketch,
     wrap: n.wrap,
+    ...(n.kind === "Boundary" ? { frame: cloneFrame(n.frame) } : {}),
   };
 }
 
@@ -3317,7 +3436,8 @@ function applySlash(item) {
   const anchor = slashState.anchor;
   closeSlash(false);
   if (item.category === "Shape") {
-    if (item.kind === "text") newNote(anchor);
+    if (item.kind === "Boundary") createFrame(anchor);
+    else if (item.kind === "text") newNote(anchor);
     else {
       const n = shapeDraft(
         {
@@ -3334,6 +3454,54 @@ function applySlash(item) {
   } else if (item.category === "Layout") {
     createLayout(item, anchor);
   }
+}
+
+function nextFrameNodeId() {
+  const ids = new Set((graph?.nodes ?? []).map((n) => n.id));
+  let id;
+  do id = `frame-${nextFrameId++}`;
+  while (ids.has(id));
+  return id;
+}
+
+function createFrame(anchor) {
+  const width = 360,
+    height = 240;
+  const boundaryZ = graph.nodes
+    .filter((n) => n.kind === "Boundary")
+    .map((n) => Number(n.z ?? 0))
+    .filter(Number.isFinite);
+  const n = {
+    id: nextFrameNodeId(),
+    kind: "Boundary",
+    label: "Frame",
+    x: anchor.x - width / 2,
+    y: anchor.y - height / 2,
+    width,
+    height,
+    z: Math.min(0, ...boundaryZ) - 1,
+    sketch: Boolean(graph.sketch),
+    frame: defaultFrameStyle(),
+    resize: defaultFrameResize(),
+    draggable: true,
+    editableLabel: true,
+    collapsed: false,
+    childCount: 0,
+    proxyCount: 0,
+    hidden: false,
+    userHidden: false,
+    locked: false,
+    pinned: false,
+    parent: null,
+  };
+  graph.nodes.push(n);
+  mount(n);
+  select(n);
+  undo.push({ created: n });
+  redo.length = 0;
+  buttons.get(n.id)?.focus({ preventScroll: true });
+  preview();
+  editLabel(n, false, true);
 }
 
 function createLayout(layout, anchor) {
@@ -5411,6 +5579,213 @@ function setColour(value) {
   });
 }
 
+function captureFrameRects() {
+  const snap = new Map();
+  for (const n of graph?.nodes ?? []) {
+    snap.set(n.id, {
+      x: n.x,
+      y: n.y,
+      width: n.width,
+      height: n.height,
+      frame: n.kind === "Boundary" ? cloneFrame(n.frame) : null,
+    });
+  }
+  return snap;
+}
+
+function applyFrameRects(snap) {
+  if (!snap) return;
+  for (const n of graph?.nodes ?? []) {
+    const saved = snap.get(n.id);
+    if (!saved) continue;
+    n.x = saved.x;
+    n.y = saved.y;
+    n.width = saved.width;
+    n.height = saved.height;
+    if (n.kind === "Boundary" && saved.frame) n.frame = cloneFrame(saved.frame);
+    const button = buttons.get(n.id);
+    if (button) {
+      button.style.width = `${n.width}px`;
+      button.style.height = `${n.height}px`;
+      place(n);
+    }
+  }
+  showGrips();
+  renderMinimap();
+}
+
+function framePalette(channel) {
+  if (channel === "fill")
+    return graph?.palette?.fills ?? graph?.palette?.fill ?? [];
+  return (
+    graph?.palette?.strokes ??
+    graph?.palette?.stroke ??
+    graph?.palette?.fills ??
+    graph?.palette?.fill ??
+    []
+  );
+}
+
+function syncFrameControls() {
+  const frameControls = $("frame-controls");
+  if (!frameControls) return;
+  const [n] = selection;
+  const active =
+    !frameControls.hidden &&
+    selection.size === 1 &&
+    n?.kind === "Boundary" &&
+    !n.locked;
+  if (!active) {
+    frameStyling = false;
+    frameChannel = "fill";
+    frameControlsId = null;
+    $("frame-mode-toggle").setAttribute("aria-pressed", "false");
+    $("frame-mode-toggle").textContent = "Colours";
+    return;
+  }
+  if (frameControlsId !== n.id) {
+    frameControlsId = n.id;
+    frameStyling = false;
+    frameChannel = "fill";
+  }
+  const frame = cloneFrame(n.frame);
+  const locked = saving || conflict || Boolean(n.locked);
+  $("frame-style-pane").hidden = frameStyling;
+  $("frame-color-pane").hidden = !frameStyling;
+  const mode = $("frame-mode-toggle");
+  mode.textContent = frameStyling ? "Style" : "Colours";
+  mode.title = frameStyling
+    ? "Edit frame layout, title and background"
+    : "Edit frame fill and stroke";
+  mode.setAttribute("aria-pressed", String(frameStyling));
+  mode.disabled = locked;
+  const collapse = $("frame-collapse-btn");
+  const collapsed = Boolean(n.collapsed);
+  $("frame-collapse-icon").textContent = collapsed ? "▸" : "▾";
+  collapse.querySelector(".frame-collapse-label").textContent = collapsed
+    ? "Expand"
+    : "Collapse";
+  collapse.setAttribute(
+    "aria-label",
+    `${collapsed ? "Expand" : "Collapse"} frame`,
+  );
+  collapse.title = collapsed ? "Expand frame · C" : "Collapse frame · C";
+  collapse.disabled = locked || !graph?.shapes || Boolean(drag);
+  const groups = [
+    ["data-frame-bg", String(frame.background)],
+    ["data-frame-title", String(frame.title)],
+    ["data-frame-pad", String(frame.padding)],
+    ["data-frame-reflow", String(frame.reflow)],
+  ];
+  for (const [selector, current] of groups) {
+    for (const button of frameControls.querySelectorAll(
+      `[${selector}] button`,
+    )) {
+      button.setAttribute(
+        "aria-pressed",
+        String(button.dataset.value === current),
+      );
+      button.disabled = locked;
+    }
+  }
+  $("frame-target-fill").setAttribute(
+    "aria-pressed",
+    String(frameChannel === "fill"),
+  );
+  $("frame-target-stroke").setAttribute(
+    "aria-pressed",
+    String(frameChannel === "stroke"),
+  );
+  $("frame-target-fill").disabled = $("frame-target-stroke").disabled = locked;
+  const swatches = $("frame-swatches");
+  const label = frameChannel === "fill" ? "Fill" : "Stroke";
+  const palette = framePalette(frameChannel);
+  const paletteKey = `${frameChannel}:${palette.map(([name, colour]) => `${name}=${colour}`).join(",")}`;
+  if (swatches.dataset.paletteKey !== paletteKey) {
+    swatches.dataset.paletteKey = paletteKey;
+    swatches.dataset.channel = frameChannel;
+    swatches.setAttribute("aria-label", `${label} colours`);
+    swatches.replaceChildren();
+    for (const [name, colour] of palette) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "swatch";
+      button.value = colour;
+      button.setAttribute("aria-label", `${label}: ${name}`);
+      button.title = `${label}: ${name} · ${rgb(colour).toUpperCase()}`;
+      button.style.setProperty("--colour", rgb(colour));
+      button.onclick = () => setFrameColour(colour);
+      swatches.append(button);
+    }
+  } else {
+    swatches.dataset.channel = frameChannel;
+    swatches.setAttribute("aria-label", `${label} colours`);
+  }
+  for (const button of swatches.children) {
+    button.disabled = locked;
+    button.setAttribute(
+      "aria-pressed",
+      String(Number(button.value) === frame[frameChannel]),
+    );
+  }
+  const reset = $("frame-color-reset");
+  reset.textContent = "Reset";
+  reset.title = `Reset frame ${frameChannel}`;
+  reset.setAttribute("aria-label", reset.title);
+  reset.disabled = locked || frame[frameChannel] == null;
+}
+
+function setFrameProperty(patch, options = {}) {
+  const [n] = selection;
+  if (
+    selection.size !== 1 ||
+    n?.kind !== "Boundary" ||
+    n.locked ||
+    conflict ||
+    saving ||
+    drag ||
+    editor ||
+    previewing
+  )
+    return false;
+  const nextFrame = { ...cloneFrame(n.frame), ...patch };
+  if (sameFrame(n.frame, nextFrame)) {
+    syncFrameControls();
+    return false;
+  }
+  const before = captureFrameRects();
+  const entry = { frameEdit: { before, after: null } };
+  undo.push(entry);
+  redo.length = 0;
+  n.frame = nextFrame;
+  syncFrameControls();
+  const reflowFrames = options.reflow && !n.collapsed ? [{ id: n.id }] : null;
+  const done = preview(reflowFrames);
+  controls(options.message || undefined);
+  Promise.resolve(done).then((ok) => {
+    if (ok === false) return;
+    if (!entry.frameEdit.after) {
+      const current = graph.nodes.find((item) => item.id === n.id);
+      if (current && sameFrame(current.frame, nextFrame))
+        entry.frameEdit.after = captureFrameRects();
+    }
+    showGrips();
+    syncFrameControls();
+    controls();
+  });
+  return true;
+}
+
+function setFrameColour(value) {
+  const [n] = selection;
+  if (selection.size !== 1 || n?.kind !== "Boundary" || n.locked) return;
+  const frame = cloneFrame(n.frame);
+  const patch = { [frameChannel]: value };
+  if (frameChannel === "fill" && value != null && frame.background === "none")
+    patch.background = "tinted";
+  setFrameProperty(patch, { reflow: false });
+}
+
 const styleToggle = $("style-toggle");
 let styling = false;
 styleToggle.onclick = () => {
@@ -5425,6 +5800,24 @@ const presetLabels = {
 function showStyle() {
   const [n] = selection;
   const row = $("colours");
+  const frameMode =
+    !$("format").hidden && selection.size === 1 && n?.kind === "Boundary";
+  $("format").classList.toggle("frame-mode", frameMode);
+  $("frame-controls").hidden = !frameMode;
+  if (frameMode) {
+    styleToggle.hidden = true;
+    row.hidden = true;
+    $("presets").hidden = true;
+    $("copy").hidden = true;
+    $("paste").hidden = true;
+    $("brush").hidden = true;
+    syncFrameControls();
+    return;
+  }
+  $("copy").hidden = false;
+  $("paste").hidden = false;
+  $("brush").hidden = false;
+  syncFrameControls();
   styleToggle.hidden = $("format").hidden || selection.size !== 1 || brushing;
   row.hidden = styleToggle.hidden || styling;
   $("presets").hidden = styleToggle.hidden || !styling;
@@ -5491,6 +5884,45 @@ for (const key of ["fill", "stroke"])
     showStyle();
   };
 $("reset-colour").onclick = () => setColour(null);
+
+$("frame-mode-toggle").onclick = () => {
+  if ($("frame-controls").hidden) return;
+  frameStyling = !frameStyling;
+  syncFrameControls();
+  showGrips();
+  renderMinimap();
+};
+$("frame-collapse-btn").onclick = () => {
+  const [n] = selection;
+  if (selection.size === 1 && n?.kind === "Boundary") toggleBoundaryCollapse(n);
+};
+for (const [attr, property] of [
+  ["frame-bg", "background"],
+  ["frame-title", "title"],
+  ["frame-pad", "padding"],
+  ["frame-reflow", "reflow"],
+]) {
+  for (const button of document.querySelectorAll(
+    `#frame-controls [data-${attr}] button`,
+  )) {
+    button.onclick = () => {
+      const raw = button.dataset.value;
+      const value = property === "padding" ? Number(raw) : raw;
+      const reflow =
+        property === "padding" || property === "title" || property === "reflow";
+      setFrameProperty({ [property]: value }, { reflow });
+    };
+  }
+}
+for (const key of ["fill", "stroke"]) {
+  $(`frame-target-${key}`).onclick = () => {
+    frameChannel = key;
+    syncFrameControls();
+    showGrips();
+    renderMinimap();
+  };
+}
+$("frame-color-reset").onclick = () => setFrameColour(null);
 
 // Meaning-based find: matches visible nodes and connectors by title, subtitle,
 // kind, technology, role, boundary context and connector traits, entirely client-side.
@@ -6638,10 +7070,12 @@ function controls(message) {
     layoutApply.disabled = !layoutPreview || layoutPending || editingBlocked();
   showTrunks();
   showRoute();
+  const frameSelected =
+    selection.size === 1 && selectedShape?.kind === "Boundary";
   $("format").hidden =
     !!editor ||
     !!drag?.probe ||
-    !selectedShape?.appearance ||
+    (!selectedShape?.appearance && !frameSelected) ||
     lockedSelected ||
     tool !== "select";
   showStyle();
@@ -6701,17 +7135,45 @@ function controls(message) {
   );
 }
 
+function queueReflowFrames(list) {
+  for (const item of list ?? []) {
+    if (!item?.id) continue;
+    const directive = { id: item.id };
+    if (Number.isFinite(item.constrain_width))
+      directive.constrain_width = item.constrain_width;
+    pendingReflowFrames.set(item.id, directive);
+  }
+}
+
+function takeReflowFrames() {
+  if (!pendingReflowFrames.size) return null;
+  const list = Array.from(pendingReflowFrames.values());
+  pendingReflowFrames.clear();
+  return list;
+}
+
 // Keep one request in flight. Render its result even if the pointer is moving.
-async function preview() {
+async function preview(reflowFrames = null) {
+  if (reflowFrames?.length) queueReflowFrames(reflowFrames);
   generation++;
-  if (previewing || saving || conflict) return;
+  const target = generation;
+  if (previewing)
+    return new Promise((resolve) => previewWaiters.push({ target, resolve }));
+  if (saving || conflict) {
+    pendingReflowFrames.clear();
+    return false;
+  }
   previewing = true;
   pending = new AbortController();
+  let lastVersion = 0;
+  let applied = false;
   try {
     let version;
     do {
       version = generation;
       const edits = changes();
+      const reflow = takeReflowFrames();
+      if (reflow) edits.reflow_frames = reflow;
       if (drag?.eraser)
         edits.erase = { samples: drag.samples, zoom, whole: !!drag.whole };
       if (selectedEdge) edits.focus_edge = selectedEdge.link.id;
@@ -6724,6 +7186,7 @@ async function preview() {
       const result = dirty(edits)
         ? await request("/api/preview", "POST", edits, pending.signal)
         : baselinePreview();
+      lastVersion = version;
       if (edits.erase) {
         if (drag?.eraser && version === generation) showSweep(result);
         continue;
@@ -6757,6 +7220,7 @@ async function preview() {
         }
       }
     } while (version !== generation && !saving);
+    applied = !saving && lastVersion === generation;
   } catch (e) {
     if (e.name !== "AbortError") {
       searchRevealTarget = null;
@@ -6766,6 +7230,11 @@ async function preview() {
     }
   } finally {
     previewing = false;
+    pending = null;
+    const waiters = previewWaiters;
+    previewWaiters = [];
+    for (const waiter of waiters)
+      waiter.resolve(applied && waiter.target <= lastVersion);
   }
 }
 
@@ -6849,14 +7318,15 @@ function groupFor(id) {
 function record(group) {
   if (
     group.some(
-      ({ n, kind, x, y, width, height, appearance, label }) =>
+      ({ n, kind, x, y, width, height, appearance, label, frame }) =>
         n.kind !== kind ||
         n.width !== width ||
         n.height !== height ||
         n.x !== x ||
         n.y !== y ||
         n.appearance !== appearance ||
-        n.label !== label,
+        n.label !== label ||
+        (frame != null && !sameFrame(n.frame, frame)),
     )
   ) {
     undo.push(group);
@@ -6889,6 +7359,7 @@ function cloneUndoValue(value) {
 
 function restore(from, to) {
   if (saving || drag || !from.length) return;
+  pendingReflowFrames.clear();
   if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
   closeSlash(false);
   picking?.abort();
@@ -6921,22 +7392,52 @@ function restore(from, to) {
     syncSearchAfterChange();
     return;
   }
+  if (group.frameEdit) {
+    clearEdge();
+    const edit = group.frameEdit;
+    const goingBack = from === undo;
+    if (goingBack) {
+      if (!edit.after) edit.after = captureFrameRects();
+      applyFrameRects(edit.before);
+    } else {
+      if (!edit.after) edit.after = captureFrameRects();
+      applyFrameRects(edit.after);
+    }
+    to.push(group);
+    syncFrameControls();
+    refreshBoundarySymbols();
+    showGrips();
+    renderMinimap();
+    controls();
+    preview();
+    syncSearchAfterChange();
+    return;
+  }
   if (group.layers) {
     clearEdge();
-    to.push({ layers: snapshotLayers() });
+    const goingBack = from === undo;
+    if (goingBack && !group.layersAfter) group.layersAfter = snapshotLayers();
+    const target = goingBack
+      ? group.layers
+      : (group.layersAfter ?? group.layers);
+    to.push(group);
     for (const node of graph.nodes) {
-      const saved = group.layers.get(node.id);
+      const saved = target.get(node.id);
       if (!saved) continue;
       node.userHidden = Boolean(saved.userHidden);
       node.locked = Boolean(saved.locked);
       node.pinned = Boolean(saved.pinned);
       node.z = Number(saved.z ?? 0);
       node.parent = saved.parent ?? null;
-      if (node.kind === "Boundary" && saved.width != null) {
+      if (saved.width != null) {
         node.x = saved.x;
         node.y = saved.y;
         node.width = saved.width;
         node.height = saved.height;
+        if (node.kind === "Boundary" && saved.frame)
+          node.frame = cloneFrame(saved.frame);
+        if (Object.hasOwn(saved, "resize"))
+          node.resize = saved.resize ? { ...saved.resize } : null;
         const button = buttons.get(node.id);
         if (button) {
           button.style.width = `${node.width}px`;
@@ -6946,6 +7447,9 @@ function restore(from, to) {
       }
       syncLayerNodeDom(node);
     }
+    refreshBoundarySymbols();
+    showGrips();
+    renderMinimap();
     renderLayers();
     syncLayerIsolationUI();
     controls();
@@ -7080,6 +7584,7 @@ function restore(from, to) {
       width,
       height,
       wrap,
+      frame,
     } of group)
       Object.assign(n, {
         kind,
@@ -7089,6 +7594,7 @@ function restore(from, to) {
         width,
         height,
         wrap,
+        ...(frame ? { frame: cloneFrame(frame) } : {}),
       });
     move(group, 0, 0);
   }
@@ -7098,6 +7604,7 @@ function restore(from, to) {
 
 async function save() {
   if ($("save").disabled) return;
+  pendingReflowFrames.clear();
   saving = true;
   pending?.abort();
   generation++;
@@ -7422,6 +7929,7 @@ canvas.onpointerdown = (e) => {
       y: e.clientY,
       direction: e.target.dataset.direction,
       group: snapshot([...selection]),
+      rectsBefore: captureFrameRects(),
     };
     controls();
     return;
@@ -7512,7 +8020,9 @@ canvas.onpointerdown = (e) => {
     tx,
     ty,
     button,
+    node,
     group: button && groupFor(button.dataset.id),
+    rectsBefore: button ? captureFrameRects() : null,
   };
   controls();
 };
@@ -7583,7 +8093,8 @@ function resize(e) {
   button.style.width = `${w}px`;
   button.style.height = `${h}px`;
   showGrips();
-  preview();
+  if (isReflowFrame(n)) preview([{ id: n.id, constrain_width: n.width }]);
+  else preview();
 }
 canvas.onpointermove = (e) => {
   if (drag?.id !== e.pointerId || drag.released) return;
@@ -7704,6 +8215,8 @@ function finish(cancel, split) {
     preview();
     return;
   }
+  if (cancel && current.direction && current.rectsBefore)
+    applyFrameRects(current.rectsBefore);
   if (cancel && current.direction) {
     const { n, width, height, wrap } = current.group[0];
     Object.assign(n, { width, height, wrap });
@@ -7713,6 +8226,45 @@ function finish(cancel, split) {
     tx = current.tx;
     ty = current.ty;
     view();
+  }
+  const finishReflowUndo = (message) => {
+    controls(message);
+    Promise.resolve(done).then((ok) => {
+      if (ok === false) return;
+      if (!entry.frameEdit.after) entry.frameEdit.after = captureFrameRects();
+      showGrips();
+      syncFrameControls();
+      controls();
+    });
+  };
+  let entry, done;
+  if (!cancel && current.direction) {
+    const frame = current.group?.[0]?.n;
+    if (frame && isReflowFrame(frame) && current.rectsBefore) {
+      entry = { frameEdit: { before: current.rectsBefore, after: null } };
+      undo.push(entry);
+      redo.length = 0;
+      done = preview([{ id: frame.id, constrain_width: frame.width }]);
+      finishReflowUndo();
+      return;
+    }
+  }
+  if (!cancel && !current.direction && current.node?.parent) {
+    const parent = graph.nodes.find((n) => n.id === current.node.parent);
+    const moved = current.group?.some(
+      ({ n, x, y, width, height }) =>
+        n.x !== x || n.y !== y || n.width !== width || n.height !== height,
+    );
+    if (parent && isReflowFrame(parent) && current.rectsBefore) {
+      if (moved) {
+        entry = { frameEdit: { before: current.rectsBefore, after: null } };
+        undo.push(entry);
+        redo.length = 0;
+        done = preview([{ id: parent.id }]);
+        finishReflowUndo();
+      } else controls();
+      return;
+    }
   }
   record(current.group || []);
 }
@@ -8440,6 +8992,7 @@ try {
     normalizeNode(node);
     node.pinned = Boolean(node.pinned);
     if (node.locked) node._wasLockedLoad = true;
+    ensureUnlockedMetadata(node);
   }
   graph.layout_constraints = cloneConstraints(graph.layout_constraints ?? []);
   layoutConstraints = cloneConstraints(graph.layout_constraints);

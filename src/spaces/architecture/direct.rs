@@ -38,6 +38,30 @@ pub(super) fn selected_shape(state: &FlowState) -> Option<&FlowNode> {
     .then_some(n)
 }
 
+fn frame_caption_width(caption: &str) -> f32 {
+    caption.chars().count() as f32 * 6.0 + 4.0
+}
+
+fn frame_group_width(caption: &str, labels: &[&str]) -> f32 {
+    frame_caption_width(caption)
+        + labels
+            .iter()
+            .map(|label| 3.0 + frame_chip_width(label))
+            .sum::<f32>()
+}
+
+fn frame_options_width() -> f32 {
+    let backgrounds: [&str; 3] = FRAME_BAR_BACKGROUNDS.map(|(label, _)| label);
+    let titles: [&str; 4] = FRAME_BAR_TITLES.map(|(label, _)| label);
+    let paddings: [&str; 3] = FRAME_BAR_PADDINGS.map(|(label, _)| label);
+    let reflows: [&str; 4] = FRAME_BAR_REFLOWS.map(|(label, _)| label);
+    let groups = frame_group_width("Bg", &backgrounds)
+        + frame_group_width("Title", &titles)
+        + frame_group_width("Pad", &paddings)
+        + frame_group_width("Reflow", &reflows);
+    groups + 3.0 + 6.0 * 4.0
+}
+
 pub(super) fn source_node(state: &FlowState) -> Option<&FlowNode> {
     selected_shape(state).filter(|n| n.parent_id.is_none())
 }
@@ -621,6 +645,7 @@ impl Architecture {
             } else {
                 below.min(ch - 48.)
             };
+            let top = top.clamp(76., (ch - 48.).max(76.));
             let t = flow_tokens(cx);
             let unlock_id = id.clone();
             return Some(
@@ -670,14 +695,20 @@ impl Architecture {
         }
         let extend = source_node(state).is_some();
         let shape = !multiple && editable && formats::simple(kind(n)) && kind(n) != "text";
+        let frame_panel = !multiple && frame;
+        let frame_options = frame_panel && self.show_frame;
         let show_next = extend && cw >= 630.;
-        let show_label = !multiple && editable && (!shape || cw >= 550.);
+        let show_label = !multiple && editable && (!shape || cw >= 550.) && !frame_options;
         let width = if shape {
             460. + if show_label { 66. } else { 0. } + if show_next { 76. } else { 0. }
         } else if multiple {
             354.
-        } else if frame {
-            432.
+        } else if frame_panel {
+            if frame_options {
+                156. + frame_options_width()
+            } else {
+                640.
+            }
         } else if extend {
             350.
         } else if editable {
@@ -705,6 +736,7 @@ impl Architecture {
         } else {
             below.min(ch - 48.)
         };
+        let top = top.clamp(76., (ch - 48.).max(76.));
         let t = flow_tokens(cx);
         let mut bar = h_flex()
             .absolute()
@@ -738,7 +770,7 @@ impl Architecture {
                 |s, w, cx| s.add_step(Direction::Right, w, cx),
             ));
         }
-        if multiple || frame {
+        if multiple || (frame && !frame_options) {
             bar = bar.child(tb(
                 "wrap",
                 IconName::Layers,
@@ -749,7 +781,7 @@ impl Architecture {
                 cx,
             ));
         }
-        if !multiple && frame {
+        if !multiple && frame && !frame_options {
             let boundary_id = id.clone();
             bar = bar.child(tb(
                 "boundary-collapse",
@@ -812,6 +844,24 @@ impl Architecture {
                 cx,
                 |s, w, cx| s.copy_style(true, w, cx),
             ));
+        } else if frame_panel {
+            bar = bar.child(div().w(px(1.)).h(px(18.)).bg(t.line));
+            bar = bar.child(Self::button(
+                "frame-panel",
+                if self.show_frame { "Colours" } else { "Frame" },
+                self.show_frame,
+                cx,
+                |s, w, cx| {
+                    s.show_frame = !s.show_frame;
+                    w.focus(&s.core.flow.focus_handle(cx), cx);
+                    cx.notify();
+                },
+            ));
+            bar = bar.child(if self.show_frame {
+                self.frame_options(id.clone(), cx)
+            } else {
+                self.frame_colours(id.clone(), cx)
+            });
         } else if colors {
             if editable || multiple {
                 bar = bar.child(div().w(px(1.)).h(px(18.)).bg(t.line));
@@ -888,6 +938,293 @@ impl Architecture {
                 .into_any_element(),
         )
     }
+    fn frame_colours(&self, id: SharedString, cx: &mut Context<Self>) -> AnyElement {
+        let t = flow_tokens(cx);
+        let active = self.paint_channel;
+        let (fill_color, stroke_color) = {
+            let Some(n) = self.core.state.read(cx).get_node(&id) else {
+                return div().into_any_element();
+            };
+            (n.fill_color, n.stroke_color)
+        };
+        let current = match active {
+            palette::Channel::Fill => fill_color,
+            palette::Channel::Stroke => stroke_color,
+        };
+        let active_label = match active {
+            palette::Channel::Fill => "Fill",
+            palette::Channel::Stroke => "Stroke",
+        };
+        let mut row = h_flex().items_center().gap_1();
+        for (channel, label, preview_color) in [
+            (palette::Channel::Fill, "Fill", fill_color),
+            (palette::Channel::Stroke, "Stroke", stroke_color),
+        ] {
+            let preview = div()
+                .size(px(10.))
+                .rounded_full()
+                .border_1()
+                .border_color(t.line)
+                .when_some(preview_color, |el, color| el.bg(rgb(color)));
+            row = row.child(
+                h_flex()
+                    .id(format!("frame-channel-{}", label.to_lowercase()))
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .focusable()
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(4.))
+                    .w(px(52.))
+                    .h(px(24.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if channel == active { t.accent } else { t.line })
+                    .bg(if channel == active {
+                        t.button_on
+                    } else {
+                        t.pane
+                    })
+                    .hover(|el| el.bg(t.button_hover))
+                    .text_size(px(10.0))
+                    .text_color(if channel == active { t.fg_strong } else { t.fg })
+                    .child(preview)
+                    .child(label)
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.paint_channel = channel;
+                        w.focus(&s.core.flow.focus_handle(cx), cx);
+                        cx.notify();
+                    })),
+            );
+        }
+        let swatches = match active {
+            palette::Channel::Fill => palette::FILLS,
+            palette::Channel::Stroke => palette::STROKES,
+        };
+        for (name, color) in swatches {
+            let node_id = id.clone();
+            row = row.child(
+                div()
+                    .id(format!("frame-swatch-{name}"))
+                    .role(Role::Button)
+                    .aria_label(format!("{active_label}: {name}"))
+                    .focusable()
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .size(px(20.))
+                    .rounded_full()
+                    .bg(rgb(color))
+                    .border_1()
+                    .border_color(if current == Some(color) {
+                        t.fg_strong
+                    } else {
+                        t.line
+                    })
+                    .text_xs()
+                    .text_color(rgb(gpui_flow::readable_ink(color)))
+                    .when(current == Some(color), |el| el.child("✓"))
+                    .hover(|el| el.border_color(t.fg_strong))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        let node_id = node_id.clone();
+                        s.edit(cx, |st| {
+                            let Some(n) = st.get_node(&node_id) else {
+                                return;
+                            };
+                            if !n.selected || n.locked || kind(n) != "Boundary" {
+                                return;
+                            }
+                            let existing = match active {
+                                palette::Channel::Fill => n.fill_color,
+                                palette::Channel::Stroke => n.stroke_color,
+                            };
+                            if existing == Some(color) {
+                                return;
+                            }
+                            st.push_undo();
+                            if let Some(n) = st.get_node_mut(&node_id) {
+                                match active {
+                                    palette::Channel::Fill => {
+                                        n.fill_color = Some(color);
+                                        if n.frame_style.background
+                                            == gpui_flow::FrameBackground::None
+                                        {
+                                            n.frame_style.background =
+                                                gpui_flow::FrameBackground::Tinted;
+                                        }
+                                    }
+                                    palette::Channel::Stroke => n.stroke_color = Some(color),
+                                }
+                            }
+                        });
+                        w.focus(&s.core.flow.focus_handle(cx), cx);
+                    })),
+            );
+        }
+        let reset_id = id.clone();
+        row = row.child(tb(
+            "frame-reset-colour",
+            IconName::RotateCcw,
+            "",
+            match active {
+                palette::Channel::Fill => "Reset fill",
+                palette::Channel::Stroke => "Reset stroke",
+            },
+            false,
+            move |s, cx| {
+                let node_id = reset_id.clone();
+                s.edit(cx, |st| {
+                    let Some(n) = st.get_node(&node_id) else {
+                        return;
+                    };
+                    if !n.selected || n.locked || kind(n) != "Boundary" {
+                        return;
+                    }
+                    let existing = match active {
+                        palette::Channel::Fill => n.fill_color,
+                        palette::Channel::Stroke => n.stroke_color,
+                    };
+                    if existing.is_none() {
+                        return;
+                    }
+                    st.push_undo();
+                    if let Some(n) = st.get_node_mut(&node_id) {
+                        match active {
+                            palette::Channel::Fill => n.fill_color = None,
+                            palette::Channel::Stroke => n.stroke_color = None,
+                        }
+                    }
+                });
+            },
+            cx,
+        ));
+        row.into_any_element()
+    }
+
+    fn frame_options(&self, id: SharedString, cx: &mut Context<Self>) -> AnyElement {
+        let t = flow_tokens(cx);
+        let style = {
+            let Some(n) = self.core.state.read(cx).get_node(&id) else {
+                return div().into_any_element();
+            };
+            n.frame_style
+        };
+        let caption = |name: &'static str| {
+            div()
+                .w(px(frame_caption_width(name)))
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_size(px(9.0))
+                .text_color(t.muted)
+                .child(name)
+        };
+        let divider = || div().w(px(1.)).h(px(18.)).flex_shrink_0().bg(t.line);
+        let mut row = h_flex().items_center().gap_1();
+        let mut bg = h_flex().items_center().gap(px(3.)).child(caption("Bg"));
+        for (label, value) in FRAME_BAR_BACKGROUNDS {
+            let node_id = id.clone();
+            bg = bg.child(Self::chip(
+                format!("frame-bg-{label}"),
+                label,
+                frame_chip_width(label),
+                style.background == value,
+                cx,
+                move |s, w, cx| {
+                    let node_id = node_id.clone();
+                    s.edit(cx, |st| {
+                        let Some(style) = st.get_node(&node_id).map(|n| n.frame_style) else {
+                            return;
+                        };
+                        let mut next = style;
+                        next.background = value;
+                        let _ = st.set_frame_style(&node_id, next);
+                    });
+                    w.focus(&s.core.flow.focus_handle(cx), cx);
+                },
+            ));
+        }
+        row = row.child(bg).child(divider());
+        let mut title = h_flex().items_center().gap(px(3.)).child(caption("Title"));
+        for (label, value) in FRAME_BAR_TITLES {
+            let node_id = id.clone();
+            title = title.child(Self::chip(
+                format!("frame-title-{label}"),
+                label,
+                frame_chip_width(label),
+                style.title == value,
+                cx,
+                move |s, w, cx| {
+                    let node_id = node_id.clone();
+                    s.edit(cx, |st| {
+                        let Some(style) = st.get_node(&node_id).map(|n| n.frame_style) else {
+                            return;
+                        };
+                        let mut next = style;
+                        next.title = value;
+                        let _ = st.set_frame_style(&node_id, next);
+                    });
+                    w.focus(&s.core.flow.focus_handle(cx), cx);
+                },
+            ));
+        }
+        row = row.child(title).child(divider());
+        let mut pad = h_flex().items_center().gap(px(3.)).child(caption("Pad"));
+        for (label, value) in FRAME_BAR_PADDINGS {
+            let node_id = id.clone();
+            pad = pad.child(Self::chip(
+                format!("frame-pad-{label}"),
+                label,
+                frame_chip_width(label),
+                style.padding == value,
+                cx,
+                move |s, w, cx| {
+                    let node_id = node_id.clone();
+                    s.edit(cx, |st| {
+                        let Some(style) = st.get_node(&node_id).map(|n| n.frame_style) else {
+                            return;
+                        };
+                        let mut next = style;
+                        next.padding = value;
+                        let _ = st.set_frame_style(&node_id, next);
+                    });
+                    w.focus(&s.core.flow.focus_handle(cx), cx);
+                },
+            ));
+        }
+        row = row.child(pad).child(divider());
+        let mut reflow = h_flex().items_center().gap(px(3.)).child(caption("Reflow"));
+        for (label, value) in FRAME_BAR_REFLOWS {
+            let node_id = id.clone();
+            reflow = reflow.child(Self::chip(
+                format!("frame-reflow-{label}"),
+                label,
+                frame_chip_width(label),
+                style.reflow == value,
+                cx,
+                move |s, w, cx| {
+                    let node_id = node_id.clone();
+                    s.edit(cx, |st| {
+                        let Some(style) = st.get_node(&node_id).map(|n| n.frame_style) else {
+                            return;
+                        };
+                        let mut next = style;
+                        next.reflow = value;
+                        let _ = st.set_frame_style(&node_id, next);
+                    });
+                    w.focus(&s.core.flow.focus_handle(cx), cx);
+                },
+            ));
+        }
+        row = row.child(reflow);
+        row.into_any_element()
+    }
+
     pub(super) fn focus_reveal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.focus || self.dock_revealed {
             return None;

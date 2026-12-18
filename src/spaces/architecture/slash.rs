@@ -91,6 +91,15 @@ pub(crate) const SHAPES: &[ShapeEntry] = &[
         width: 160.0,
         height: 44.0,
     },
+    ShapeEntry {
+        id: "frame",
+        title: "Frame",
+        subtitle: "Container with padding, title & reflow",
+        kind: "Boundary",
+        keywords: "frame boundary group container section box panel reflow",
+        width: 360.0,
+        height: 240.0,
+    },
 ];
 
 pub(crate) const LAYOUTS: &[LayoutEntry] = &[
@@ -471,7 +480,9 @@ pub(super) fn search(query: &str, library: &Library) -> Vec<PaletteHit> {
     for &(kind, label) in formats::C4 {
         candidates.push(c4_candidate(kind, label));
     }
-    candidates.push(boundary_candidate());
+    if !SHAPES.iter().any(|entry| entry.kind == "Boundary") {
+        candidates.push(boundary_candidate());
+    }
     for &(key, title) in formats::VISIO {
         if SHAPES.iter().any(|entry| entry.kind == key) {
             continue;
@@ -597,9 +608,10 @@ mod tests {
     fn search_ranks_shapes_layouts_c4_and_installed_stencils() {
         let library = library_with_stencil("S3 bucket", "AWS");
         let empty = search("", &library);
-        assert_eq!(empty.len(), 12);
-        assert_eq!(empty.iter().filter(|h| h.category == "Shape").count(), 5);
+        assert_eq!(empty.len(), 13);
+        assert_eq!(empty.iter().filter(|h| h.category == "Shape").count(), 6);
         assert_eq!(empty.iter().filter(|h| h.category == "Layout").count(), 4);
+        assert!(empty.iter().any(|h| h.title == "Frame"));
         assert_eq!(
             empty
                 .iter()
@@ -608,6 +620,12 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Person", "Software system", "Container"]
         );
+        let boundary = search("boundary", &library);
+        assert_eq!(boundary[0].title, "Frame");
+        assert!(matches!(
+            boundary[0].action,
+            PaletteAction::Shape(entry) if entry.kind == "Boundary"
+        ));
 
         let decision = search("dec", &library);
         assert_eq!(decision[0].title, "Decision branch");
