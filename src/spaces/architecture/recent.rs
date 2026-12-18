@@ -89,7 +89,11 @@ impl Architecture {
                 previous.await
             }
             let result = cx
-                .background_spawn(async move { update(&canvas_file::data_directory()?, change) })
+                .background_spawn(async move {
+                    let directory = canvas_file::data_directory()
+                        .ok_or_else(|| "No local data directory.".to_string())?;
+                    update(&directory, change)
+                })
                 .await;
             _ = this.update(cx, |s, cx| {
                 match result {

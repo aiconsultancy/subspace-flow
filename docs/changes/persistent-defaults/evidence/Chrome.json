@@ -1,0 +1,13 @@
+{
+  "title": "Persistent defaults by tool, document and workspace in Chrome Draw",
+  "panels": [
+    {
+      "image": "Chrome-before.png",
+      "label": "Before (ephemeral JS session defaults lost on reload; no Document tool_defaults persistence or Workspace defaults.json sharing)"
+    },
+    {
+      "image": "Chrome-after.png",
+      "label": "After (layered Baseline -> Workspace -> Document defaults with Doc/Workspace/Default scope pill, popover, Undo/Redo, and 0.00 px #tools drift)"
+    }
+  ]
+}

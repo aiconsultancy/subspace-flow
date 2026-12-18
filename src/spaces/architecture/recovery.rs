@@ -33,7 +33,9 @@ struct Slot {
 }
 
 fn directory() -> Result<PathBuf, String> {
-    Ok(canvas_file::data_directory()?.join("recovery"))
+    canvas_file::data_directory()
+        .map(|dir| dir.join("recovery"))
+        .ok_or_else(|| "No local data directory.".into())
 }
 
 impl Slot {

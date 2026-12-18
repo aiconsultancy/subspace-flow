@@ -234,21 +234,369 @@ let tool = "select";
 const tools = Array.from($("tools").querySelectorAll("button"));
 const taskTray = $("task-tray");
 let arrangePending = false;
-const toolDefaults = {
-  sticky: false,
-  shapeFill: null,
-  shapeWidth: null,
-  connectorRoute: "Straight",
-  connectorDashed: false,
-  arrowStartMarker: "None",
-  arrowEndMarker: "ArrowClosed",
-  lineStartMarker: "None",
-  lineEndMarker: "None",
-  pencilColor: null,
-  pencilWidth: null,
-  pencilRecognize: true,
-  eraserWhole: false,
+let docToolDefaults = {};
+let savedDocToolDefaults = {};
+let workspaceToolDefaults = {};
+let defaultsMenuOpen = false;
+let defaultsMenuStatus = "";
+let defaultsBusy = false;
+let defaultsStatusTimer = 0;
+const trayDefaultsPopover = $("tray-defaults-popover");
+const SHAPE_TOOL_KEYS = ["rectangle", "diamond", "ellipse", "triangle"];
+const CONNECT_TOOL_KEYS = ["arrow", "line"];
+const TOOL_MARKERS = ["None", "ArrowClosed", "ArrowOpen", "Diamond"];
+const NOTE_FONTS = ["auto", "sans", "hand", "mono"];
+const NOTE_SIZES = ["small", "medium", "large", "xlarge"];
+const SCOPE_LABELS = {
+  document: "Doc",
+  workspace: "Workspace",
+  baseline: "Default",
 };
+const BASELINE_TOOL_DEFAULTS = {
+  rectangle: { fill: null, stroke: null, stroke_width: null },
+  diamond: { fill: null, stroke: null, stroke_width: null },
+  ellipse: { fill: null, stroke: null, stroke_width: null },
+  triangle: { fill: null, stroke: null, stroke_width: null },
+  arrow: {
+    route: "straight",
+    dashed: false,
+    start_marker: "None",
+    end_marker: "ArrowClosed",
+  },
+  line: {
+    route: "straight",
+    dashed: false,
+    start_marker: "None",
+    end_marker: "None",
+  },
+  pencil: { color: null, width: null, recognize: true },
+  eraser: { whole: false },
+  note: { font: "auto", size: "medium" },
+  sticky: false,
+};
+
+function normalizeColor(value) {
+  if (value == null || typeof value === "boolean") return null;
+  if (typeof value === "string" && !value.trim()) return null;
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isInteger(n) && n >= 0 && n <= 0xffffff ? n : null;
+}
+
+function normalizeWidth(value) {
+  if (value == null || typeof value === "boolean") return null;
+  if (typeof value === "string" && !value.trim()) return null;
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isInteger(n) && n >= 1 && n <= 12 ? n : null;
+}
+
+function normalizeRoute(value) {
+  if (typeof value !== "string") return null;
+  const route = value.trim().toLowerCase();
+  if (route === "straight") return "straight";
+  if (route === "elbow") return "elbow";
+  if (route === "curve") return "curve";
+  return null;
+}
+
+function routeToUi(route) {
+  const normalized = normalizeRoute(route);
+  if (normalized === "elbow") return "Elbow";
+  if (normalized === "curve") return "Curve";
+  return "Straight";
+}
+
+function routeFromUi(route) {
+  return normalizeRoute(route) ?? "straight";
+}
+
+function normalizeMarker(value) {
+  return typeof value === "string" && TOOL_MARKERS.includes(value)
+    ? value
+    : null;
+}
+
+function normalizeShapeDefaults(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out = {};
+  const fill = normalizeColor(raw.fill);
+  if (fill !== null) out.fill = fill;
+  const stroke = normalizeColor(raw.stroke);
+  if (stroke !== null) out.stroke = stroke;
+  const strokeWidth = normalizeWidth(raw.stroke_width ?? raw.strokeWidth);
+  if (strokeWidth !== null) out.stroke_width = strokeWidth;
+  return Object.keys(out).length ? out : null;
+}
+
+function normalizeConnectDefaults(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out = {};
+  const route = normalizeRoute(raw.route);
+  if (route) out.route = route;
+  if (typeof raw.dashed === "boolean") out.dashed = raw.dashed;
+  const startMarker = normalizeMarker(raw.start_marker ?? raw.startMarker);
+  if (startMarker) out.start_marker = startMarker;
+  const endMarker = normalizeMarker(raw.end_marker ?? raw.endMarker);
+  if (endMarker) out.end_marker = endMarker;
+  return Object.keys(out).length ? out : null;
+}
+
+function normalizePencilDefaults(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out = {};
+  const color = normalizeColor(raw.color);
+  if (color !== null) out.color = color;
+  const width = normalizeWidth(raw.width);
+  if (width !== null) out.width = width;
+  if (typeof raw.recognize === "boolean") out.recognize = raw.recognize;
+  return Object.keys(out).length ? out : null;
+}
+
+function normalizeEraserDefaults(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out = {};
+  if (typeof raw.whole === "boolean") out.whole = raw.whole;
+  return Object.keys(out).length ? out : null;
+}
+
+function normalizeNoteDefaults(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out = {};
+  if (typeof raw.font === "string") {
+    const font = raw.font.trim().toLowerCase();
+    if (NOTE_FONTS.includes(font)) out.font = font;
+  }
+  if (typeof raw.size === "string") {
+    const size = raw.size.trim().toLowerCase();
+    if (NOTE_SIZES.includes(size)) out.size = size;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+function normalizeToolDefaults(raw) {
+  const source =
+    raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const out = {};
+  for (const key of SHAPE_TOOL_KEYS) {
+    const value = normalizeShapeDefaults(source[key]);
+    if (value) out[key] = value;
+  }
+  for (const key of CONNECT_TOOL_KEYS) {
+    const value = normalizeConnectDefaults(source[key]);
+    if (value) out[key] = value;
+  }
+  const pencil = normalizePencilDefaults(source.pencil);
+  if (pencil) out.pencil = pencil;
+  const eraser = normalizeEraserDefaults(source.eraser);
+  if (eraser) out.eraser = eraser;
+  const note = normalizeNoteDefaults(source.note);
+  if (note) out.note = note;
+  if (typeof source.sticky === "boolean") out.sticky = source.sticky;
+  return out;
+}
+
+function cloneToolDefaults(defaults) {
+  return normalizeToolDefaults(defaults);
+}
+
+function sameToolDefaults(a, b) {
+  return (
+    JSON.stringify(normalizeToolDefaults(a)) ===
+    JSON.stringify(normalizeToolDefaults(b))
+  );
+}
+
+function resolveToolDefaults(ws, doc) {
+  const workspace = normalizeToolDefaults(ws);
+  const documentDefaults = normalizeToolDefaults(doc);
+  const resolved = {};
+  for (const key of SHAPE_TOOL_KEYS) {
+    resolved[key] = {
+      ...BASELINE_TOOL_DEFAULTS[key],
+      ...(workspace[key] ?? {}),
+      ...(documentDefaults[key] ?? {}),
+    };
+  }
+  for (const key of CONNECT_TOOL_KEYS) {
+    resolved[key] = {
+      ...BASELINE_TOOL_DEFAULTS[key],
+      ...(workspace[key] ?? {}),
+      ...(documentDefaults[key] ?? {}),
+    };
+  }
+  resolved.pencil = {
+    ...BASELINE_TOOL_DEFAULTS.pencil,
+    ...(workspace.pencil ?? {}),
+    ...(documentDefaults.pencil ?? {}),
+  };
+  resolved.eraser = {
+    ...BASELINE_TOOL_DEFAULTS.eraser,
+    ...(workspace.eraser ?? {}),
+    ...(documentDefaults.eraser ?? {}),
+  };
+  resolved.note = {
+    ...BASELINE_TOOL_DEFAULTS.note,
+    ...(workspace.note ?? {}),
+    ...(documentDefaults.note ?? {}),
+  };
+  resolved.sticky =
+    typeof documentDefaults.sticky === "boolean"
+      ? documentDefaults.sticky
+      : typeof workspace.sticky === "boolean"
+        ? workspace.sticky
+        : false;
+  return resolved;
+}
+
+function toolHasDefaults(defaults, tool) {
+  if (!defaults || typeof defaults !== "object" || Array.isArray(defaults))
+    return false;
+  const key = tool === "text" ? "note" : tool;
+  const entry = defaults[key];
+  return Boolean(
+    entry &&
+    typeof entry === "object" &&
+    !Array.isArray(entry) &&
+    Object.keys(entry).length,
+  );
+}
+
+function toolScope(tool, ws, doc) {
+  if (toolHasDefaults(doc, tool)) return "document";
+  if (toolHasDefaults(ws, tool)) return "workspace";
+  return "baseline";
+}
+
+function clearToolInDefaults(defaults, tool) {
+  const next = cloneToolDefaults(defaults);
+  delete next[tool === "text" ? "note" : tool];
+  return normalizeToolDefaults(next);
+}
+
+function copyToolToDefaults(defaults, tool, resolved) {
+  const next = cloneToolDefaults(defaults);
+  const key = tool === "text" ? "note" : tool;
+  if (SHAPE_TOOL_KEYS.includes(key)) {
+    const source = resolved?.[key] ?? {};
+    const entry = {};
+    const fill = normalizeColor(source.fill);
+    if (fill !== null) entry.fill = fill;
+    const stroke = normalizeColor(source.stroke);
+    if (stroke !== null) entry.stroke = stroke;
+    const strokeWidth = normalizeWidth(source.stroke_width);
+    if (strokeWidth !== null) entry.stroke_width = strokeWidth;
+    next[key] = entry;
+    next.sticky = Boolean(resolved?.sticky);
+  } else if (CONNECT_TOOL_KEYS.includes(key)) {
+    const source = resolved?.[key] ?? {};
+    const entry = {};
+    const route = normalizeRoute(source.route);
+    if (route) entry.route = route;
+    if (typeof source.dashed === "boolean") entry.dashed = source.dashed;
+    const startMarker = normalizeMarker(source.start_marker);
+    if (startMarker) entry.start_marker = startMarker;
+    const endMarker = normalizeMarker(source.end_marker);
+    if (endMarker) entry.end_marker = endMarker;
+    next[key] = entry;
+    next.sticky = Boolean(resolved?.sticky);
+  } else if (key === "pencil") {
+    const source = resolved?.pencil ?? {};
+    const entry = {};
+    const color = normalizeColor(source.color);
+    if (color !== null) entry.color = color;
+    const width = normalizeWidth(source.width);
+    if (width !== null) entry.width = width;
+    if (typeof source.recognize === "boolean")
+      entry.recognize = source.recognize;
+    next.pencil = entry;
+  } else if (key === "eraser") {
+    const entry = {};
+    if (typeof resolved?.eraser?.whole === "boolean")
+      entry.whole = resolved.eraser.whole;
+    next.eraser = entry;
+  } else if (key === "note") {
+    const source = resolved?.note ?? {};
+    const entry = {};
+    if (typeof source.font === "string") entry.font = source.font;
+    if (typeof source.size === "string") entry.size = source.size;
+    next.note = entry;
+  }
+  return normalizeToolDefaults(next);
+}
+
+function activeDefaultsTool(task = resolveTaskTray()) {
+  if (!task) return null;
+  if (task.kind === "shape") return task.shape;
+  if (task.kind === "connect") return task.tool;
+  if (task.kind === "pencil") return "pencil";
+  if (task.kind === "eraser") return "eraser";
+  return null;
+}
+
+function toolDefaultsLabel(tool) {
+  return (
+    shapeTrayLabels?.[tool] ??
+    {
+      arrow: "Arrow",
+      line: "Line",
+      pencil: "Pencil",
+      eraser: "Eraser",
+      note: "Note",
+    }[tool] ??
+    tool
+  );
+}
+
+function resetDefaultsMenuState() {
+  if (defaultsStatusTimer) {
+    clearTimeout(defaultsStatusTimer);
+    defaultsStatusTimer = 0;
+  }
+  defaultsMenuOpen = false;
+  defaultsMenuStatus = "";
+}
+
+function setDocToolDefaults(next) {
+  const normalized = normalizeToolDefaults(next);
+  if (sameToolDefaults(docToolDefaults, normalized)) {
+    renderTaskTray();
+    renderDefaultsPopover();
+    return false;
+  }
+  const before = cloneToolDefaults(docToolDefaults);
+  const after = cloneToolDefaults(normalized);
+  docToolDefaults = after;
+  undo.push({ toolDefaults: { before, after } });
+  redo.length = 0;
+  if (graph) {
+    graph.toolDefaults = cloneToolDefaults(docToolDefaults);
+    graph.workspaceDefaults = cloneToolDefaults(workspaceToolDefaults);
+    graph.resolvedDefaults = resolveToolDefaults(
+      workspaceToolDefaults,
+      docToolDefaults,
+    );
+  }
+  controls();
+  renderDefaultsPopover();
+  return true;
+}
+
+function patchDocToolDefaults(tool, patch) {
+  if (!graph || saving || conflict) return false;
+  const key = tool === "text" ? "note" : tool;
+  const next = cloneToolDefaults(docToolDefaults);
+  const entry = { ...(next[key] ?? {}) };
+  for (const [field, value] of Object.entries(patch)) entry[field] = value;
+  next[key] = entry;
+  return setDocToolDefaults(next);
+}
+
+function toggleStickyDefault() {
+  if (!graph || saving || conflict) return false;
+  const resolved = resolveToolDefaults(workspaceToolDefaults, docToolDefaults);
+  const next = cloneToolDefaults(docToolDefaults);
+  next.sticky = !resolved.sticky;
+  return setDocToolDefaults(next);
+}
 const paperMenu = $("paper-menu");
 const paperButtons = Array.from(paperMenu.querySelectorAll("button"));
 const styleWrap = $("style-wrap"),
@@ -3360,6 +3708,7 @@ function startPresentation(frameIndex = 0) {
   clearEdge();
   textStyling = false;
   select(null);
+  closeDefaultsMenu();
   if (layersState.isolatedId) clearLayerIsolation();
   cancelCamera();
   const topBefore = canvas.getBoundingClientRect().top;
@@ -9512,10 +9861,17 @@ function changes() {
   const designSystem = !sameDesignSystem(graph.designSystem, savedDesignSystem)
     ? { design_system: serializeDesignSystem(graph.designSystem) }
     : {};
+  const toolDefaultsEdits = !sameToolDefaults(
+    docToolDefaults,
+    savedDocToolDefaults,
+  )
+    ? { tool_defaults: cloneToolDefaults(docToolDefaults) }
+    : {};
   return {
     ...componentEdits,
     ...(Object.keys(component_bindings).length ? { component_bindings } : {}),
     ...designSystem,
+    ...toolDefaultsEdits,
     ...(Object.keys(semantic_roles).length ? { semantic_roles } : {}),
     ...visualStyle,
     ...paper,
@@ -9723,7 +10079,8 @@ function dirty(edits) {
     Object.keys(edits.ports ?? {}).length > 0 ||
     Boolean(edits.text_styles && Object.keys(edits.text_styles).length) ||
     !trunksEqual(expandedTrunks, savedExpandedTrunks) ||
-    !constraintsEqual(layoutConstraints, savedLayoutConstraints)
+    !constraintsEqual(layoutConstraints, savedLayoutConstraints) ||
+    !sameToolDefaults(docToolDefaults, savedDocToolDefaults)
   );
 }
 
@@ -9733,6 +10090,7 @@ function editableText(n) {
 
 function chooseTool(next) {
   if (saving || drag || conflict || historyScrub || historyPending) return;
+  if (defaultsMenuOpen || defaultsMenuStatus) closeDefaultsMenu();
   clearEdge();
   tool = next;
   if (isStroke(next) || next === "eraser") select(null);
@@ -10067,10 +10425,13 @@ function worldPoint(e) {
 function applyPencilPreviewStyle(ink) {
   const line = ink?.firstChild;
   if (!line) return;
-  if (toolDefaults.pencilColor != null)
-    line.setAttribute("stroke", rgb(toolDefaults.pencilColor));
-  if (toolDefaults.pencilWidth != null)
-    line.setAttribute("stroke-width", String(toolDefaults.pencilWidth));
+  const { pencil } = resolveToolDefaults(
+    workspaceToolDefaults,
+    docToolDefaults,
+  );
+  if (pencil.color != null) line.setAttribute("stroke", rgb(pencil.color));
+  if (pencil.width != null)
+    line.setAttribute("stroke-width", String(pencil.width));
 }
 
 function strokeLayer() {
@@ -10253,7 +10614,11 @@ function clearPause(stroke) {
 }
 
 function checkPause(e, final = false) {
-  if (!toolDefaults.pencilRecognize) return;
+  if (
+    !resolveToolDefaults(workspaceToolDefaults, docToolDefaults).pencil
+      .recognize
+  )
+    return;
   const { samples, pause } = drag;
   const { minSamples, close, slop, holdMs } = graph.pencil;
   const p = worldPoint(e);
@@ -10319,6 +10684,10 @@ function finishInk(stroke, cancel) {
     height = box.height + 2 * pad;
   ink.removeAttribute("id");
   ink.setAttribute("viewBox", `${x} ${y} ${width} ${height}`);
+  const { pencil } = resolveToolDefaults(
+    workspaceToolDefaults,
+    docToolDefaults,
+  );
   const n = {
     id: `ink-${crypto.randomUUID()}`,
     kind: "pencil",
@@ -10340,8 +10709,8 @@ function finishInk(stroke, cancel) {
       normalizeVisualStyle(graph.style) !== "clean"
         ? false
         : graph.shapes.rectangle.appearance.sketch,
-    strokeColor: toolDefaults.pencilColor,
-    strokeWidth: toolDefaults.pencilWidth,
+    strokeColor: pencil.color,
+    strokeWidth: pencil.width,
     symbol: new XMLSerializer().serializeToString(ink),
   };
   commitStroke(n);
@@ -10434,14 +10803,21 @@ function showGhost(e) {
 
 function applyShapeToolDefaults(node) {
   if (!node) return node;
+  const resolved = resolveToolDefaults(workspaceToolDefaults, docToolDefaults);
+  const shapeDefaults = resolved[node.kind] ?? {
+    fill: null,
+    stroke: null,
+    stroke_width: null,
+  };
   const templateAppearance = node.appearance ?? {};
   const templateStyle = templateAppearance.style ?? {};
   const appearance = {
     ...templateAppearance,
-    fill: toolDefaults.shapeFill ?? null,
+    fill: shapeDefaults.fill ?? null,
+    ...(shapeDefaults.stroke != null ? { stroke: shapeDefaults.stroke } : {}),
     style: {
       ...templateStyle,
-      stroke_width: toolDefaults.shapeWidth ?? null,
+      stroke_width: shapeDefaults.stroke_width ?? null,
       opacity: templateStyle.opacity ?? 100,
       radius: templateStyle.radius ?? null,
     },
@@ -10486,7 +10862,7 @@ function shapeDraft(box, kind = tool) {
 
 function createShape(n, label, split) {
   const keepShapeTool =
-    toolDefaults.sticky &&
+    resolveToolDefaults(workspaceToolDefaults, docToolDefaults).sticky &&
     ["rectangle", "diamond", "ellipse", "triangle"].includes(tool);
   if (!keepShapeTool) chooseTool("select");
   graph.nodes.push(n);
@@ -10664,7 +11040,7 @@ canvas.oncontextmenu = (e) => {
   if (radialState || performance.now() - radialPointerAt < 600) return;
   if (
     e.target.closest?.(
-      "#radial-menu, #format, #tools, #task-tray, #route, #slash-palette, #minimap-wrap, #search-bar, #layers-panel, #ports-popover, #link-page-popover, #component-popover, #role-popover, #breadcrumbs-bar, #pages-menu, #link-badges, .page-link-badge, #grips, #bends, #edge-labels, #trunks",
+      "#radial-menu, #format, #tools, #task-tray, #tray-defaults-popover, #route, #slash-palette, #minimap-wrap, #search-bar, #layers-panel, #ports-popover, #link-page-popover, #component-popover, #role-popover, #breadcrumbs-bar, #pages-menu, #link-badges, .page-link-badge, #grips, #bends, #edge-labels, #trunks",
     )
   )
     return;
@@ -11139,6 +11515,7 @@ function renderRadialMenu() {
 function showRadialState(state) {
   detachRadialDragListeners();
   radialState = state;
+  resetDefaultsMenuState();
   renderRadialMenu();
   renderTaskTray();
 }
@@ -11619,7 +11996,7 @@ function onRadialPointerDown(e) {
   if (e.target.closest?.("[data-connect]")) return;
   if (
     e.target.closest?.(
-      "#format, #tools, #task-tray, #route, #slash-palette, #minimap-wrap, #search-bar, #layers-panel, #ports-popover, #link-page-popover, #component-popover, #role-popover, #breadcrumbs-bar, #pages-menu, #link-badges, .page-link-badge, #grips, #bends, #edge-labels, #trunks",
+      "#format, #tools, #task-tray, #tray-defaults-popover, #route, #slash-palette, #minimap-wrap, #search-bar, #layers-panel, #ports-popover, #link-page-popover, #component-popover, #role-popover, #breadcrumbs-bar, #pages-menu, #link-badges, .page-link-badge, #grips, #bends, #edge-labels, #trunks",
     )
   )
     return;
@@ -15773,7 +16150,6 @@ function traySwatches({
       pressed: current == null,
       onClick: () => {
         setValue(null);
-        controls();
       },
     }),
   );
@@ -15789,7 +16165,6 @@ function traySwatches({
         pressed: current === colour,
         onClick: () => {
           setValue(colour);
-          controls();
         },
       }),
     );
@@ -15809,7 +16184,6 @@ function trayWidths({ label, entries, current, dataAttr, action, setValue }) {
       title: `${label}: ${text}`,
       onClick: () => {
         setValue(value);
-        controls();
       },
     });
   });
@@ -15817,18 +16191,21 @@ function trayWidths({ label, entries, current, dataAttr, action, setValue }) {
 }
 
 function trayKeepButton(label) {
+  const sticky = resolveToolDefaults(
+    workspaceToolDefaults,
+    docToolDefaults,
+  ).sticky;
   return trayButton({
     text: "Keep",
     id: "tray-keep",
     action: "keep",
-    pressed: toolDefaults.sticky,
-    title: toolDefaults.sticky
+    pressed: sticky,
+    title: sticky
       ? "Keep drawing · Esc returns to Select"
       : "Keep drawing after each shape or connector",
     label,
     onClick: () => {
-      toolDefaults.sticky = !toolDefaults.sticky;
-      controls();
+      toggleStickyDefault();
     },
   });
 }
@@ -15839,6 +16216,294 @@ const shapeTrayLabels = {
   ellipse: "Ellipse",
   triangle: "Triangle",
 };
+
+function setDefaultsStatus(text, clearAfter = 0) {
+  if (defaultsStatusTimer) {
+    clearTimeout(defaultsStatusTimer);
+    defaultsStatusTimer = 0;
+  }
+  defaultsMenuStatus = text ?? "";
+  const statusEl = trayDefaultsPopover?.querySelector(".tray-pop-status");
+  if (statusEl) statusEl.textContent = defaultsMenuStatus;
+  if (defaultsMenuStatus && clearAfter > 0) {
+    defaultsStatusTimer = setTimeout(() => {
+      defaultsStatusTimer = 0;
+      if (!defaultsMenuOpen) return;
+      defaultsMenuStatus = "";
+      const el = trayDefaultsPopover?.querySelector(".tray-pop-status");
+      if (el) el.textContent = "";
+    }, clearAfter);
+  }
+}
+
+function setDefaultsMenu(open) {
+  const next = Boolean(open) && Boolean(activeDefaultsTool(resolveTaskTray()));
+  if (!next && defaultsStatusTimer) {
+    clearTimeout(defaultsStatusTimer);
+    defaultsStatusTimer = 0;
+  }
+  defaultsMenuOpen = next;
+  if (!next) defaultsMenuStatus = "";
+  renderTaskTray();
+  renderDefaultsPopover();
+}
+
+function closeDefaultsMenu() {
+  if (!defaultsMenuOpen && !defaultsMenuStatus && !defaultsStatusTimer) return;
+  if (defaultsStatusTimer) {
+    clearTimeout(defaultsStatusTimer);
+    defaultsStatusTimer = 0;
+  }
+  defaultsMenuOpen = false;
+  defaultsMenuStatus = "";
+  if (taskTray?.childElementCount) renderTaskTray();
+  else renderDefaultsPopover();
+}
+
+function toggleDefaultsMenu() {
+  if (defaultsMenuOpen) {
+    setDefaultsMenu(false);
+    return;
+  }
+  const task = resolveTaskTray();
+  if (!activeDefaultsTool(task)) return;
+  if (defaultsStatusTimer) {
+    clearTimeout(defaultsStatusTimer);
+    defaultsStatusTimer = 0;
+  }
+  defaultsMenuOpen = true;
+  defaultsMenuStatus = "";
+  renderTaskTray();
+  renderDefaultsPopover();
+}
+
+async function putWorkspaceDefaults(nextWs) {
+  const response = await fetch("/api/workspace-defaults", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(nextWs),
+  });
+  let result = null;
+  try {
+    result = await response.json();
+  } catch {
+    result = null;
+  }
+  if (!response.ok)
+    throw new Error(result?.error || "Could not save workspace defaults");
+  return result ?? {};
+}
+
+async function saveActiveToolToWorkspace() {
+  if (saving || conflict || defaultsBusy) return;
+  const toolKey = activeDefaultsTool(resolveTaskTray());
+  if (!toolKey) return;
+  const resolved = resolveToolDefaults(workspaceToolDefaults, docToolDefaults);
+  const nextWs = copyToolToDefaults(workspaceToolDefaults, toolKey, resolved);
+  defaultsBusy = true;
+  renderDefaultsPopover();
+  setDefaultsStatus("Saving…");
+  try {
+    const reply = await putWorkspaceDefaults(nextWs);
+    workspaceToolDefaults = normalizeToolDefaults(
+      reply?.workspaceDefaults ?? nextWs,
+    );
+    if (graph) {
+      graph.workspaceDefaults = cloneToolDefaults(workspaceToolDefaults);
+      graph.resolvedDefaults =
+        reply?.resolvedDefaults ??
+        resolveToolDefaults(workspaceToolDefaults, docToolDefaults);
+    }
+    const copiesSticky =
+      SHAPE_TOOL_KEYS.includes(toolKey) || CONNECT_TOOL_KEYS.includes(toolKey);
+    let nextDoc = cloneToolDefaults(docToolDefaults);
+    let docChanged = false;
+    if (toolHasDefaults(nextDoc, toolKey)) {
+      nextDoc = clearToolInDefaults(nextDoc, toolKey);
+      docChanged = true;
+    }
+    if (copiesSticky && nextDoc.sticky === resolved.sticky) {
+      delete nextDoc.sticky;
+      docChanged = true;
+    }
+    defaultsBusy = false;
+    if (docChanged) setDocToolDefaults(nextDoc);
+    else {
+      renderTaskTray();
+      renderDefaultsPopover();
+      controls();
+    }
+    setDefaultsStatus("Saved to workspace", 2200);
+  } catch (e) {
+    defaultsBusy = false;
+    setDefaultsStatus(e?.message || "Could not save workspace default");
+    renderTaskTray();
+    renderDefaultsPopover();
+  }
+}
+
+function resetActiveToolDocDefaults() {
+  if (saving || conflict || defaultsBusy) return;
+  const toolKey = activeDefaultsTool(resolveTaskTray());
+  if (!toolKey || !toolHasDefaults(docToolDefaults, toolKey)) return;
+  const changed = setDocToolDefaults(
+    clearToolInDefaults(docToolDefaults, toolKey),
+  );
+  if (changed) setDefaultsStatus("Reset to workspace", 2200);
+  renderDefaultsPopover();
+}
+
+async function resetActiveToolWorkspaceDefaults() {
+  if (saving || conflict || defaultsBusy) return;
+  const toolKey = activeDefaultsTool(resolveTaskTray());
+  if (!toolKey || !toolHasDefaults(workspaceToolDefaults, toolKey)) return;
+  const nextWs = clearToolInDefaults(workspaceToolDefaults, toolKey);
+  defaultsBusy = true;
+  renderDefaultsPopover();
+  setDefaultsStatus("Saving…");
+  try {
+    const reply = await putWorkspaceDefaults(nextWs);
+    workspaceToolDefaults = normalizeToolDefaults(
+      reply?.workspaceDefaults ?? nextWs,
+    );
+    if (graph) {
+      graph.workspaceDefaults = cloneToolDefaults(workspaceToolDefaults);
+      graph.resolvedDefaults =
+        reply?.resolvedDefaults ??
+        resolveToolDefaults(workspaceToolDefaults, docToolDefaults);
+    }
+    defaultsBusy = false;
+    renderTaskTray();
+    renderDefaultsPopover();
+    controls();
+    setDefaultsStatus("Workspace default reset", 2200);
+  } catch (e) {
+    defaultsBusy = false;
+    setDefaultsStatus(e?.message || "Could not reset workspace default");
+    renderTaskTray();
+    renderDefaultsPopover();
+  }
+}
+
+function trayScopeButton(tool) {
+  const scope = toolScope(tool, workspaceToolDefaults, docToolDefaults);
+  return trayButton({
+    text: SCOPE_LABELS[scope] ?? "Default",
+    id: "tray-defaults-scope",
+    action: "defaults-scope",
+    className: "tray-scope-btn",
+    attrs: {
+      "data-scope": scope,
+      "aria-haspopup": "dialog",
+      "aria-expanded": String(defaultsMenuOpen),
+    },
+    title: `Tool default scope: ${SCOPE_LABELS[scope] ?? "Default"}`,
+    label: "Tool default scope",
+    onClick: () => toggleDefaultsMenu(),
+  });
+}
+
+function renderDefaultsPopover() {
+  if (!trayDefaultsPopover) return;
+  const task = resolveTaskTray();
+  const toolKey = defaultsMenuOpen ? activeDefaultsTool(task) : null;
+  if (!toolKey) {
+    if (!trayDefaultsPopover.hidden) trayDefaultsPopover.hidden = true;
+    if (trayDefaultsPopover.childElementCount)
+      trayDefaultsPopover.replaceChildren();
+    trayDefaultsPopover.dataset.signature = "";
+    return;
+  }
+  const scope = toolScope(toolKey, workspaceToolDefaults, docToolDefaults);
+  const docHas = toolHasDefaults(docToolDefaults, toolKey);
+  const wsHas = toolHasDefaults(workspaceToolDefaults, toolKey);
+  const busy = Boolean(defaultsBusy || saving || conflict);
+  const signature = JSON.stringify([toolKey, scope, docHas, wsHas, busy]);
+  trayDefaultsPopover.hidden = false;
+  if (
+    trayDefaultsPopover.dataset.signature === signature &&
+    trayDefaultsPopover.childElementCount
+  ) {
+    const statusEl = trayDefaultsPopover.querySelector(".tray-pop-status");
+    if (statusEl) statusEl.textContent = defaultsMenuStatus;
+    return;
+  }
+  const active = document.activeElement;
+  const focusId =
+    active && trayDefaultsPopover.contains(active) ? active.id : null;
+  trayDefaultsPopover.dataset.signature = signature;
+  const fragment = document.createDocumentFragment();
+  const head = document.createElement("div");
+  head.className = "tray-pop-head";
+  const title = document.createElement("span");
+  title.className = "tray-pop-title";
+  title.textContent = `${toolDefaultsLabel(toolKey)} defaults`;
+  const badge = document.createElement("span");
+  badge.className = "tray-pop-badge";
+  badge.dataset.scope = scope;
+  badge.textContent = SCOPE_LABELS[scope] ?? "Default";
+  head.append(title, badge);
+  const actions = document.createElement("div");
+  actions.className = "tray-pop-actions";
+  const makeAction = ({
+    id,
+    text,
+    title: hint,
+    primary,
+    disabled,
+    onClick,
+  }) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.id = id;
+    button.className = "tray-pop-btn" + (primary ? " primary" : "");
+    button.textContent = text;
+    if (hint) button.title = hint;
+    button.disabled = Boolean(disabled);
+    button.onclick = onClick;
+    return button;
+  };
+  actions.append(
+    makeAction({
+      id: "tray-save-workspace",
+      text: "Save as workspace default",
+      hint: "Use this tool's current settings across documents in this workspace",
+      primary: true,
+      disabled: busy,
+      onClick: () => {
+        void saveActiveToolToWorkspace();
+      },
+    }),
+    makeAction({
+      id: "tray-reset-doc",
+      text: "Reset to workspace",
+      hint: "Drop this document's override for this tool",
+      disabled: busy || !docHas,
+      onClick: () => resetActiveToolDocDefaults(),
+    }),
+    makeAction({
+      id: "tray-reset-workspace",
+      text: "Reset workspace default",
+      hint: "Remove this tool from workspace defaults",
+      disabled: busy || !wsHas,
+      onClick: () => {
+        void resetActiveToolWorkspaceDefaults();
+      },
+    }),
+  );
+  const statusEl = document.createElement("div");
+  statusEl.className = "tray-pop-status";
+  statusEl.setAttribute("role", "status");
+  statusEl.setAttribute("aria-live", "polite");
+  statusEl.textContent = defaultsMenuStatus;
+  fragment.append(head, actions, statusEl);
+  trayDefaultsPopover.replaceChildren(fragment);
+  if (focusId) {
+    const target = document.getElementById(focusId);
+    if (target && trayDefaultsPopover.contains(target) && !target.disabled)
+      target.focus({ preventScroll: true });
+  }
+}
 
 function captureTrayFocus() {
   const active = document.activeElement;
@@ -15875,14 +16540,17 @@ function renderTaskTray() {
   const task = resolveTaskTray();
   document.body.classList.toggle("task-tray-open", Boolean(task));
   if (!task) {
+    resetDefaultsMenuState();
     if (!taskTray.hidden) taskTray.hidden = true;
     if (taskTray.childElementCount) taskTray.replaceChildren();
     taskTray.dataset.signature = "";
     syncTaskTrayMetrics();
+    renderDefaultsPopover();
     return;
   }
   taskTray.hidden = false;
   const catalog = taskTrayCatalog();
+  const resolved = resolveToolDefaults(workspaceToolDefaults, docToolDefaults);
   const fillPalette = trayPalette(
     graph?.palette?.fill ?? graph?.palette?.fills,
   );
@@ -15891,7 +16559,10 @@ function renderTaskTray() {
   );
   const signature = JSON.stringify([
     task,
-    toolDefaults,
+    docToolDefaults,
+    workspaceToolDefaults,
+    resolved,
+    defaultsMenuOpen,
     arrangePending,
     catalog,
     fillPalette,
@@ -15901,35 +16572,44 @@ function renderTaskTray() {
   ]);
   if (taskTray.dataset.signature === signature && taskTray.childElementCount) {
     syncTaskTrayMetrics();
+    renderDefaultsPopover();
     return;
   }
   taskTray.dataset.signature = signature;
   const restore = captureTrayFocus();
   const fragment = document.createDocumentFragment();
   if (task.kind === "shape") {
+    const shape = task.shape;
+    const current = resolved[shape] ?? {
+      fill: null,
+      stroke: null,
+      stroke_width: null,
+    };
     fragment.append(
-      trayBadge(shapeTrayLabels[task.shape] ?? task.shape),
+      trayBadge(shapeTrayLabels[shape] ?? shape),
       traySep(),
       traySwatches({
         label: "Fill",
-        current: toolDefaults.shapeFill,
+        current: current.fill,
         palette: fillPalette,
         dataAttr: "data-tray-fill",
         autoAction: "fill-auto",
         colourAction: "fill",
         setValue: (value) => {
-          toolDefaults.shapeFill = value;
+          if (value === current.fill) return;
+          patchDocToolDefaults(shape, { fill: value });
         },
       }),
       traySep(),
       trayWidths({
         label: "Stroke width",
         entries: catalog.shapeWidths ?? DEFAULT_TASK_TRAY.shapeWidths,
-        current: toolDefaults.shapeWidth,
+        current: current.stroke_width,
         dataAttr: "data-tray-width",
         action: "width",
         setValue: (value) => {
-          toolDefaults.shapeWidth = value;
+          if (value === current.stroke_width) return;
+          patchDocToolDefaults(shape, { stroke_width: value });
         },
       }),
       traySep(),
@@ -15942,20 +16622,22 @@ function renderTaskTray() {
         title: "Insert shape or layout · /",
         onClick: () => openSlash(),
       }),
+      traySep(),
+      trayScopeButton(shape),
     );
   } else if (task.kind === "connect") {
     const isArrow = task.tool === "arrow";
+    const activeTool = task.tool;
+    const current = resolved[activeTool] ?? resolved.arrow;
     const routes =
       Array.isArray(catalog.routes) && catalog.routes.length
         ? catalog.routes
         : DEFAULT_TASK_TRAY.routes;
-    const startKey = isArrow ? "arrowStartMarker" : "lineStartMarker";
-    const endKey = isArrow ? "arrowEndMarker" : "lineEndMarker";
-    const startCurrent = toolDefaults[startKey] ?? "None";
-    const endCurrent =
-      toolDefaults[endKey] ?? (isArrow ? "ArrowClosed" : "None");
+    const startCurrent = current.start_marker ?? "None";
+    const endCurrent = current.end_marker ?? (isArrow ? "ArrowClosed" : "None");
     const startNext = nextMarker(startCurrent);
     const endNext = nextMarker(endCurrent);
+    const activeRouteUi = routeToUi(current.route);
     fragment.append(
       trayBadge(isArrow ? "Arrow" : "Line"),
       traySep(),
@@ -15966,11 +16648,14 @@ function renderTaskTray() {
             text: String(route),
             action: "route",
             attrs: { "data-tray-route": route },
-            pressed: toolDefaults.connectorRoute === route,
+            pressed:
+              routeToUi(route) === activeRouteUi ||
+              String(route) === activeRouteUi,
             title: `${route} routing`,
             onClick: () => {
-              toolDefaults.connectorRoute = String(route);
-              controls();
+              const nextRoute = routeFromUi(route);
+              if (nextRoute === current.route) return;
+              patchDocToolDefaults(activeTool, { route: nextRoute });
             },
           }),
         ),
@@ -15980,11 +16665,12 @@ function renderTaskTray() {
         text: "Dashed",
         id: "tray-dashed",
         action: "dashed",
-        pressed: toolDefaults.connectorDashed,
+        pressed: current.dashed,
         title: "Use dashed connectors",
         onClick: () => {
-          toolDefaults.connectorDashed = !toolDefaults.connectorDashed;
-          controls();
+          const next = !current.dashed;
+          if (next === current.dashed) return;
+          patchDocToolDefaults(activeTool, { dashed: next });
         },
       }),
       traySep(),
@@ -15994,8 +16680,8 @@ function renderTaskTray() {
         action: "marker-start",
         title: `Cycle start marker (next: ${markerNames[startNext] ?? startNext})`,
         onClick: () => {
-          toolDefaults[startKey] = nextMarker(toolDefaults[startKey] ?? "None");
-          controls();
+          if (startNext === startCurrent) return;
+          patchDocToolDefaults(activeTool, { start_marker: startNext });
         },
       }),
       trayButton({
@@ -16004,38 +16690,42 @@ function renderTaskTray() {
         action: "marker-end",
         title: `Cycle end marker (next: ${markerNames[endNext] ?? endNext})`,
         onClick: () => {
-          const fallback = isArrow ? "ArrowClosed" : "None";
-          toolDefaults[endKey] = nextMarker(toolDefaults[endKey] ?? fallback);
-          controls();
+          if (endNext === endCurrent) return;
+          patchDocToolDefaults(activeTool, { end_marker: endNext });
         },
       }),
       traySep(),
       trayKeepButton("Keep connector tool active after drawing"),
+      traySep(),
+      trayScopeButton(activeTool),
     );
   } else if (task.kind === "pencil") {
+    const current = resolved.pencil;
     fragment.append(
       trayBadge("Pencil"),
       traySep(),
       traySwatches({
         label: "Ink",
-        current: toolDefaults.pencilColor,
+        current: current.color,
         palette: inkPalette,
         dataAttr: "data-tray-ink",
         autoAction: "ink-auto",
         colourAction: "ink",
         setValue: (value) => {
-          toolDefaults.pencilColor = value;
+          if (value === current.color) return;
+          patchDocToolDefaults("pencil", { color: value });
         },
       }),
       traySep(),
       trayWidths({
         label: "Pencil width",
         entries: catalog.pencilWidths ?? DEFAULT_TASK_TRAY.pencilWidths,
-        current: toolDefaults.pencilWidth,
+        current: current.width,
         dataAttr: "data-tray-ink-width",
         action: "ink-width",
         setValue: (value) => {
-          toolDefaults.pencilWidth = value;
+          if (value === current.width) return;
+          patchDocToolDefaults("pencil", { width: value });
         },
       }),
       traySep(),
@@ -16043,17 +16733,21 @@ function renderTaskTray() {
         text: "Hold to shape",
         id: "tray-recognize",
         action: "recognize",
-        pressed: toolDefaults.pencilRecognize,
-        title: toolDefaults.pencilRecognize
+        pressed: current.recognize,
+        title: current.recognize
           ? "Hold a closed loop to recognise a shape"
           : "Recognition off · draw freehand ink only",
         onClick: () => {
-          toolDefaults.pencilRecognize = !toolDefaults.pencilRecognize;
-          controls();
+          const next = !current.recognize;
+          if (next === current.recognize) return;
+          patchDocToolDefaults("pencil", { recognize: next });
         },
       }),
+      traySep(),
+      trayScopeButton("pencil"),
     );
   } else if (task.kind === "eraser") {
+    const current = resolved.eraser;
     const hint = document.createElement("span");
     hint.className = "tray-hint";
     hint.textContent = "Drag across ink or links";
@@ -16065,27 +16759,29 @@ function renderTaskTray() {
           text: "Partial",
           action: "eraser",
           attrs: { "data-tray-eraser": "partial" },
-          pressed: !toolDefaults.eraserWhole,
+          pressed: !current.whole,
           title: "Erase parts of strokes",
           onClick: () => {
-            toolDefaults.eraserWhole = false;
-            controls();
+            if (!current.whole) return;
+            patchDocToolDefaults("eraser", { whole: false });
           },
         }),
         trayButton({
           text: "Whole",
           action: "eraser",
           attrs: { "data-tray-eraser": "whole" },
-          pressed: toolDefaults.eraserWhole,
+          pressed: current.whole,
           title: "Erase whole strokes and links",
           onClick: () => {
-            toolDefaults.eraserWhole = true;
-            controls();
+            if (current.whole) return;
+            patchDocToolDefaults("eraser", { whole: true });
           },
         }),
       ]),
       traySep(),
       hint,
+      traySep(),
+      trayScopeButton("eraser"),
     );
   } else if (task.kind === "multi") {
     const actions =
@@ -16164,6 +16860,7 @@ function renderTaskTray() {
   taskTray.replaceChildren(fragment);
   restoreTrayFocus(restore);
   syncTaskTrayMetrics();
+  renderDefaultsPopover();
 }
 
 function groupSelectedInFrame() {
@@ -16811,6 +17508,20 @@ function restore(from, to) {
   picking?.abort();
   picking = null;
   const group = from.pop();
+  if (group.toolDefaults) {
+    const goingBack = from === undo;
+    to.push(group);
+    docToolDefaults = cloneToolDefaults(
+      goingBack ? group.toolDefaults.before : group.toolDefaults.after,
+    );
+    if (graph) {
+      graph.toolDefaults = cloneToolDefaults(docToolDefaults);
+      graph.workspaceDefaults = cloneToolDefaults(workspaceToolDefaults);
+    }
+    controls();
+    renderDefaultsPopover();
+    return;
+  }
   if (group.historySnapshot) {
     const entry = group.historySnapshot;
     const undoing = from === undo;
@@ -17331,6 +18042,18 @@ function syncSavedBaselines(result) {
   graph.expanded_trunks = [...expandedTrunks];
   if (Array.isArray(result?.trunks)) trunks = cloneTrunks(result.trunks);
   graph.trunks = cloneTrunks(trunks);
+  if (result && Object.hasOwn(result, "workspaceDefaults"))
+    workspaceToolDefaults = normalizeToolDefaults(result.workspaceDefaults);
+  if (result && Object.hasOwn(result, "toolDefaults")) {
+    const normalized = normalizeToolDefaults(result.toolDefaults);
+    if (!sameToolDefaults(docToolDefaults, normalized))
+      docToolDefaults = cloneToolDefaults(normalized);
+  }
+  savedDocToolDefaults = cloneToolDefaults(docToolDefaults);
+  graph.toolDefaults = cloneToolDefaults(docToolDefaults);
+  graph.workspaceDefaults = cloneToolDefaults(workspaceToolDefaults);
+  if (result && Object.hasOwn(result, "resolvedDefaults"))
+    graph.resolvedDefaults = result.resolvedDefaults;
 }
 
 async function save() {
@@ -17434,27 +18157,25 @@ function aimLink(e) {
 
 function connectorDefaults(toolKind) {
   const isArrow = toolKind === "arrow";
-  const routeName =
-    toolDefaults.connectorRoute &&
-    graph?.routes &&
-    Object.hasOwn(graph.routes, toolDefaults.connectorRoute)
-      ? toolDefaults.connectorRoute
+  const resolved = resolveToolDefaults(workspaceToolDefaults, docToolDefaults);
+  const entry = resolved[toolKind] ?? resolved.arrow;
+  const routeName = routeToUi(entry.route);
+  const routeKey =
+    graph?.routes && Object.hasOwn(graph.routes, routeName)
+      ? routeName
       : "Straight";
   const routesMap = graph?.routes ?? {};
-  const edgeType = routesMap[routeName] ?? routesMap.Straight ?? "Straight";
-  const startMarker = isArrow
-    ? toolDefaults.arrowStartMarker
-    : toolDefaults.lineStartMarker;
-  const endMarker = isArrow
-    ? toolDefaults.arrowEndMarker
-    : toolDefaults.lineEndMarker;
+  const edgeType = routesMap[routeKey] ?? routesMap.Straight ?? "Straight";
+  const startMarker = entry.start_marker ?? "None";
+  const endMarker =
+    entry.end_marker ??
+    (isArrow ? (graph?.arrowHead ?? "ArrowClosed") : "None");
   return {
     edge_type: edgeType,
     waypoints: [],
-    dashed: Boolean(toolDefaults.connectorDashed),
-    marker_start: startMarker ?? "None",
-    marker_end:
-      endMarker ?? (isArrow ? (graph?.arrowHead ?? "ArrowClosed") : "None"),
+    dashed: Boolean(entry.dashed),
+    marker_start: startMarker,
+    marker_end: endMarker,
   };
 }
 
@@ -17509,11 +18230,15 @@ function showTarget(arrow) {
           target: arrow.target,
           ...connectorDefaults(drag.tool),
         };
+        const sticky = resolveToolDefaults(
+          workspaceToolDefaults,
+          docToolDefaults,
+        ).sticky;
         graph.edges.push(edge);
         undo.push({ edge });
         redo.length = 0;
         endArrow();
-        if (toolDefaults.sticky) controls();
+        if (sticky) controls();
         else chooseTool("select");
         preview();
       } else if (arrow.state === "loose") {
@@ -17552,7 +18277,8 @@ function showTarget(arrow) {
           symbol: looseSymbol(toolKind, x, y, width, height, a, b),
         };
         endArrow();
-        if (!toolDefaults.sticky) chooseTool("select");
+        if (!resolveToolDefaults(workspaceToolDefaults, docToolDefaults).sticky)
+          chooseTool("select");
         commitStroke(n);
       } else if (arrow.state === "blocked") {
         endArrow();
@@ -17671,7 +18397,7 @@ canvas.onpointerdown = (e) => {
     }
     if (
       e.target.closest?.(
-        ".port-pin, [data-connect], [data-direction], [data-endpoint], [data-bend], button[data-edge-label], #edge-labels, #trunks, #format, #route, #task-tray, #slash-palette",
+        ".port-pin, [data-connect], [data-direction], [data-endpoint], [data-bend], button[data-edge-label], #edge-labels, #trunks, #format, #route, #task-tray, #tray-defaults-popover, #slash-palette",
       ) ||
       tool !== "select"
     ) {
@@ -17688,7 +18414,7 @@ canvas.onpointerdown = (e) => {
   editor?.blur();
   if (
     e.target.closest(
-      "#format,#tools,#route,#task-tray,#exit-focus,#exit-present,#presenter-bar,#slash-palette,#minimap-wrap,#search-bar,#layers-panel,#ports-popover,#link-page-popover,#component-popover,#role-popover,#breadcrumbs-bar,#pages-menu,#link-badges,.page-link-badge",
+      "#format,#tools,#route,#task-tray,#tray-defaults-popover,#exit-focus,#exit-present,#presenter-bar,#slash-palette,#minimap-wrap,#search-bar,#layers-panel,#ports-popover,#link-page-popover,#component-popover,#role-popover,#breadcrumbs-bar,#pages-menu,#link-badges,.page-link-badge",
     )
   )
     return;
@@ -17856,7 +18582,11 @@ canvas.onpointerdown = (e) => {
     drag = { id: e.pointerId, ink, samples: [] };
     if (tool === "eraser") {
       drag.eraser = eraserTip(ink);
-      drag.whole = Boolean(e.shiftKey || toolDefaults.eraserWhole);
+      drag.whole = Boolean(
+        e.shiftKey ||
+        resolveToolDefaults(workspaceToolDefaults, docToolDefaults).eraser
+          .whole,
+      );
     } else applyPencilPreviewStyle(ink);
     sampleInk(e);
     controls();
@@ -18069,7 +18799,12 @@ function finish(cancel, split) {
   if (drag.probe) {
     const wasLinkTool = Boolean(drag.tool);
     endArrow();
-    if (wasLinkTool && (!toolDefaults.sticky || cancel)) chooseTool("select");
+    if (
+      wasLinkTool &&
+      (!resolveToolDefaults(workspaceToolDefaults, docToolDefaults).sticky ||
+        cancel)
+    )
+      chooseTool("select");
     preview();
     return;
   }
@@ -18192,7 +18927,11 @@ canvas.onpointerup = (e) => {
     if (drag.ink) {
       sampleInk(e, true);
       if (drag.eraser) {
-        drag.whole = Boolean(e.shiftKey || toolDefaults.eraserWhole);
+        drag.whole = Boolean(
+          e.shiftKey ||
+          resolveToolDefaults(workspaceToolDefaults, docToolDefaults).eraser
+            .whole,
+        );
         drag.released = true;
         return preview();
       }
@@ -18258,7 +18997,9 @@ canvas.addEventListener(
   (e) => {
     if (
       editor ||
-      e.target.closest?.("#ports-popover, #component-popover, #role-popover")
+      e.target.closest?.(
+        "#ports-popover, #component-popover, #role-popover, #tray-defaults-popover",
+      )
     )
       return;
     e.preventDefault();
@@ -18279,7 +19020,10 @@ function bypass(e) {
     return;
   }
   if (drag.ink && drag.eraser && e.key === "Shift") {
-    drag.whole = Boolean(e.shiftKey || toolDefaults.eraserWhole);
+    drag.whole = Boolean(
+      e.shiftKey ||
+      resolveToolDefaults(workspaceToolDefaults, docToolDefaults).eraser.whole,
+    );
     if (hasWholeErasables()) preview();
     return;
   }
@@ -18298,10 +19042,16 @@ canvas.addEventListener("pointermove", (e) => {
     76,
     $("tools").offsetTop + $("tools").offsetHeight + 16,
   );
+  const popoverLimit =
+    defaultsMenuOpen && trayDefaultsPopover && !trayDefaultsPopover.hidden
+      ? trayDefaultsPopover.offsetTop + trayDefaultsPopover.offsetHeight + 16
+      : 0;
   const limit = focus.revealed
-    ? !taskTray.hidden
-      ? Math.max(toolsLimit, taskTray.offsetTop + taskTray.offsetHeight + 16)
-      : toolsLimit
+    ? Math.max(
+        toolsLimit,
+        !taskTray.hidden ? taskTray.offsetTop + taskTray.offsetHeight + 16 : 0,
+        popoverLimit,
+      )
     : 18;
   setRevealed(y >= 0 && y <= limit);
 });
@@ -18379,6 +19129,20 @@ document.onkeydown = (e) => {
       }
       return;
     }
+  }
+  if (e.target.closest?.("#tray-defaults-popover")) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setDefaultsMenu(false);
+      canvas.focus({ preventScroll: true });
+    }
+    return;
+  }
+  if (e.key === "Escape" && defaultsMenuOpen) {
+    e.preventDefault();
+    setDefaultsMenu(false);
+    canvas.focus({ preventScroll: true });
+    return;
   }
   if (e.key === "Escape" && (historyOpen || historyScrub || historyPending)) {
     e.preventDefault();
@@ -18745,6 +19509,7 @@ document.onkeydown = (e) => {
     !viewsOpen &&
     !pagesOpen &&
     !presentOpen &&
+    !defaultsMenuOpen &&
     !layersState.open &&
     !layoutOpen &&
     !layoutPreview &&
@@ -18773,6 +19538,12 @@ document.onkeydown = (e) => {
     return;
   }
   if (e.key === "Escape") {
+    if (defaultsMenuOpen) {
+      e.preventDefault();
+      setDefaultsMenu(false);
+      canvas.focus({ preventScroll: true });
+      return;
+    }
     if (rolePopoverOpen) {
       e.preventDefault();
       setRolePopover(false, true);
@@ -19460,6 +20231,11 @@ document.addEventListener("pointerdown", (e) => {
     setRolePopover(false);
   if (componentsOpen && !e.target.closest?.("#components-wrap"))
     setComponentsMenu(false);
+  if (
+    defaultsMenuOpen &&
+    !e.target.closest?.("#tray-defaults-popover, #task-tray")
+  )
+    setDefaultsMenu(false);
   if (slashState && !e.target.closest?.("#slash-palette")) closeSlash(false);
   if (
     (layoutOpen || layoutPreview || layoutPending) &&
@@ -20000,6 +20776,7 @@ function setHistoryMenu(open, refocus = false) {
   if (componentsOpen) setComponentsMenu(false);
   closeSlash(false);
   if (searchState.open) closeSearch();
+  closeDefaultsMenu();
   historyOpen = true;
   historyNoteText = "";
   historyMenu.hidden = false;
@@ -20756,6 +21533,12 @@ function mountScene(data, opts = {}) {
   }
   conflict = false;
   tool = "select";
+  resetDefaultsMenuState();
+  if (trayDefaultsPopover) {
+    trayDefaultsPopover.hidden = true;
+    trayDefaultsPopover.replaceChildren();
+    trayDefaultsPopover.dataset.signature = "";
+  }
   styling = false;
   textStyling = false;
   channel = "fill";
@@ -20887,6 +21670,18 @@ function mountScene(data, opts = {}) {
   $("lines").removeAttribute("src");
 
   graph = data;
+  graph.toolDefaults = normalizeToolDefaults(graph.toolDefaults);
+  const hasWorkspaceDefaults = Object.hasOwn(graph, "workspaceDefaults");
+  graph.workspaceDefaults = hasWorkspaceDefaults
+    ? normalizeToolDefaults(graph.workspaceDefaults)
+    : cloneToolDefaults(workspaceToolDefaults);
+  docToolDefaults = cloneToolDefaults(graph.toolDefaults);
+  savedDocToolDefaults = cloneToolDefaults(docToolDefaults);
+  workspaceToolDefaults = cloneToolDefaults(graph.workspaceDefaults);
+  graph.resolvedDefaults = resolveToolDefaults(
+    workspaceToolDefaults,
+    docToolDefaults,
+  );
   graph.components = Array.isArray(graph.components)
     ? graph.components.map(cloneComponentDef)
     : [];

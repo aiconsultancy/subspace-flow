@@ -2,6 +2,7 @@
 pub(crate) mod scene;
 
 use crate::diagram::{Board, Diagram, Layout, lock};
+use crate::spaces::architecture::defaults_store;
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     Method, Request, Response,
@@ -63,6 +64,7 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
                     board,
                     path: path.clone(),
                     history: history.clone(),
+                    workspace_defaults_path: defaults_store::default_path(),
                 };
                 let service = service_fn(move |req| config.clone().respond(req));
                 tokio::spawn(async move {
@@ -80,6 +82,7 @@ struct Server {
     board: Board,
     path: PathBuf,
     history: Arc<Mutex<EdgeHistory>>,
+    workspace_defaults_path: Option<PathBuf>,
 }
 
 // Undo can restore only connectors removed from this document by this server.
@@ -154,6 +157,13 @@ impl Server {
                 let Ok(layout) = serde_json::from_slice::<Layout>(&body.to_bytes()) else {
                     return Ok(error(400, "Expected revision and positions keyed by ID"));
                 };
+                if layout
+                    .tool_defaults
+                    .as_ref()
+                    .is_some_and(|defaults| !defaults.is_valid())
+                {
+                    return Ok(error(400, "Invalid tool defaults"));
+                }
                 if save && layout.generate_presentation == Some(true) {
                     return Ok(error(400, "Generate presentation is a preview-only probe"));
                 }
@@ -173,6 +183,62 @@ impl Server {
                 })
                 .await
             }
+            (&Method::PUT, "/api/workspace-defaults") => {
+                if self.board != Board::Architecture {
+                    return Ok(error(400, "Workspace defaults require a Draw document"));
+                }
+                if headers
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.split(';').next())
+                    != Some("application/json")
+                {
+                    return Ok(error(415, "Send application/json"));
+                }
+                let Ok(body) = Limited::new(req.into_body(), 64 * 1024).collect().await else {
+                    return Ok(error(413, "Workspace defaults exceed 64 KiB"));
+                };
+                let Ok(defaults) =
+                    serde_json::from_slice::<gpui_flow::ToolDefaults>(&body.to_bytes())
+                else {
+                    return Ok(error(400, "Expected tool defaults JSON"));
+                };
+                if !defaults.is_valid() {
+                    return Ok(error(400, "Invalid tool defaults"));
+                }
+                let Some(defaults_path) = self.workspace_defaults_path.clone() else {
+                    return Ok(error(500, "Workspace defaults storage unavailable"));
+                };
+                let save = tokio::task::spawn_blocking({
+                    let defaults = defaults.clone();
+                    move || defaults_store::save(&defaults_path, &defaults)
+                })
+                .await;
+                match save {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => {
+                        return Ok(error(
+                            500,
+                            &format!("Could not save workspace defaults: {err}"),
+                        ));
+                    }
+                    Err(_) => return Ok(error(500, "Could not save workspace defaults")),
+                }
+                let path = self.path.clone();
+                let board = self.board;
+                let loaded = tokio::task::spawn_blocking(move || Diagram::load(board, &path)).await;
+                let diagram = match loaded {
+                    Ok(Ok(diagram)) => diagram,
+                    Ok(Err(err)) => return Ok(error(422, &err)),
+                    Err(_) => return Ok(error(500, "Could not process diagram")),
+                };
+                let resolved =
+                    gpui_flow::ToolDefaults::resolve(&defaults, &diagram.state.tool_defaults);
+                json_reply(
+                    200,
+                    json!({"workspaceDefaults": defaults, "resolvedDefaults": resolved}),
+                )
+            }
             _ => error(404, "Unknown route"),
         };
         Ok(response)
@@ -189,10 +255,20 @@ impl Server {
         let save = matches!(op, Operation::Save(_));
         let _guard = save.then(|| lock(&self.path)).transpose()?;
         let mut diagram = Diagram::load(self.board, &self.path)?;
+        let workspace_defaults = self
+            .workspace_defaults_path
+            .as_deref()
+            .map(defaults_store::load)
+            .unwrap_or_default();
         let name = self.path.file_stem().unwrap_or_default().to_string_lossy();
         let mut layout = match op {
             Operation::Describe => return Ok(json_reply(200, diagram.describe(&name))),
-            Operation::Scene => return Ok(json_reply(200, scene::describe(&diagram, &name))),
+            Operation::Scene => {
+                return Ok(json_reply(
+                    200,
+                    scene::describe_with_workspace(&diagram, &name, &workspace_defaults),
+                ));
+            }
             Operation::Save(layout) | Operation::Preview(layout) => layout,
         };
         if diagram.revision != layout.revision {
@@ -389,7 +465,8 @@ impl Server {
                 "previousSnapshot": result.previous_snapshot,
             });
             if scene_changed {
-                response["scene"] = scene::describe(&diagram, &name);
+                response["scene"] =
+                    scene::describe_with_workspace(&diagram, &name, &workspace_defaults);
             }
             return Ok(json_reply(200, response));
         }
@@ -540,10 +617,16 @@ impl Server {
                 response["createdPageId"] = json!(id);
             }
             if switched {
-                response["scene"] = scene::describe(&diagram, &name);
+                response["scene"] =
+                    scene::describe_with_workspace(&diagram, &name, &workspace_defaults);
             }
         }
         if save && diagram.board == Board::Architecture {
+            response["toolDefaults"] = json!(diagram.state.tool_defaults);
+            response["resolvedDefaults"] = json!(gpui_flow::ToolDefaults::resolve(
+                &workspace_defaults,
+                &diagram.state.tool_defaults
+            ));
             response["versions"] = scene::versions_json(&diagram);
         }
         Ok(json_reply(200, response))
@@ -592,6 +675,7 @@ mod tests {
             board: Board::Architecture,
             path: path.clone(),
             history: Default::default(),
+            workspace_defaults_path: None,
         };
         let load = || Diagram::load(Board::Architecture, &path).unwrap();
         let edit = |mut body: Value| {
@@ -641,6 +725,7 @@ mod tests {
             board: Board::Architecture,
             path: path.clone(),
             history: Default::default(),
+            workspace_defaults_path: None,
         };
         let diagram = Diagram::load(Board::Architecture, &path).unwrap();
         let layout: Layout = serde_json::from_value(json!({
@@ -740,6 +825,7 @@ mod tests {
             board: Board::Architecture,
             path,
             history: Default::default(),
+            workspace_defaults_path: None,
         };
         let scene = reply_json(server.apply(Operation::Scene).unwrap());
         let radial = &scene["radial"];
@@ -788,6 +874,7 @@ mod tests {
             board: Board::Architecture,
             path: path.clone(),
             history: Default::default(),
+            workspace_defaults_path: None,
         };
         let load = || Diagram::load(Board::Architecture, &path).unwrap();
 
@@ -968,6 +1055,7 @@ mod tests {
             board: Board::Architecture,
             path: path.clone(),
             history: Default::default(),
+            workspace_defaults_path: None,
         };
         let load = || Diagram::load(Board::Architecture, &path).unwrap();
         let edit = |mut body: Value| {
@@ -1123,6 +1211,7 @@ mod tests {
             board: Board::Architecture,
             path: path.clone(),
             history: Default::default(),
+            workspace_defaults_path: None,
         };
         let load = || Diagram::load(Board::Architecture, &path).unwrap();
         let edit = |mut body: Value| {
@@ -1261,6 +1350,7 @@ mod tests {
             board: Board::Architecture,
             path: path.clone(),
             history: Default::default(),
+            workspace_defaults_path: None,
         };
         let load = || Diagram::load(Board::Architecture, &path).unwrap();
         let edit = |mut body: Value| {
@@ -1404,6 +1494,7 @@ mod tests {
             board: Board::Architecture,
             path: path.clone(),
             history: Default::default(),
+            workspace_defaults_path: None,
         };
         let load = || Diagram::load(Board::Architecture, &path).unwrap();
         let edit = |mut body: Value| {
@@ -1634,6 +1725,7 @@ mod tests {
             board: Board::Builder,
             path: path.clone(),
             history: Default::default(),
+            workspace_defaults_path: None,
         };
         let master = card("master", "Orders", "rectangle");
         let def = gpui_flow::ComponentDef::from_node("comp-1".into(), "Orders".into(), &master);
@@ -1689,6 +1781,7 @@ mod tests {
             board: Board::Architecture,
             path: path.clone(),
             history: Default::default(),
+            workspace_defaults_path: None,
         };
         let load = || Diagram::load(Board::Architecture, &path).unwrap();
         let edit = |mut body: Value| {
@@ -2034,6 +2127,7 @@ mod tests {
             board: Board::Builder,
             path: builder_path.clone(),
             history: Default::default(),
+            workspace_defaults_path: None,
         };
         let layout: Layout = serde_json::from_value(json!({
             "revision": revision,
@@ -2082,6 +2176,7 @@ mod tests {
             board: Board::Architecture,
             path: path.clone(),
             history: Default::default(),
+            workspace_defaults_path: None,
         };
         let load = || Diagram::load(Board::Architecture, &path).unwrap();
         let edit = |mut body: Value| {
@@ -2304,6 +2399,7 @@ mod tests {
             board: Board::Builder,
             path: builder_path,
             history: Default::default(),
+            workspace_defaults_path: None,
         };
         let builder_edit = |mut body: Value| {
             body["revision"] = json!(builder_revision);
@@ -2378,6 +2474,201 @@ mod tests {
     }
 
     #[test]
+    fn api_workspace_and_document_tool_defaults_persist_and_resolve() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("defaults-doc.json");
+        let other_path = dir.path().join("second-doc.json");
+        let defaults_path = dir.path().join("defaults.json");
+        let original_json = Drawing::snapshot(&FlowState::new(vec![], vec![]), &Library::new())
+            .encode()
+            .unwrap();
+        std::fs::write(&path, &original_json).unwrap();
+        std::fs::write(&other_path, &original_json).unwrap();
+        let server = Server {
+            host: "127.0.0.1:7332".into(),
+            board: Board::Architecture,
+            path: path.clone(),
+            history: Default::default(),
+            workspace_defaults_path: Some(defaults_path.clone()),
+        };
+
+        let (status, scene) = http_call(&server, "GET", "/api/scene", None);
+        assert_eq!(status, 200, "{scene}");
+        assert_eq!(scene["toolDefaults"], json!({}));
+        assert_eq!(scene["workspaceDefaults"], json!({}));
+        assert_eq!(
+            scene["resolvedDefaults"],
+            serde_json::to_value(gpui_flow::ResolvedToolDefaults::default()).unwrap()
+        );
+
+        let workspace = gpui_flow::ToolDefaults {
+            rectangle: gpui_flow::ShapeToolDefaults {
+                fill: Some(0xdceaff),
+                stroke: Some(0x147565),
+                stroke_width: Some(3),
+            },
+            arrow: gpui_flow::ConnectorToolDefaults {
+                route: Some(gpui_flow::ConnectorRoute::Elbow),
+                dashed: Some(true),
+                start_marker: Some(gpui_flow::MarkerType::Diamond),
+                end_marker: Some(gpui_flow::MarkerType::ArrowOpen),
+            },
+            pencil: gpui_flow::PencilToolDefaults {
+                color: Some(0x147565),
+                width: Some(5),
+                recognize: Some(false),
+            },
+            sticky: Some(true),
+            ..Default::default()
+        };
+        let workspace_body = serde_json::to_value(&workspace).unwrap();
+        let (status, put) = http_call(
+            &server,
+            "PUT",
+            "/api/workspace-defaults",
+            Some(workspace_body.clone()),
+        );
+        assert_eq!(status, 200, "{put}");
+        assert_eq!(put["workspaceDefaults"], workspace_body);
+        let resolved_default =
+            gpui_flow::ToolDefaults::resolve(&workspace, &gpui_flow::ToolDefaults::default());
+        assert_eq!(
+            put["resolvedDefaults"],
+            serde_json::to_value(resolved_default).unwrap()
+        );
+        assert_eq!(
+            crate::spaces::architecture::defaults_store::load(&defaults_path),
+            workspace
+        );
+        assert!(defaults_path.exists());
+        let saved_defaults = std::fs::read(&defaults_path).unwrap();
+        let (status, invalid_put) = http_call(
+            &server,
+            "PUT",
+            "/api/workspace-defaults",
+            Some(json!({"rectangle": {"stroke_width": 13}})),
+        );
+        assert_eq!(status, 400, "{invalid_put}");
+        assert_eq!(std::fs::read(&defaults_path).unwrap(), saved_defaults);
+        assert_eq!(std::fs::read(&path).unwrap(), original_json.as_bytes());
+        assert_eq!(
+            std::fs::read(&other_path).unwrap(),
+            original_json.as_bytes()
+        );
+
+        let second = Server {
+            host: "127.0.0.1:7332".into(),
+            board: Board::Architecture,
+            path: other_path.clone(),
+            history: Default::default(),
+            workspace_defaults_path: Some(defaults_path.clone()),
+        };
+        let (status, second_scene) = http_call(&second, "GET", "/api/scene", None);
+        assert_eq!(status, 200, "{second_scene}");
+        assert_eq!(second_scene["toolDefaults"], json!({}));
+        assert_eq!(second_scene["workspaceDefaults"], workspace_body);
+        assert_eq!(
+            second_scene["resolvedDefaults"],
+            serde_json::to_value(resolved_default).unwrap()
+        );
+        assert_eq!(
+            second_scene["resolvedDefaults"]["rectangle"]["fill"],
+            json!(0xdceaff)
+        );
+        assert_eq!(second_scene["resolvedDefaults"]["sticky"], json!(true));
+
+        let document_defaults = gpui_flow::ToolDefaults {
+            rectangle: gpui_flow::ShapeToolDefaults {
+                fill: Some(0xffefbb),
+                stroke: None,
+                stroke_width: Some(1),
+            },
+            note: gpui_flow::NoteToolDefaults {
+                font: Some(gpui_flow::TextFont::Hand),
+                size: Some(gpui_flow::TextSize::Large),
+            },
+            ..Default::default()
+        };
+        let revision = Diagram::load(Board::Architecture, &path).unwrap().revision;
+        let patch = json!({
+            "revision": revision,
+            "positions": {},
+            "tool_defaults": serde_json::to_value(&document_defaults).unwrap()
+        });
+        let (status, saved) = http_call(&server, "PATCH", "/api/diagram", Some(patch));
+        assert_eq!(status, 200, "{saved}");
+        assert_eq!(
+            saved["toolDefaults"],
+            serde_json::to_value(&document_defaults).unwrap()
+        );
+        let resolved_with_doc = gpui_flow::ToolDefaults::resolve(&workspace, &document_defaults);
+        assert_eq!(
+            saved["resolvedDefaults"],
+            serde_json::to_value(resolved_with_doc).unwrap()
+        );
+        assert_eq!(
+            saved["resolvedDefaults"]["rectangle"]["fill"],
+            json!(0xffefbb)
+        );
+        assert_eq!(
+            crate::spaces::architecture::defaults_store::load(&defaults_path),
+            workspace
+        );
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        assert!(on_disk.contains("\"tool_defaults\""));
+        let loaded = Diagram::load(Board::Architecture, &path).unwrap();
+        assert_eq!(loaded.state.tool_defaults, document_defaults);
+        let (_, reopened_scene) = http_call(&server, "GET", "/api/scene", None);
+        assert_eq!(
+            reopened_scene["toolDefaults"],
+            serde_json::to_value(&document_defaults).unwrap()
+        );
+        assert_eq!(
+            reopened_scene["resolvedDefaults"],
+            serde_json::to_value(resolved_with_doc).unwrap()
+        );
+
+        let before_invalid = std::fs::read(&path).unwrap();
+        let revision = Diagram::load(Board::Architecture, &path).unwrap().revision;
+        for invalid in [
+            json!({"rectangle": {"stroke_width": 13}}),
+            json!({"pencil": {"color": 16777216}}),
+        ] {
+            let patch = json!({
+                "revision": revision,
+                "positions": {},
+                "tool_defaults": invalid
+            });
+            let (status, error) = http_call(&server, "PATCH", "/api/diagram", Some(patch));
+            assert_eq!(status, 400, "{error}");
+            assert_eq!(std::fs::read(&path).unwrap(), before_invalid);
+        }
+
+        let revision = Diagram::load(Board::Architecture, &path).unwrap().revision;
+        let clear = json!({
+            "revision": revision,
+            "positions": {},
+            "tool_defaults": {}
+        });
+        let (status, cleared) = http_call(&server, "PATCH", "/api/diagram", Some(clear));
+        assert_eq!(status, 200, "{cleared}");
+        assert_eq!(cleared["toolDefaults"], json!({}));
+        assert_eq!(
+            cleared["resolvedDefaults"],
+            serde_json::to_value(resolved_default).unwrap()
+        );
+        let cleared_disk = std::fs::read_to_string(&path).unwrap();
+        assert!(!cleared_disk.contains("tool_defaults"));
+        assert_eq!(
+            Diagram::load(Board::Architecture, &path)
+                .unwrap()
+                .state
+                .tool_defaults,
+            gpui_flow::ToolDefaults::default()
+        );
+    }
+
+    #[test]
     fn api_task_tray_arrange_preview_rejects_save_and_round_trips_styled_strokes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("task-tray.json");
@@ -2397,6 +2688,7 @@ mod tests {
             board: Board::Architecture,
             path: path.clone(),
             history: Default::default(),
+            workspace_defaults_path: None,
         };
 
         let (status, scene) = http_call(&server, "GET", "/api/scene", None);

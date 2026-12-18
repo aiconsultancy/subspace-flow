@@ -135,6 +135,7 @@ pub fn document(state: &FlowState) -> Document {
         .with_paper(state.paper)
         .with_style(state.style)
         .with_design_system(state.design_system.clone())
+        .with_tool_defaults(state.tool_defaults.clone())
         .with_bookmarks(state.bookmarks.clone())
         .with_expanded_trunks(state.expanded_trunks.clone())
         .with_layout_constraints(state.layout_constraints.clone())

@@ -1,130 +1,7 @@
 use super::*;
+use gpui_flow::{ConnectorRoute, DefaultsScope, ResolvedToolDefaults, ToolDefaults};
+use gpui_kit::component::tooltip::Tooltip;
 use subspace_framework::dashboard::Tokens;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum ConnectorRoute {
-    #[default]
-    Straight,
-    Elbow,
-    Curve,
-}
-
-impl ConnectorRoute {
-    pub(super) const ALL: [Self; 3] = [Self::Straight, Self::Elbow, Self::Curve];
-
-    pub(super) fn id(self) -> &'static str {
-        match self {
-            Self::Straight => "Straight",
-            Self::Elbow => "Elbow",
-            Self::Curve => "Curve",
-        }
-    }
-
-    pub(super) fn label(self) -> &'static str {
-        self.id()
-    }
-
-    pub(super) fn to_edge_type(self) -> gpui_flow::EdgeType {
-        match self {
-            Self::Straight => gpui_flow::EdgeType::Straight,
-            Self::Elbow => crate::flow_space::ELBOW,
-            Self::Curve => gpui_flow::EdgeType::SimpleBezier,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct ToolDefaults {
-    pub shape_fill: Option<u32>,
-    pub shape_stroke_width: Option<u8>,
-    pub connector_route: ConnectorRoute,
-    pub connector_dashed: bool,
-    pub arrow_start_marker: gpui_flow::MarkerType,
-    pub arrow_end_marker: gpui_flow::MarkerType,
-    pub line_start_marker: gpui_flow::MarkerType,
-    pub line_end_marker: gpui_flow::MarkerType,
-    pub pencil_color: Option<u32>,
-    pub pencil_width: Option<u8>,
-    pub pencil_recognize: bool,
-    pub eraser_whole: bool,
-    pub note_font: gpui_flow::TextFont,
-    pub note_size: gpui_flow::TextSize,
-}
-
-impl Default for ToolDefaults {
-    fn default() -> Self {
-        Self {
-            shape_fill: None,
-            shape_stroke_width: None,
-            connector_route: ConnectorRoute::Straight,
-            connector_dashed: false,
-            arrow_start_marker: gpui_flow::MarkerType::None,
-            arrow_end_marker: crate::flow_space::ARROW_HEAD,
-            line_start_marker: gpui_flow::MarkerType::None,
-            line_end_marker: gpui_flow::MarkerType::None,
-            pencil_color: None,
-            pencil_width: None,
-            pencil_recognize: true,
-            eraser_whole: false,
-            note_font: gpui_flow::TextFont::Auto,
-            note_size: gpui_flow::TextSize::Medium,
-        }
-    }
-}
-
-impl ToolDefaults {
-    pub(super) fn markers_for(
-        &self,
-        arrow: bool,
-    ) -> (gpui_flow::MarkerType, gpui_flow::MarkerType) {
-        if arrow {
-            (self.arrow_start_marker, self.arrow_end_marker)
-        } else {
-            (self.line_start_marker, self.line_end_marker)
-        }
-    }
-
-    pub(super) fn cycle_start_marker(&mut self, arrow: bool) {
-        let next = crate::flow_space::next_marker(self.markers_for(arrow).0);
-        if arrow {
-            self.arrow_start_marker = next;
-        } else {
-            self.line_start_marker = next;
-        }
-    }
-
-    pub(super) fn cycle_end_marker(&mut self, arrow: bool) {
-        let next = crate::flow_space::next_marker(self.markers_for(arrow).1);
-        if arrow {
-            self.arrow_end_marker = next;
-        } else {
-            self.line_end_marker = next;
-        }
-    }
-
-    pub(super) fn apply_to_shape(&self, node: &mut FlowNode) {
-        if let Some(fill) = self.shape_fill {
-            node.fill_color = Some(fill);
-        }
-        if let Some(width) = self.shape_stroke_width {
-            node.shape_style.stroke_width = Some(width);
-        }
-    }
-
-    pub(super) fn apply_to_ink(&self, node: &mut FlowNode) {
-        if let Some(color) = self.pencil_color {
-            node.stroke_color = Some(color);
-        }
-        if let Some(width) = self.pencil_width {
-            node.shape_style.stroke_width = Some(width);
-        }
-    }
-
-    pub(super) fn apply_to_note(&self, node: &mut FlowNode) {
-        node.text_style.font = self.note_font;
-        node.text_style.size = self.note_size;
-    }
-}
 
 pub(crate) fn browser_catalog() -> serde_json::Value {
     serde_json::json!({
@@ -164,6 +41,34 @@ pub(crate) fn browser_catalog() -> serde_json::Value {
     })
 }
 
+pub(super) fn apply_to_shape(defaults: &ResolvedToolDefaults, kind: &str, node: &mut FlowNode) {
+    let shape = defaults.shape(kind);
+    if let Some(fill) = shape.fill {
+        node.fill_color = Some(fill);
+    }
+    if let Some(stroke) = shape.stroke {
+        node.stroke_color = Some(stroke);
+    }
+    if let Some(width) = shape.stroke_width {
+        node.shape_style.stroke_width = Some(width);
+    }
+}
+
+pub(super) fn apply_to_ink(defaults: &ResolvedToolDefaults, node: &mut FlowNode) {
+    if let Some(color) = defaults.pencil.color {
+        node.stroke_color = Some(color);
+    }
+    if let Some(width) = defaults.pencil.width {
+        node.shape_style.stroke_width = Some(width);
+    }
+}
+
+pub(super) fn apply_to_note(defaults: &ResolvedToolDefaults, node: &mut FlowNode) {
+    node.text_style.font = defaults.note.font;
+    node.text_style.size = defaults.note.size;
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum DrawingTask {
     Idle,
     Shape(&'static str),
@@ -185,6 +90,21 @@ fn marker_short_label(marker: gpui_flow::MarkerType) -> &'static str {
         gpui_flow::MarkerType::ArrowClosed => "Arrow",
         gpui_flow::MarkerType::ArrowOpen => "Open",
         gpui_flow::MarkerType::Diamond => "Diamond",
+    }
+}
+
+fn tool_display_name(tool: &'static str) -> &'static str {
+    match tool {
+        "rectangle" => "Rectangle",
+        "diamond" => "Diamond",
+        "ellipse" => "Ellipse",
+        "triangle" => "Triangle",
+        "arrow" => "Arrow",
+        "line" => "Line",
+        "pencil" => "Pencil",
+        "eraser" => "Eraser",
+        "text" | "note" => "Note",
+        other => other,
     }
 }
 
@@ -211,6 +131,9 @@ fn tray_separator(t: &Tokens) -> AnyElement {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TrayTone {
     Normal,
+    Active,
+    Workspace,
+    Muted,
     Danger,
 }
 
@@ -226,12 +149,23 @@ fn tray_pill(
     let label: SharedString = label.into();
     let t = flow_tokens(cx);
     let ink = super::tools::active_ink(&t);
-    let text_color = if active {
+    let emphasized = active || tone == TrayTone::Active;
+    let text_color = if emphasized {
         ink
-    } else if tone == TrayTone::Danger {
-        t.red
     } else {
-        t.fg
+        match tone {
+            TrayTone::Danger => t.red,
+            TrayTone::Muted => t.muted,
+            TrayTone::Workspace => t.fg_strong,
+            TrayTone::Normal | TrayTone::Active => t.fg,
+        }
+    };
+    let border_color = if emphasized {
+        t.accent
+    } else if tone == TrayTone::Workspace {
+        t.accent.opacity(0.45)
+    } else {
+        t.line
     };
     div()
         .id(id)
@@ -248,15 +182,15 @@ fn tray_pill(
         .px(px(8.))
         .rounded_md()
         .border_1()
-        .border_color(if active { t.accent } else { t.line })
-        .bg(if active { t.button_on } else { t.pane })
+        .border_color(border_color)
+        .bg(if emphasized { t.button_on } else { t.pane })
         .text_size(px(10.))
         .text_color(text_color)
         .when(!enabled, |el| el.opacity(0.4))
         .hover(move |el| {
             if !enabled {
                 el
-            } else if active {
+            } else if emphasized {
                 el.bg(t.button_on)
             } else {
                 el.bg(t.button_hover)
@@ -279,12 +213,14 @@ fn tray_pill(
 fn tray_color_swatch(
     id: impl Into<gpui_kit::ElementId>,
     aria_label: impl Into<SharedString>,
+    tooltip: impl Into<SharedString>,
     color: Option<u32>,
     active: bool,
     cx: &mut Context<Architecture>,
     on_click: impl Fn(&mut Architecture, &mut Window, &mut Context<Architecture>) + 'static,
 ) -> AnyElement {
     let aria_label: SharedString = aria_label.into();
+    let tooltip: SharedString = tooltip.into();
     let t = flow_tokens(cx);
     let mut swatch = div()
         .id(id)
@@ -318,9 +254,12 @@ fn tray_color_swatch(
             })
             .child(if active { "✓" } else { "A" }),
     };
+    let hover = t.fg_strong;
+    let accent = t.accent;
     swatch
-        .hover(move |el| el.border_color(t.fg_strong))
-        .focus_visible(move |el| el.border_color(t.accent))
+        .hover(move |el| el.border_color(hover))
+        .focus_visible(move |el| el.border_color(accent))
+        .tooltip(move |w, cx| Tooltip::new(tooltip.clone()).build(w, cx))
         .on_click(cx.listener(move |s, _, w, cx| {
             on_click(s, w, cx);
             w.focus(&s.core.flow.focus_handle(cx), cx);
@@ -329,7 +268,147 @@ fn tray_color_swatch(
         .into_any_element()
 }
 
+fn tray_menu_button(
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+    cx: &mut Context<Architecture>,
+    on_click: impl Fn(&mut Architecture, &mut Window, &mut Context<Architecture>) + 'static,
+) -> AnyElement {
+    let t = flow_tokens(cx);
+    let hover = t.button_hover;
+    let focus = t.fg_strong;
+    let mut button = div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(28.))
+        .w_full()
+        .px(px(8.))
+        .rounded_md()
+        .text_size(px(11.))
+        .text_color(if enabled { t.fg } else { t.muted.opacity(0.55) });
+    if enabled {
+        button = button
+            .focusable()
+            .tab_stop(true)
+            .cursor_pointer()
+            .hover(move |el| el.bg(hover))
+            .focus_visible(move |el| el.border_color(focus))
+            .on_click(cx.listener(move |s, _, w, cx| on_click(s, w, cx)));
+    }
+    button.child(label).into_any_element()
+}
+
 impl Architecture {
+    pub(super) fn effective_tool_defaults(&self, cx: &App) -> ResolvedToolDefaults {
+        ToolDefaults::resolve(
+            &self.workspace_defaults,
+            &self.core.state.read(cx).tool_defaults,
+        )
+    }
+
+    pub(super) fn tool_defaults_scope(&self, tool: &str, cx: &App) -> DefaultsScope {
+        ToolDefaults::tool_source(
+            tool,
+            &self.workspace_defaults,
+            &self.core.state.read(cx).tool_defaults,
+        )
+    }
+
+    pub(super) fn update_doc_tool_defaults(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut ToolDefaults),
+    ) {
+        let mut next = self.core.state.read(cx).tool_defaults.clone();
+        f(&mut next);
+        self.edit(cx, |st| {
+            st.set_tool_defaults(next);
+        });
+        self.keep_tool = self.effective_tool_defaults(cx).sticky;
+    }
+
+    pub(super) fn set_sticky_default(&mut self, sticky: bool, cx: &mut Context<Self>) {
+        self.keep_tool = sticky;
+        self.update_doc_tool_defaults(cx, |defaults| {
+            defaults.sticky = Some(sticky);
+        });
+    }
+
+    fn persist_workspace_defaults(&self) -> Result<(), String> {
+        let Some(path) = defaults_store::default_path() else {
+            return Ok(());
+        };
+        defaults_store::save(&path, &self.workspace_defaults)
+    }
+
+    pub(super) fn save_tool_to_workspace(&mut self, tool: &str, cx: &mut Context<Self>) {
+        let resolved = self.effective_tool_defaults(cx);
+        let previous = self.workspace_defaults.clone();
+        self.workspace_defaults.copy_tool_from(tool, &resolved);
+        if let Err(error) = self.persist_workspace_defaults() {
+            self.workspace_defaults = previous;
+            self.toast = format!("Couldn’t save workspace defaults. {error}").into();
+            cx.notify();
+            return;
+        }
+        let copies_sticky = matches!(
+            tool,
+            "rectangle" | "diamond" | "ellipse" | "triangle" | "arrow" | "line"
+        );
+        let (clear_tool, clear_sticky) = {
+            let doc = &self.core.state.read(cx).tool_defaults;
+            (
+                doc.has_tool(tool),
+                copies_sticky && doc.sticky == Some(resolved.sticky),
+            )
+        };
+        if clear_tool || clear_sticky {
+            self.edit(cx, |st| {
+                let mut next = st.tool_defaults.clone();
+                let mut changed = false;
+                if clear_tool && next.clear_tool(tool) {
+                    changed = true;
+                }
+                if clear_sticky && next.sticky == Some(resolved.sticky) {
+                    changed |= next.clear_tool("sticky");
+                }
+                if changed {
+                    st.set_tool_defaults(next);
+                }
+            });
+        }
+        self.keep_tool = self.effective_tool_defaults(cx).sticky;
+        self.defaults_menu_open = false;
+        cx.notify();
+    }
+
+    pub(super) fn reset_tool_doc_defaults(&mut self, tool: &str, cx: &mut Context<Self>) {
+        if self.core.state.read(cx).tool_defaults.has_tool(tool) {
+            self.edit(cx, |st| {
+                st.clear_tool_defaults_for(tool);
+            });
+        }
+        self.keep_tool = self.effective_tool_defaults(cx).sticky;
+        self.defaults_menu_open = false;
+        cx.notify();
+    }
+
+    pub(super) fn reset_tool_workspace_defaults(&mut self, tool: &str, cx: &mut Context<Self>) {
+        if self.workspace_defaults.clear_tool(tool)
+            && let Err(error) = self.persist_workspace_defaults()
+        {
+            self.toast = format!("Couldn’t save workspace defaults. {error}").into();
+        }
+        self.keep_tool = self.effective_tool_defaults(cx).sticky;
+        self.defaults_menu_open = false;
+        cx.notify();
+    }
+
     pub(super) fn resolve_task(&self, cx: &Context<Self>) -> DrawingTask {
         if self.editing.is_some()
             || self.space_pan
@@ -406,44 +485,70 @@ impl Architecture {
             .shadow_sm()
             .px(px(8.))
             .py(px(4.));
+        let active_tool = match task {
+            DrawingTask::Shape(kind) | DrawingTask::Connect(kind) => Some(kind),
+            DrawingTask::Pencil => Some("pencil"),
+            DrawingTask::Eraser => Some("eraser"),
+            DrawingTask::Note => Some("text"),
+            DrawingTask::Idle | DrawingTask::MultiSelect { .. } => None,
+        };
         match task {
             DrawingTask::Idle => return None,
             DrawingTask::Shape(kind) => {
-                let label = match kind {
-                    "rectangle" => "Rectangle",
-                    "diamond" => "Diamond",
-                    "ellipse" => "Ellipse",
-                    "triangle" => "Triangle",
-                    other => other,
-                };
+                let label = tool_display_name(kind);
                 row = row.child(tray_badge(label, &t)).child(tray_separator(&t));
-                let auto_active = self.tool_defaults.shape_fill.is_none();
+                let resolved = self.effective_tool_defaults(cx);
+                let shape = resolved.shape(kind);
+                let auto_active = shape.fill.is_none();
+                let fill_tip = if self
+                    .workspace_defaults
+                    .shape(kind)
+                    .is_some_and(|shape| shape.fill.is_some())
+                {
+                    "Inherit workspace"
+                } else {
+                    "Auto"
+                };
                 row = row.child(tray_color_swatch(
                     "tray-shape-fill-auto",
                     "Auto fill",
+                    fill_tip,
                     None,
                     auto_active,
                     cx,
-                    |s, _, _| s.tool_defaults.shape_fill = None,
+                    move |s, _, cx| {
+                        s.update_doc_tool_defaults(cx, |defaults| {
+                            if let Some(shape) = defaults.shape_mut(kind) {
+                                shape.fill = None;
+                            }
+                        });
+                    },
                 ));
                 for (name, color) in super::palette::FILLS {
-                    let active = self.tool_defaults.shape_fill == Some(color);
+                    let active = shape.fill == Some(color);
                     row = row.child(tray_color_swatch(
                         format!("tray-shape-fill-{name}"),
+                        format!("Fill: {name}"),
                         format!("Fill: {name}"),
                         Some(color),
                         active,
                         cx,
-                        move |s, _, _| s.tool_defaults.shape_fill = Some(color),
+                        move |s, _, cx| {
+                            s.update_doc_tool_defaults(cx, |defaults| {
+                                if let Some(shape) = defaults.shape_mut(kind) {
+                                    shape.fill = Some(color);
+                                }
+                            });
+                        },
                     ));
                 }
                 row = row.child(tray_separator(&t));
                 for (id, label, value) in [
                     ("tray-shape-w-1", "Thin", Some(1u8)),
                     ("tray-shape-w-auto", "Med", None),
-                    ("tray-shape-w-3", "Bold", Some(3u8)),
+                    ("tray-shape-w-3", "Bold", Some(3)),
                 ] {
-                    let active = self.tool_defaults.shape_stroke_width == value;
+                    let active = shape.stroke_width == value;
                     row = row.child(tray_pill(
                         id,
                         label,
@@ -451,8 +556,12 @@ impl Architecture {
                         TrayTone::Normal,
                         true,
                         cx,
-                        move |s, _, _| {
-                            s.tool_defaults.shape_stroke_width = value;
+                        move |s, _, cx| {
+                            s.update_doc_tool_defaults(cx, |defaults| {
+                                if let Some(shape) = defaults.shape_mut(kind) {
+                                    shape.stroke_width = value;
+                                }
+                            });
                             true
                         },
                     ));
@@ -465,8 +574,9 @@ impl Architecture {
                     TrayTone::Normal,
                     true,
                     cx,
-                    |s, _, _| {
-                        s.keep_tool = !s.keep_tool;
+                    |s, _, cx| {
+                        let next = !s.keep_tool;
+                        s.set_sticky_default(next, cx);
                         true
                     },
                 ));
@@ -488,35 +598,47 @@ impl Architecture {
                 row = row
                     .child(tray_badge(if arrow { "Arrow" } else { "Line" }, &t))
                     .child(tray_separator(&t));
+                let resolved = self.effective_tool_defaults(cx);
+                let connector = resolved.connector(kind);
                 for route in ConnectorRoute::ALL {
-                    let active = self.tool_defaults.connector_route == route;
+                    let active = connector.route == route;
                     row = row.child(tray_pill(
-                        format!("tray-route-{}", route.id()),
+                        format!("tray-route-{}", route.label()),
                         route.label(),
                         active,
                         TrayTone::Normal,
                         true,
                         cx,
-                        move |s, _, _| {
-                            s.tool_defaults.connector_route = route;
+                        move |s, _, cx| {
+                            s.update_doc_tool_defaults(cx, |defaults| {
+                                if let Some(connector) = defaults.connector_mut(kind) {
+                                    connector.route = Some(route);
+                                }
+                            });
                             true
                         },
                     ));
                 }
                 row = row.child(tray_separator(&t));
+                let next_dashed = !connector.dashed;
                 row = row.child(tray_pill(
                     "tray-conn-dashed",
                     "Dashed",
-                    self.tool_defaults.connector_dashed,
+                    connector.dashed,
                     TrayTone::Normal,
                     true,
                     cx,
-                    |s, _, _| {
-                        s.tool_defaults.connector_dashed = !s.tool_defaults.connector_dashed;
+                    move |s, _, cx| {
+                        s.update_doc_tool_defaults(cx, |defaults| {
+                            if let Some(connector) = defaults.connector_mut(kind) {
+                                connector.dashed = Some(next_dashed);
+                            }
+                        });
                         true
                     },
                 ));
-                let (start, end) = self.tool_defaults.markers_for(arrow);
+                let (start, end) = (connector.start_marker, connector.end_marker);
+                let next_start = crate::flow_space::next_marker(start);
                 row = row.child(tray_pill(
                     "tray-conn-start",
                     format!("Start: {}", marker_short_label(start)),
@@ -524,11 +646,16 @@ impl Architecture {
                     TrayTone::Normal,
                     true,
                     cx,
-                    move |s, _, _| {
-                        s.tool_defaults.cycle_start_marker(arrow);
+                    move |s, _, cx| {
+                        s.update_doc_tool_defaults(cx, |defaults| {
+                            if let Some(connector) = defaults.connector_mut(kind) {
+                                connector.start_marker = Some(next_start);
+                            }
+                        });
                         true
                     },
                 ));
+                let next_end = crate::flow_space::next_marker(end);
                 row = row.child(tray_pill(
                     "tray-conn-end",
                     format!("End: {}", marker_short_label(end)),
@@ -536,8 +663,12 @@ impl Architecture {
                     TrayTone::Normal,
                     true,
                     cx,
-                    move |s, _, _| {
-                        s.tool_defaults.cycle_end_marker(arrow);
+                    move |s, _, cx| {
+                        s.update_doc_tool_defaults(cx, |defaults| {
+                            if let Some(connector) = defaults.connector_mut(kind) {
+                                connector.end_marker = Some(next_end);
+                            }
+                        });
                         true
                     },
                 ));
@@ -549,8 +680,9 @@ impl Architecture {
                     TrayTone::Normal,
                     true,
                     cx,
-                    |s, _, _| {
-                        s.keep_tool = !s.keep_tool;
+                    |s, _, cx| {
+                        let next = !s.keep_tool;
+                        s.set_sticky_default(next, cx);
                         true
                     },
                 ));
@@ -559,24 +691,41 @@ impl Architecture {
                 row = row
                     .child(tray_badge("Pencil", &t))
                     .child(tray_separator(&t));
-                let auto_active = self.tool_defaults.pencil_color.is_none();
+                let resolved = self.effective_tool_defaults(cx);
+                let pencil = resolved.pencil;
+                let auto_active = pencil.color.is_none();
+                let ink_tip = if self.workspace_defaults.pencil.color.is_some() {
+                    "Inherit workspace"
+                } else {
+                    "Auto"
+                };
                 row = row.child(tray_color_swatch(
                     "tray-pen-color-auto",
                     "Auto ink",
+                    ink_tip,
                     None,
                     auto_active,
                     cx,
-                    |s, _, _| s.tool_defaults.pencil_color = None,
+                    |s, _, cx| {
+                        s.update_doc_tool_defaults(cx, |defaults| {
+                            defaults.pencil.color = None;
+                        });
+                    },
                 ));
                 for (name, color) in super::palette::STROKES {
-                    let active = self.tool_defaults.pencil_color == Some(color);
+                    let active = pencil.color == Some(color);
                     row = row.child(tray_color_swatch(
                         format!("tray-pen-color-{name}"),
+                        format!("Ink: {name}"),
                         format!("Ink: {name}"),
                         Some(color),
                         active,
                         cx,
-                        move |s, _, _| s.tool_defaults.pencil_color = Some(color),
+                        move |s, _, cx| {
+                            s.update_doc_tool_defaults(cx, |defaults| {
+                                defaults.pencil.color = Some(color);
+                            });
+                        },
                     ));
                 }
                 row = row.child(tray_separator(&t));
@@ -585,7 +734,7 @@ impl Architecture {
                     ("tray-pen-w-3", "Med", Some(3u8)),
                     ("tray-pen-w-5", "Bold", Some(5u8)),
                 ] {
-                    let active = self.tool_defaults.pencil_width == value;
+                    let active = pencil.width == value;
                     row = row.child(tray_pill(
                         id,
                         label,
@@ -593,22 +742,27 @@ impl Architecture {
                         TrayTone::Normal,
                         true,
                         cx,
-                        move |s, _, _| {
-                            s.tool_defaults.pencil_width = value;
+                        move |s, _, cx| {
+                            s.update_doc_tool_defaults(cx, |defaults| {
+                                defaults.pencil.width = value;
+                            });
                             true
                         },
                     ));
                 }
                 row = row.child(tray_separator(&t));
+                let next_recognize = !pencil.recognize;
                 row = row.child(tray_pill(
                     "tray-pen-recognize",
                     "Hold to shape",
-                    self.tool_defaults.pencil_recognize,
+                    pencil.recognize,
                     TrayTone::Normal,
                     true,
                     cx,
-                    |s, _, _| {
-                        s.tool_defaults.pencil_recognize = !s.tool_defaults.pencil_recognize;
+                    move |s, _, cx| {
+                        s.update_doc_tool_defaults(cx, |defaults| {
+                            defaults.pencil.recognize = Some(next_recognize);
+                        });
                         true
                     },
                 ));
@@ -617,27 +771,33 @@ impl Architecture {
                 row = row
                     .child(tray_badge("Eraser", &t))
                     .child(tray_separator(&t));
+                let resolved = self.effective_tool_defaults(cx);
+                let whole = resolved.eraser.whole;
                 row = row.child(tray_pill(
                     "tray-erase-partial",
                     "Partial",
-                    !self.tool_defaults.eraser_whole,
+                    !whole,
                     TrayTone::Normal,
                     true,
                     cx,
-                    |s, _, _| {
-                        s.tool_defaults.eraser_whole = false;
+                    |s, _, cx| {
+                        s.update_doc_tool_defaults(cx, |defaults| {
+                            defaults.eraser.whole = Some(false);
+                        });
                         true
                     },
                 ));
                 row = row.child(tray_pill(
                     "tray-erase-whole",
                     "Whole",
-                    self.tool_defaults.eraser_whole,
+                    whole,
                     TrayTone::Normal,
                     true,
                     cx,
-                    |s, _, _| {
-                        s.tool_defaults.eraser_whole = true;
+                    |s, _, cx| {
+                        s.update_doc_tool_defaults(cx, |defaults| {
+                            defaults.eraser.whole = Some(true);
+                        });
                         true
                     },
                 ));
@@ -651,13 +811,15 @@ impl Architecture {
             }
             DrawingTask::Note => {
                 row = row.child(tray_badge("Note", &t)).child(tray_separator(&t));
+                let resolved = self.effective_tool_defaults(cx);
+                let note = resolved.note;
                 for font in [
                     gpui_flow::TextFont::Auto,
                     gpui_flow::TextFont::Sans,
                     gpui_flow::TextFont::Hand,
                     gpui_flow::TextFont::Mono,
                 ] {
-                    let active = self.tool_defaults.note_font == font;
+                    let active = note.font == font;
                     row = row.child(tray_pill(
                         format!("tray-note-font-{}", font.label()),
                         font.label(),
@@ -665,8 +827,10 @@ impl Architecture {
                         TrayTone::Normal,
                         true,
                         cx,
-                        move |s, _, _| {
-                            s.tool_defaults.note_font = font;
+                        move |s, _, cx| {
+                            s.update_doc_tool_defaults(cx, |defaults| {
+                                defaults.note.font = Some(font);
+                            });
                             true
                         },
                     ));
@@ -678,7 +842,7 @@ impl Architecture {
                     (gpui_flow::TextSize::Large, "Large"),
                     (gpui_flow::TextSize::XLarge, "XLarge"),
                 ] {
-                    let active = self.tool_defaults.note_size == size;
+                    let active = note.size == size;
                     row = row.child(tray_pill(
                         format!("tray-note-size-{variant}"),
                         size.short_label(),
@@ -686,8 +850,10 @@ impl Architecture {
                         TrayTone::Normal,
                         true,
                         cx,
-                        move |s, _, _| {
-                            s.tool_defaults.note_size = size;
+                        move |s, _, cx| {
+                            s.update_doc_tool_defaults(cx, |defaults| {
+                                defaults.note.size = Some(size);
+                            });
                             true
                         },
                     ));
@@ -818,6 +984,30 @@ impl Architecture {
                 ));
             }
         }
+        if let Some(tool) = active_tool {
+            let scope = self.tool_defaults_scope(tool, cx);
+            let highlighted = scope == DefaultsScope::Document || self.defaults_menu_open;
+            let tone = if highlighted {
+                TrayTone::Active
+            } else if scope == DefaultsScope::Workspace {
+                TrayTone::Workspace
+            } else {
+                TrayTone::Muted
+            };
+            row = row.child(tray_separator(&t)).child(tray_pill(
+                "tray-defaults-scope",
+                scope.label(),
+                highlighted,
+                tone,
+                true,
+                cx,
+                |s, _, cx| {
+                    s.defaults_menu_open = !s.defaults_menu_open;
+                    cx.notify();
+                    true
+                },
+            ));
+        }
         Some(
             h_flex()
                 .absolute()
@@ -829,17 +1019,118 @@ impl Architecture {
                 .into_any_element(),
         )
     }
+
+    pub(super) fn defaults_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.defaults_menu_open {
+            return None;
+        }
+        let task = self.resolve_task(cx);
+        let tool = match task {
+            DrawingTask::Shape(kind) | DrawingTask::Connect(kind) => kind,
+            DrawingTask::Pencil => "pencil",
+            DrawingTask::Eraser => "eraser",
+            DrawingTask::Note => "text",
+            DrawingTask::Idle | DrawingTask::MultiSelect { .. } => return None,
+        };
+        let t = flow_tokens(cx);
+        let (scope, doc_has, ws_has) = {
+            let state = self.core.state.read(cx);
+            (
+                ToolDefaults::tool_source(tool, &self.workspace_defaults, &state.tool_defaults),
+                state.tool_defaults.has_tool(tool),
+                self.workspace_defaults.has_tool(tool),
+            )
+        };
+        let scope_tag = match scope {
+            DefaultsScope::Baseline => "Built-in",
+            DefaultsScope::Workspace => "Workspace",
+            DefaultsScope::Document => "Document",
+        };
+        let display = tool_display_name(tool);
+        let card = v_flex()
+            .id("tray-defaults-popover")
+            .occlude()
+            .w(px(236.))
+            .gap(px(4.))
+            .p(px(10.))
+            .rounded_xl()
+            .border_1()
+            .border_color(t.line)
+            .bg(t.surface)
+            .shadow_md()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px(px(4.))
+                    .pb(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.fg_strong)
+                            .child(format!("{display} defaults")),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(t.line)
+                            .px(px(5.))
+                            .py(px(1.))
+                            .text_size(px(10.))
+                            .text_color(t.muted)
+                            .child(scope_tag),
+                    ),
+            )
+            .child(tray_menu_button(
+                "tray-save-workspace",
+                "Save as workspace default",
+                true,
+                cx,
+                move |s, _, cx| s.save_tool_to_workspace(tool, cx),
+            ))
+            .child(tray_menu_button(
+                "tray-reset-doc",
+                "Reset to workspace",
+                doc_has,
+                cx,
+                move |s, _, cx| s.reset_tool_doc_defaults(tool, cx),
+            ))
+            .child(tray_menu_button(
+                "tray-reset-workspace",
+                "Reset workspace default",
+                ws_has,
+                cx,
+                move |s, _, cx| s.reset_tool_workspace_defaults(tool, cx),
+            ));
+        Some(
+            h_flex()
+                .absolute()
+                .top(px(108.))
+                .left_0()
+                .w_full()
+                .justify_center()
+                .child(card)
+                .into_any_element(),
+        )
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ConnectorRoute, ToolDefaults, browser_catalog};
-    use crate::spaces::architecture::{
-        formats::{Drawing, card},
-        ink::{self},
-        stencils::Library,
+    use super::{ToolDefaults, apply_to_ink, apply_to_note, apply_to_shape, browser_catalog};
+    use crate::spaces::architecture::{formats::card, ink, stencils::Library};
+    use gpui_flow::{
+        AlignAction, ConnectorRoute, DefaultsScope, EdgeType, FlowPoint, FlowState, MarkerType,
+        ShapeToolDefaults, TextFont, TextSize,
     };
-    use gpui_flow::{AlignAction, EdgeType, FlowPoint, FlowState, MarkerType, TextFont, TextSize};
     use serde_json::{Value, json};
 
     #[test]
@@ -851,97 +1142,123 @@ mod tests {
             crate::flow_space::ELBOW
         );
         assert_eq!(ConnectorRoute::Curve.to_edge_type(), EdgeType::SimpleBezier);
-        assert_eq!(ConnectorRoute::Straight.id(), "Straight");
+        assert_eq!(ConnectorRoute::Straight.id(), "straight");
         assert_eq!(ConnectorRoute::Elbow.label(), "Elbow");
-        assert_eq!(ConnectorRoute::Curve.id(), "Curve");
+        assert_eq!(ConnectorRoute::Curve.id(), "curve");
     }
 
     #[test]
-    fn tool_defaults_cycle_markers_independently_for_arrows_and_lines() {
-        let mut defaults = ToolDefaults::default();
-        assert_eq!(
-            defaults.markers_for(true),
-            (MarkerType::None, MarkerType::ArrowClosed)
-        );
-        assert_eq!(
-            defaults.markers_for(false),
-            (MarkerType::None, MarkerType::None)
-        );
+    fn tool_defaults_resolve_independently_per_tool_and_report_scope() {
+        let mut workspace = ToolDefaults::default();
+        workspace.rectangle.fill = Some(0xdceaff);
+        workspace.diamond.fill = Some(0xffefbb);
+        workspace.arrow.route = Some(ConnectorRoute::Elbow);
+        workspace.pencil.recognize = Some(false);
+        workspace.sticky = Some(true);
 
-        defaults.cycle_end_marker(true);
-        assert_eq!(
-            defaults.markers_for(true),
-            (MarkerType::None, MarkerType::ArrowOpen)
-        );
-        defaults.cycle_end_marker(true);
-        assert_eq!(
-            defaults.markers_for(true),
-            (MarkerType::None, MarkerType::Diamond)
-        );
-        defaults.cycle_end_marker(true);
-        assert_eq!(
-            defaults.markers_for(true),
-            (MarkerType::None, MarkerType::None)
-        );
-        defaults.cycle_end_marker(true);
-        assert_eq!(
-            defaults.markers_for(true),
-            (MarkerType::None, MarkerType::ArrowClosed)
-        );
+        let mut document = ToolDefaults::default();
+        document.rectangle.stroke_width = Some(3);
+        document.pencil.color = Some(0x147565);
 
-        defaults.cycle_start_marker(false);
+        let resolved = ToolDefaults::resolve(&workspace, &document);
+        assert_eq!(resolved.shape("rectangle").fill, Some(0xdceaff));
+        assert_eq!(resolved.shape("rectangle").stroke_width, Some(3));
+        assert_eq!(resolved.shape("diamond").fill, Some(0xffefbb));
+        assert_eq!(resolved.shape("diamond").stroke_width, None);
+        assert_eq!(resolved.shape("ellipse").fill, None);
+        assert_eq!(resolved.connector("arrow").route, ConnectorRoute::Elbow);
+        assert_eq!(resolved.connector("line").route, ConnectorRoute::Straight);
         assert_eq!(
-            defaults.markers_for(false),
-            (MarkerType::ArrowClosed, MarkerType::None)
+            resolved.connector("arrow").end_marker,
+            MarkerType::ArrowClosed
+        );
+        assert_eq!(resolved.connector("line").end_marker, MarkerType::None);
+        assert_eq!(resolved.pencil.color, Some(0x147565));
+        assert!(!resolved.pencil.recognize);
+        assert!(resolved.sticky);
+
+        assert_eq!(
+            ToolDefaults::tool_source("rectangle", &workspace, &document),
+            DefaultsScope::Document
         );
         assert_eq!(
-            defaults.markers_for(true),
-            (MarkerType::None, MarkerType::ArrowClosed)
+            ToolDefaults::tool_source("diamond", &workspace, &document),
+            DefaultsScope::Workspace
         );
-        defaults.cycle_start_marker(true);
         assert_eq!(
-            defaults.markers_for(true),
-            (MarkerType::ArrowClosed, MarkerType::ArrowClosed)
+            ToolDefaults::tool_source("line", &workspace, &document),
+            DefaultsScope::Baseline
+        );
+        assert_eq!(
+            ToolDefaults::tool_source("pencil", &workspace, &document),
+            DefaultsScope::Document
         );
     }
 
     #[test]
     fn tool_defaults_apply_to_shapes_ink_and_notes() {
-        let mut defaults = ToolDefaults::default();
-        let mut shape = card("shape", "", "rectangle");
-        defaults.apply_to_shape(&mut shape);
-        assert_eq!(shape.fill_color, None);
-        assert_eq!(shape.shape_style.stroke_width, None);
+        let workspace = ToolDefaults {
+            rectangle: ShapeToolDefaults {
+                fill: Some(0xdceaff),
+                stroke: Some(0x147565),
+                stroke_width: Some(3),
+            },
+            diamond: ShapeToolDefaults {
+                fill: Some(0xffefbb),
+                stroke: None,
+                stroke_width: Some(1),
+            },
+            pencil: gpui_flow::PencilToolDefaults {
+                color: Some(0x147565),
+                width: Some(5),
+                recognize: None,
+            },
+            note: gpui_flow::NoteToolDefaults {
+                font: Some(TextFont::Hand),
+                size: Some(TextSize::Large),
+            },
+            ..Default::default()
+        };
+        let defaults = ToolDefaults::resolve(&workspace, &ToolDefaults::default());
 
-        defaults.shape_fill = Some(0xdceaff);
-        defaults.shape_stroke_width = Some(3);
-        defaults.apply_to_shape(&mut shape);
-        assert_eq!(shape.fill_color, Some(0xdceaff));
-        assert_eq!(shape.shape_style.stroke_width, Some(3));
+        let mut rectangle = card("shape", "", "rectangle");
+        apply_to_shape(&defaults, "rectangle", &mut rectangle);
+        assert_eq!(rectangle.fill_color, Some(0xdceaff));
+        assert_eq!(rectangle.stroke_color, Some(0x147565));
+        assert_eq!(rectangle.shape_style.stroke_width, Some(3));
+
+        let mut diamond = card("diamond", "", "diamond");
+        apply_to_shape(&defaults, "diamond", &mut diamond);
+        assert_eq!(diamond.fill_color, Some(0xffefbb));
+        assert_eq!(diamond.stroke_color, None);
+        assert_eq!(diamond.shape_style.stroke_width, Some(1));
+
+        let mut plain = card("ellipse", "", "ellipse");
+        apply_to_shape(&defaults, "ellipse", &mut plain);
+        assert_eq!(plain.fill_color, None);
+        assert_eq!(plain.stroke_color, None);
+        assert_eq!(plain.shape_style.stroke_width, None);
 
         let mut ink = ink::stroke(
             "ink",
             "pencil",
             &[FlowPoint::new(0., 0.), FlowPoint::new(20., 10.)],
         );
-        defaults.apply_to_ink(&mut ink);
-        assert_eq!(ink.stroke_color, None);
-        assert_eq!(ink.shape_style.stroke_width, None);
-        defaults.pencil_color = Some(0x147565);
-        defaults.pencil_width = Some(5);
-        defaults.apply_to_ink(&mut ink);
+        apply_to_ink(&defaults, &mut ink);
         assert_eq!(ink.stroke_color, Some(0x147565));
         assert_eq!(ink.shape_style.stroke_width, Some(5));
         let state = FlowState::new(vec![ink], vec![]);
-        let bytes = Drawing::snapshot(&state, &Library::new()).encode().unwrap();
-        let (doc, _) = Drawing::decode(bytes.as_bytes()).unwrap();
+        let bytes =
+            crate::spaces::architecture::formats::Drawing::snapshot(&state, &Library::new())
+                .encode()
+                .unwrap();
+        let (doc, _) =
+            crate::spaces::architecture::formats::Drawing::decode(bytes.as_bytes()).unwrap();
         assert_eq!(doc.nodes[0].stroke_color, Some(0x147565));
         assert_eq!(doc.nodes[0].shape_style.stroke_width, Some(5));
 
         let mut note = card("note", "", "text");
-        defaults.note_font = TextFont::Hand;
-        defaults.note_size = TextSize::Large;
-        defaults.apply_to_note(&mut note);
+        apply_to_note(&defaults, &mut note);
         assert_eq!(note.text_style.font, TextFont::Hand);
         assert_eq!(note.text_style.size, TextSize::Large);
     }

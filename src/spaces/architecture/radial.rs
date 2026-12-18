@@ -545,6 +545,7 @@ impl Architecture {
         self.layers_needs_focus = false;
         self.present_open = false;
         self.editing_slide_id = None;
+        self.defaults_menu_open = false;
         self.radial = None;
     }
 

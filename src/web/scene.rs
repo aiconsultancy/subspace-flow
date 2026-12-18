@@ -210,6 +210,14 @@ pub fn shape_templates(diagram: &Diagram) -> Value {
 }
 
 pub fn describe(diagram: &Diagram, name: &str) -> Value {
+    describe_with_workspace(diagram, name, &gpui_flow::ToolDefaults::default())
+}
+
+pub(crate) fn describe_with_workspace(
+    diagram: &Diagram,
+    name: &str,
+    workspace_defaults: &gpui_flow::ToolDefaults,
+) -> Value {
     let state = &diagram.state;
     let doc_style = state.active_visual_style();
     let names = page_names(diagram);
@@ -220,6 +228,13 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
     graph["components"] = json!(state.components);
     graph["maxComponents"] = json!(gpui_flow::MAX_COMPONENTS);
     if diagram.board == Board::Architecture {
+        graph["toolDefaults"] = serde_json::to_value(&state.tool_defaults).unwrap();
+        graph["workspaceDefaults"] = serde_json::to_value(workspace_defaults).unwrap();
+        graph["resolvedDefaults"] = serde_json::to_value(gpui_flow::ToolDefaults::resolve(
+            workspace_defaults,
+            &state.tool_defaults,
+        ))
+        .unwrap();
         graph["versions"] = versions_json(diagram);
         graph["maxVersions"] = json!(gpui_flow::MAX_VERSION_SNAPSHOTS);
         graph["shapeCycle"] = json!(CYCLE);
