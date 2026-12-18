@@ -1,0 +1,1 @@
+{"title":"Endpoint cardinalities and named-port editing in Twilight Two","panels":[{"image":"Twilight-before.png","label":"Before (plain connectors; no endpoint cardinalities, named ports, or port pickers)"},{"image":"Twilight-after.png","label":"After (named sql/events/write ports, Src: 1 / Tgt: 0..* toolbar & Inspector controls, collision-free badges)"}]}
