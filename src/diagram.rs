@@ -104,6 +104,13 @@ pub struct ArrangePreview {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct GestureProbe {
+    pub samples: Vec<FlowPoint>,
+    pub zoom: f32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HistoryPreviewProbe {
     pub snapshot_id: String,
 }
@@ -206,7 +213,9 @@ pub struct Layout {
     #[serde(default)]
     add_nodes: Vec<NewNode>,
     #[serde(default)]
-    remove_nodes: HashSet<String>,
+    pub(crate) remove_nodes: HashSet<String>,
+    #[serde(default)]
+    pub(crate) restore_nodes: HashMap<String, usize>,
     #[serde(default)]
     add_edges: Vec<Arrow>,
     #[serde(default)]
@@ -270,6 +279,8 @@ pub struct Layout {
     #[serde(default)]
     pub arrange_preview: Option<ArrangePreview>,
     #[serde(default)]
+    pub gesture_preview: Option<GestureProbe>,
+    #[serde(default)]
     pub history_preview: Option<HistoryPreviewProbe>,
     #[serde(default)]
     pub history_action: Option<HistoryAction>,
@@ -299,6 +310,7 @@ impl Layout {
     pub(crate) fn has_preview_probe(&self) -> bool {
         self.layout_preview.is_some()
             || self.arrange_preview.is_some()
+            || self.gesture_preview.is_some()
             || self.history_preview.is_some()
             || self.generate_presentation == Some(true)
     }
@@ -312,6 +324,7 @@ impl Layout {
             || !self.kinds.is_empty()
             || !self.add_nodes.is_empty()
             || !self.remove_nodes.is_empty()
+            || !self.restore_nodes.is_empty()
             || !self.add_edges.is_empty()
             || !self.remove_edges.is_empty()
             || !self.restore_edges.is_empty()
@@ -1480,6 +1493,7 @@ impl Diagram {
             || !layout.ports.is_empty()
             || !layout.add_nodes.is_empty()
             || !layout.remove_nodes.is_empty()
+            || !layout.restore_nodes.is_empty()
             || !layout.positions.is_empty()
             || !layout.kinds.is_empty()
             || !layout.sizes.is_empty()
@@ -1918,6 +1932,7 @@ impl Diagram {
             || layout.drag_label.is_some()
             || !layout.add_nodes.is_empty()
             || !layout.remove_nodes.is_empty()
+            || !layout.restore_nodes.is_empty()
         {
             self.apply_node_batch(layout, &locked)
         } else if !layout.positions.is_empty()
@@ -1931,6 +1946,7 @@ impl Diagram {
         } else if collapsed.is_empty()
             && !has_layers
             && !has_pin_edits
+            && layout.restore_nodes.is_empty()
             && frames.is_empty()
             && reflow_frames.is_empty()
             && paper.is_none()
@@ -3045,6 +3061,52 @@ impl Diagram {
             }
         }
         Ok(json!({ "moved": moved, "positions": positions }))
+    }
+
+    pub fn preview_gesture(&self, probe: &GestureProbe) -> Result<Value, String> {
+        if self.board != Board::Architecture {
+            return Err("Gestures are only supported in Draw".into());
+        }
+        if !probe.zoom.is_finite()
+            || probe.zoom <= 0.0
+            || probe.samples.len() > ink::MAX_POINTS
+            || !probe
+                .samples
+                .iter()
+                .all(|point| point.x.is_finite() && point.y.is_finite())
+        {
+            return Err("Invalid gesture preview".into());
+        }
+        let matched =
+            gpui_flow::gestures::recognize_gesture(&self.state, &probe.samples, probe.zoom);
+        if let Some(g @ gpui_flow::gestures::GestureMatch::AlignLine { .. }) = matched {
+            let before: HashMap<String, FlowPoint> = self
+                .state
+                .nodes
+                .iter()
+                .map(|node| (node.id.to_string(), node.position))
+                .collect();
+            let mut working = FlowState::new(self.state.nodes.clone(), self.state.edges.clone());
+            working.interactive = self.state.interactive;
+            working.nodes_draggable = self.state.nodes_draggable;
+            working.node_extent = self.state.node_extent;
+            let applied = working.apply_gesture(&g);
+            let mut positions = BTreeMap::new();
+            for node in &working.nodes {
+                if let Some(old) = before.get(node.id.as_ref())
+                    && ((node.position.x - old.x).abs() > 1e-4
+                        || (node.position.y - old.y).abs() > 1e-4)
+                {
+                    positions.insert(node.id.to_string(), node.position);
+                }
+            }
+            return Ok(json!({
+                "gesture": g,
+                "applied": applied,
+                "positions": positions,
+            }));
+        }
+        Ok(json!({ "gesture": matched }))
     }
 
     fn apply_link_page_edits(
@@ -5409,6 +5471,7 @@ mod tests {
                 recognize: Some(false),
                 taper: Some(false),
                 smoothing: Some(true),
+                gestures: None,
             },
             eraser: gpui_flow::EraserToolDefaults { whole: Some(true) },
             note: gpui_flow::NoteToolDefaults {
@@ -9501,6 +9564,208 @@ Handles orders",
                 action: AlignAction::Left,
             })
             .unwrap_err();
+        assert!(error.contains("Draw"));
+    }
+
+    fn gesture_zigzag(min_x: f32, max_x: f32, ys: &[f32]) -> Vec<FlowPoint> {
+        let mut points = Vec::new();
+        let steps = 24;
+        for (index, &y) in ys.iter().enumerate() {
+            let (from, to) = if index % 2 == 0 {
+                (min_x, max_x)
+            } else {
+                (max_x, min_x)
+            };
+            for step in 0..=steps {
+                if index > 0 && step == 0 {
+                    continue;
+                }
+                let t = step as f32 / steps as f32;
+                points.push(FlowPoint::new(from + (to - from) * t, y));
+            }
+        }
+        points
+    }
+
+    fn gesture_line_samples(start: FlowPoint, end: FlowPoint, count: usize) -> Vec<FlowPoint> {
+        (0..=count)
+            .map(|index| {
+                let t = index as f32 / count as f32;
+                FlowPoint::new(
+                    start.x + (end.x - start.x) * t,
+                    start.y + (end.y - start.y) * t,
+                )
+            })
+            .collect()
+    }
+
+    fn gesture_loop_samples(min_x: f32, min_y: f32, max_x: f32, max_y: f32) -> Vec<FlowPoint> {
+        let corners = [
+            FlowPoint::new(min_x, min_y),
+            FlowPoint::new(max_x, min_y),
+            FlowPoint::new(max_x, max_y),
+            FlowPoint::new(min_x, max_y),
+            FlowPoint::new(min_x, min_y),
+        ];
+        let steps = 20;
+        let mut points = Vec::new();
+        for index in 0..4 {
+            let a = corners[index];
+            let b = corners[index + 1];
+            for step in 0..steps {
+                let t = step as f32 / steps as f32;
+                points.push(FlowPoint::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
+            }
+        }
+        points
+    }
+
+    #[test]
+    fn gesture_preview_recognizes_scratch_delete_lasso_and_plain_curves() {
+        use gpui_flow::gestures::GestureMatch;
+        let mut target = card("target", "Target", "rectangle").size(100., 50.);
+        target.position = FlowPoint::new(0., 0.);
+        let mut locked = card("locked", "Locked", "rectangle")
+            .size(100., 50.)
+            .locked(true);
+        locked.position = FlowPoint::new(150., 0.);
+        let mut backdrop = card("backdrop", "Backdrop", "Boundary")
+            .size(400., 200.)
+            .z_index(-1);
+        backdrop.position = FlowPoint::new(-50., -50.);
+        let diagram = diagram_with(vec![target, locked, backdrop], vec![]);
+        let scratch = GestureProbe {
+            samples: gesture_zigzag(
+                -10.,
+                270.,
+                &[10., 14., 18., 22., 26., 30., 34., 38., 42., 46.],
+            ),
+            zoom: 1.0,
+        };
+        let matched = GestureMatch::ScratchDelete {
+            node_ids: vec!["target".into()],
+            edge_ids: vec![],
+        };
+        assert_eq!(
+            diagram.preview_gesture(&scratch).unwrap(),
+            json!({"gesture": serde_json::to_value(&matched).unwrap()})
+        );
+
+        let mut a = card("a", "A", "rectangle").size(60., 40.);
+        a.position = FlowPoint::new(20., 20.);
+        let mut b = card("b", "B", "rectangle").size(60., 40.);
+        b.position = FlowPoint::new(120., 30.);
+        let mut outside = card("outside", "Outside", "rectangle").size(60., 40.);
+        outside.position = FlowPoint::new(250., 20.);
+        let mut backdrop = card("backdrop", "Backdrop", "Boundary")
+            .size(400., 200.)
+            .z_index(-1);
+        backdrop.position = FlowPoint::new(-20., -20.);
+        let diagram = diagram_with(vec![a, b, outside, backdrop], vec![]);
+        let lasso = GestureProbe {
+            samples: gesture_loop_samples(0., 0., 200., 140.),
+            zoom: 1.0,
+        };
+        let matched = GestureMatch::LassoSelect {
+            node_ids: vec!["a".into(), "b".into()],
+        };
+        assert_eq!(
+            diagram.preview_gesture(&lasso).unwrap(),
+            json!({"gesture": serde_json::to_value(&matched).unwrap()})
+        );
+
+        let plain = GestureProbe {
+            samples: gesture_line_samples(FlowPoint::new(0., 500.), FlowPoint::new(120., 520.), 12),
+            zoom: 1.0,
+        };
+        assert_eq!(
+            diagram.preview_gesture(&plain).unwrap(),
+            json!({"gesture": null})
+        );
+    }
+
+    #[test]
+    fn gesture_preview_align_line_reports_collapsed_descendants_and_validates() {
+        use gpui_flow::gestures::GestureMatch;
+        let mut frame = card("frame", "Frame", "Boundary").size(120., 80.);
+        frame.position = FlowPoint::new(80., 40.);
+        frame.z_index = 0;
+        let mut child = card("child", "Child", "rectangle").size(40., 20.);
+        child.position = FlowPoint::new(100., 60.);
+        child.parent_id = Some("frame".into());
+        let mut a = card("a", "A", "rectangle").size(80., 50.);
+        a.position = FlowPoint::new(0., 0.);
+        let mut b = card("b", "B", "rectangle").size(80., 50.);
+        b.position = FlowPoint::new(300., 60.);
+        let mut state = FlowState::new(vec![frame, child, a, b], vec![]);
+        assert!(state.set_boundary_collapsed("frame", true));
+        assert!(state.get_node(&"child".into()).unwrap().hidden);
+        let saved = Drawing::snapshot(&state, &Library::new()).encode().unwrap();
+        let mut diagram = Diagram::decode(Board::Architecture, saved.as_bytes()).unwrap();
+        assert!(diagram.state.get_node(&"child".into()).unwrap().hidden);
+        let before: Vec<FlowPoint> = diagram
+            .state
+            .nodes
+            .iter()
+            .map(|node| node.position)
+            .collect();
+        let probe = GestureProbe {
+            samples: gesture_line_samples(FlowPoint::new(-20., 55.), FlowPoint::new(400., 55.), 16),
+            zoom: 1.0,
+        };
+        let out = diagram.preview_gesture(&probe).unwrap();
+        match serde_json::from_value::<GestureMatch>(out["gesture"].clone()).unwrap() {
+            GestureMatch::AlignLine {
+                target_coord,
+                guide_start,
+                guide_end,
+                ..
+            } => {
+                assert_eq!(target_coord, 62.);
+                assert_eq!(guide_start, FlowPoint::new(-20., 62.));
+                assert_eq!(guide_end, FlowPoint::new(400., 62.));
+            }
+            other => panic!("expected align line gesture, got {other:?}"),
+        }
+        assert_eq!(out["applied"], json!(true));
+        assert_eq!(
+            out["positions"],
+            json!({
+                "a": {"x": 0.0, "y": 37.0},
+                "b": {"x": 300.0, "y": 37.0},
+                "frame": {"x": 80.0, "y": 20.0},
+                "child": {"x": 100.0, "y": 40.0}
+            })
+        );
+        let after: Vec<FlowPoint> = diagram
+            .state
+            .nodes
+            .iter()
+            .map(|node| node.position)
+            .collect();
+        assert_eq!(after, before);
+
+        for zoom in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            let invalid = GestureProbe {
+                samples: probe.samples.clone(),
+                zoom,
+            };
+            assert!(diagram.preview_gesture(&invalid).is_err());
+        }
+        let too_many = GestureProbe {
+            samples: vec![FlowPoint::default(); ink::MAX_POINTS + 1],
+            zoom: 1.0,
+        };
+        assert!(diagram.preview_gesture(&too_many).is_err());
+        let mut non_finite = probe.clone();
+        non_finite.samples[3].x = f32::NAN;
+        assert!(diagram.preview_gesture(&non_finite).is_err());
+        let mut non_finite = probe.clone();
+        non_finite.samples[3].y = f32::INFINITY;
+        assert!(diagram.preview_gesture(&non_finite).is_err());
+
+        diagram.board = Board::Builder;
+        let error = diagram.preview_gesture(&probe).unwrap_err();
         assert!(error.contains("Draw"));
     }
 

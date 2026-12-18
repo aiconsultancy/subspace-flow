@@ -1,4 +1,5 @@
 use super::*;
+use gpui_flow::gestures::GestureMatch;
 use gpui_flow::{Connection, EdgeType, MarkerType};
 use gpui_kit::component::{Colorize as _, Icon, menu::PopupMenuItem, tooltip::Tooltip};
 use subspace_framework::dashboard::{Tokens, action, anchored};
@@ -50,6 +51,10 @@ pub(super) fn shortcut(key: &str) -> Option<&'static str> {
 
 pub(super) fn active_ink(t: &Tokens) -> Hsla {
     t.accent.mix_oklab(t.fg_strong, 0.5)
+}
+
+fn count_label(count: usize) -> String {
+    format!("{count} {}", if count == 1 { "item" } else { "items" })
 }
 
 pub(super) fn arrange_all(s: &mut FlowState) {
@@ -790,7 +795,16 @@ impl Architecture {
                 return div().into_any_element();
             }
             let defaults = self.effective_tool_defaults(cx);
-            let n = self.build_pencil_stroke("preview", &defaults, self.sketch_on(cx));
+            let mut n = self.build_pencil_stroke("preview", &defaults, self.sketch_on(cx));
+            if defaults.pencil.gestures && self.drag.is_some() && self.pen.len() >= 6 {
+                let state = self.core.state.read(cx);
+                if matches!(
+                    gpui_flow::gestures::recognize_gesture(state, &self.pen, state.viewport.zoom),
+                    Some(GestureMatch::ScratchDelete { .. })
+                ) {
+                    n.stroke_color = Some(0xd94b4b);
+                }
+            }
             let (x, y) = viewport.flow_to_screen(n.position);
             let (w, h) = n.dimensions();
             return div()
@@ -878,6 +892,17 @@ impl Architecture {
         let tool = self.tool;
         let link = matches!(tool, "arrow" | "line");
         let state = self.core.state.read(cx);
+        let defaults = self.effective_tool_defaults(cx);
+        let gesture = if tool == "pencil"
+            && defaults.pencil.gestures
+            && !raw
+            && self.drag.is_some()
+            && self.pen.len() >= 6
+        {
+            gpui_flow::gestures::recognize_gesture(state, &self.pen, state.viewport.zoom)
+        } else {
+            None
+        };
         let drop = self
             .drag
             .filter(|_| link)
@@ -886,11 +911,26 @@ impl Architecture {
             .pause
             .shape
             .as_ref()
-            .filter(|_| tool == "pencil" && !raw);
-        let hint = if tool == "brush" {
-            "Format brush · Click shapes to apply the copied style"
+            .filter(|_| tool == "pencil" && !raw && gesture.is_none());
+        let hint: String = if tool == "brush" {
+            "Format brush · Click shapes to apply the copied style".into()
+        } else if let Some(gesture) = gesture.as_ref() {
+            match gesture {
+                GestureMatch::ScratchDelete { node_ids, edge_ids } => format!(
+                    "Release to delete {} · Option keeps ink",
+                    count_label(node_ids.len() + edge_ids.len())
+                ),
+                GestureMatch::LassoSelect { node_ids } => format!(
+                    "Release to select {} · Option keeps ink",
+                    count_label(node_ids.len())
+                ),
+                GestureMatch::AlignLine { node_ids, .. } => format!(
+                    "Release to align {} shapes · Option keeps ink",
+                    node_ids.len()
+                ),
+            }
         } else if recognized.is_some() {
-            "Release for an editable shape · Option to keep ink"
+            "Release for an editable shape · Option to keep ink".into()
         } else if let Some(ref drop) = drop {
             match drop {
                 LinkDrop::Attached(_) => "Release to connect shapes",
@@ -898,20 +938,27 @@ impl Architecture {
                 LinkDrop::Loose if tool == "arrow" => "Release to draw a loose arrow",
                 LinkDrop::Loose => "Release to draw a loose line",
             }
+            .into()
         } else if link {
-            "Drag to connect · Shift for 45° steps"
+            "Drag to connect · Shift for 45° steps".into()
         } else if tool == "pencil" {
-            "Draw a loop and pause to make a shape · Option keeps ink"
+            if defaults.pencil.gestures {
+                "Scratch to delete · Circle to lasso · Line across shapes to align · Option keeps ink"
+                    .into()
+            } else {
+                "Draw a loop and pause to make a shape · Option keeps ink".into()
+            }
         } else if tool == "eraser" {
-            if self.effective_tool_defaults(cx).eraser.whole {
+            if defaults.eraser.whole {
                 "Sweep to erase whole ink strokes and links · Partial to cut"
             } else {
                 "Sweep to cut ink or remove links · Shift to erase whole strokes"
             }
+            .into()
         } else if matches!(tool, "rectangle" | "diamond" | "ellipse" | "triangle") {
-            "Click a link to insert · Option to bypass · Enter to place and label · Shift for equal sides"
+            "Click a link to insert · Option to bypass · Enter to place and label · Shift for equal sides".into()
         } else {
-            "Click to place or drag to size · Shift for equal sides"
+            "Click to place or drag to size · Shift for equal sides".into()
         };
         div()
             .absolute()
@@ -977,6 +1024,159 @@ impl Architecture {
                     }
                     el
                 }
+            })
+            .when_some(gesture.as_ref(), |mut el, gesture| {
+                match gesture {
+                    GestureMatch::ScratchDelete { node_ids, .. } => {
+                        for id in node_ids {
+                            let Some(node) = state.get_node(id) else {
+                                continue;
+                            };
+                            let (x, y) = state.viewport.flow_to_screen(node.position);
+                            let (w, h) = node.dimensions();
+                            let z = state.viewport.zoom;
+                            el = el.child(
+                                div()
+                                    .absolute()
+                                    .left(px(x - 4.))
+                                    .top(px(y - 4.))
+                                    .w(px(w * z + 8.))
+                                    .h(px(h * z + 8.))
+                                    .rounded_md()
+                                    .border_2()
+                                    .border_color(rgb(0xd94b4b))
+                                    .bg(rgba(0xd94b4b22)),
+                            );
+                        }
+                    }
+                    GestureMatch::LassoSelect { node_ids } => {
+                        for id in node_ids {
+                            let Some(node) = state.get_node(id) else {
+                                continue;
+                            };
+                            let (x, y) = state.viewport.flow_to_screen(node.position);
+                            let (w, h) = node.dimensions();
+                            let z = state.viewport.zoom;
+                            el = el.child(
+                                div()
+                                    .absolute()
+                                    .left(px(x - 4.))
+                                    .top(px(y - 4.))
+                                    .w(px(w * z + 8.))
+                                    .h(px(h * z + 8.))
+                                    .rounded_md()
+                                    .border_2()
+                                    .border_color(t.accent)
+                                    .bg(t.accent.opacity(0.10)),
+                            );
+                        }
+                        if self.pen.len() >= 2 {
+                            let points: Vec<(f32, f32)> = self
+                                .pen
+                                .iter()
+                                .map(|point| state.viewport.flow_to_screen(*point))
+                                .collect();
+                            let min_x = points
+                                .iter()
+                                .map(|point| point.0)
+                                .fold(f32::INFINITY, f32::min)
+                                - 4.;
+                            let min_y = points
+                                .iter()
+                                .map(|point| point.1)
+                                .fold(f32::INFINITY, f32::min)
+                                - 4.;
+                            let max_x = points
+                                .iter()
+                                .map(|point| point.0)
+                                .fold(f32::NEG_INFINITY, f32::max)
+                                + 4.;
+                            let max_y = points
+                                .iter()
+                                .map(|point| point.1)
+                                .fold(f32::NEG_INFINITY, f32::max)
+                                + 4.;
+                            let (w, h) = ((max_x - min_x).max(1.), (max_y - min_y).max(1.));
+                            let color = crate::flow_space::hsla_to_u32(t.accent);
+                            let mut path = points
+                                .iter()
+                                .enumerate()
+                                .map(|(index, (x, y))| {
+                                    format!(
+                                        "{}{:.2} {:.2}",
+                                        if index == 0 { "M" } else { "L" },
+                                        x - min_x,
+                                        y - min_y
+                                    )
+                                })
+                                .collect::<String>();
+                            path.push('Z');
+                            let svg = format!(
+                                r##"<path d="{path}" fill="#{color:06x}" fill-opacity="0.10" stroke="#{color:06x}" stroke-width="2" stroke-dasharray="6 4" stroke-linecap="round" stroke-linejoin="round"/>"##
+                            );
+                            el = el.child(
+                                div()
+                                    .absolute()
+                                    .left(px(min_x))
+                                    .top(px(min_y))
+                                    .w(px(w))
+                                    .h(px(h))
+                                    .child(sketch::shape_ink(w, h, svg)),
+                            );
+                        }
+                    }
+                    GestureMatch::AlignLine {
+                        node_ids,
+                        guide_start,
+                        guide_end,
+                        ..
+                    } => {
+                        for id in node_ids {
+                            let Some(node) = state.get_node(id) else {
+                                continue;
+                            };
+                            let (x, y) = state.viewport.flow_to_screen(node.position);
+                            let (w, h) = node.dimensions();
+                            let z = state.viewport.zoom;
+                            el = el.child(
+                                div()
+                                    .absolute()
+                                    .left(px(x - 4.))
+                                    .top(px(y - 4.))
+                                    .w(px(w * z + 8.))
+                                    .h(px(h * z + 8.))
+                                    .rounded_md()
+                                    .border_2()
+                                    .border_color(t.accent)
+                                    .bg(t.accent.opacity(0.10)),
+                            );
+                        }
+                        let (x1, y1) = state.viewport.flow_to_screen(*guide_start);
+                        let (x2, y2) = state.viewport.flow_to_screen(*guide_end);
+                        let left = x1.min(x2) - 8.;
+                        let top = y1.min(y2) - 8.;
+                        let w = ((x1 - x2).abs() + 16.).max(1.);
+                        let h = ((y1 - y2).abs() + 16.).max(1.);
+                        let color = crate::flow_space::hsla_to_u32(t.accent);
+                        let svg = format!(
+                            r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="#{color:06x}" stroke-width="2" stroke-dasharray="6 4" stroke-linecap="round"/>"##,
+                            x1 - left,
+                            y1 - top,
+                            x2 - left,
+                            y2 - top
+                        );
+                        el = el.child(
+                            div()
+                                .absolute()
+                                .left(px(left))
+                                .top(px(top))
+                                .w(px(w))
+                                .h(px(h))
+                                .child(sketch::shape_ink(w, h, svg)),
+                        );
+                    }
+                }
+                el
             })
             .when_some(drop, |mut el, drop| {
                 if let LinkDrop::Attached(c) = drop {
@@ -1094,11 +1294,44 @@ impl Architecture {
                         let time_ms = s
                             .pen_start
                             .map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
-                        s.pen_samples.push(gpui_flow::ink::StrokeSample {
-                            point: b,
-                            pressure: s.force_pressure,
-                            time_ms,
+                        if s.pen
+                            .last()
+                            .is_none_or(|p| (p.x - b.x).hypot(p.y - b.y) > f32::EPSILON)
+                        {
+                            s.pen.push(b);
+                        }
+                        if s.pen_samples.last().is_none_or(|sample| {
+                            (sample.point.x - b.x).hypot(sample.point.y - b.y) > f32::EPSILON
+                        }) {
+                            s.pen_samples.push(gpui_flow::ink::StrokeSample {
+                                point: b,
+                                pressure: s.force_pressure,
+                                time_ms,
+                            });
+                        }
+                    }
+                    let gesture = if tool == "pencil"
+                        && !e.modifiers.alt
+                        && defaults.pencil.gestures
+                    {
+                        let state = s.core.state.read(cx);
+                        gpui_flow::gestures::recognize_gesture(state, &s.pen, state.viewport.zoom)
+                    } else {
+                        None
+                    };
+                    if let Some(gesture) = gesture {
+                        s.pen.clear();
+                        s.pen_samples.clear();
+                        s.pen_start = None;
+                        s.force_pressure = None;
+                        s.drag = None;
+                        s.pause = Default::default();
+                        let lasso = matches!(gesture, GestureMatch::LassoSelect { .. });
+                        s.edit(cx, |st| {
+                            st.apply_gesture(&gesture);
                         });
+                        s.select_tool(if lasso { "select" } else { "pencil" }, w, cx);
+                        return;
                     }
                     if tool == "pencil"
                         && !e.modifiers.alt
@@ -1125,8 +1358,8 @@ impl Architecture {
                     } else if link || tool == "pencil" {
                         if tool != "pencil" {
                             s.pen.push(a);
+                            s.pen.push(b);
                         }
-                        s.pen.push(b);
                         if s.pen.len() <= 2 && (a.x - b.x).hypot(a.y - b.y) < 2. {
                             s.reset_pen_tracking();
                             cx.notify();

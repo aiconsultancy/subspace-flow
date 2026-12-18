@@ -97,14 +97,22 @@ const presentWrap = $("present-wrap"),
   presentPause = $("present-pause"),
   presentDots = $("present-dots"),
   journeyOverlay = $("journey-overlay");
+const gestureOverlay = $("gesture-overlay");
+const GESTURE_PREVIEW_THROTTLE_MS = 85;
+let gesturePreviewController = null;
+let gestureReleaseController = null;
+let gesturePreviewSeq = 0;
+let gestureReleaseSeq = 0;
+let gestureFeedbackActive = false;
 const SVG_NS = "http://www.w3.org/2000/svg";
 const buttons = new Map();
 const selection = new Set();
 let selectionOrder = [];
 const focus = { on: false, revealed: false };
-// The server retains deleted connectors. Diff undo edits against the
-// connector's last saved properties, even across intervening saves.
+// The server retains deleted connectors and nodes. Diff undo edits against
+// their last saved properties, even across intervening saves.
 const removedEdges = new WeakMap();
+const removedNodes = new WeakMap();
 const grips = document.createElement("div");
 grips.id = "grips";
 $("tools").before(grips);
@@ -275,6 +283,7 @@ const BASELINE_TOOL_DEFAULTS = {
     recognize: true,
     taper: true,
     smoothing: true,
+    gestures: false,
   },
   eraser: { whole: false },
   note: { font: "auto", size: "medium" },
@@ -356,6 +365,7 @@ function normalizePencilDefaults(raw) {
   if (typeof raw.recognize === "boolean") out.recognize = raw.recognize;
   if (typeof raw.taper === "boolean") out.taper = raw.taper;
   if (typeof raw.smoothing === "boolean") out.smoothing = raw.smoothing;
+  if (typeof raw.gestures === "boolean") out.gestures = raw.gestures;
   return Object.keys(out).length ? out : null;
 }
 
@@ -518,6 +528,7 @@ function copyToolToDefaults(defaults, tool, resolved) {
     if (typeof source.taper === "boolean") entry.taper = source.taper;
     if (typeof source.smoothing === "boolean")
       entry.smoothing = source.smoothing;
+    if (typeof source.gestures === "boolean") entry.gestures = source.gestures;
     next.pencil = entry;
   } else if (key === "eraser") {
     const entry = {};
@@ -9651,7 +9662,7 @@ function changes() {
     ports = Object.create(null),
     link_pages = Object.create(null),
     semantic_roles = Object.create(null);
-  for (const {
+  const diffNodeBaseline = ({
     n,
     kind,
     x,
@@ -9672,11 +9683,7 @@ function changes() {
     componentId,
     componentOverrides,
     semanticRole,
-  } of original) {
-    if (!added.delete(n)) {
-      remove_nodes.push(n.id);
-      continue;
-    }
+  }) => {
     const nextComponentId = n.componentId ?? null;
     const nextOverrides = normalizeComponentOverrides(n.componentOverrides);
     if (
@@ -9722,21 +9729,40 @@ function changes() {
     const nextSemanticRole = normalizeSemanticRole(n.semanticRole);
     if (nextSemanticRole !== (semanticRole ?? null))
       semantic_roles[n.id] = nextSemanticRole;
+  };
+  for (const entry of original) {
+    if (!added.delete(entry.n)) {
+      remove_nodes.push(entry.n.id);
+      continue;
+    }
+    diffNodeBaseline(entry);
   }
+  const restore_nodes = Object.create(null);
+  const trulyAdded = [];
+  const collapsedBefore = new Map(
+    original.map((entry) => [entry.n.id, entry.collapsed]),
+  );
   for (const n of added) {
+    const prev = removedNodes.get(n);
+    if (prev) {
+      restore_nodes[n.id] = graph.nodes.indexOf(n);
+      collapsedBefore.set(n.id, prev.collapsed);
+      diffNodeBaseline(prev);
+    } else {
+      trulyAdded.push(n);
+    }
+  }
+  for (const n of trulyAdded) {
     if ((n.parent ?? null) !== null) parents[n.id] = n.parent ?? null;
     if (n.linkPage) link_pages[n.id] = n.linkPage;
     if (n.componentId && n.kind !== "text") continue;
     if (!sameTextStyle(n.textStyle, defaultTextStyle()))
       text_styles[n.id] = serializeTextStyle(n.textStyle);
   }
-  const add_nodes = Array.from(added, nodeDraft);
+  const add_nodes = Array.from(trulyAdded, nodeDraft);
   const removed = new Set(savedEdges.keys());
   const add_edges = [];
   const restore_edges = Object.create(null);
-  const collapsedBefore = new Map(
-    original.map((entry) => [entry.n.id, entry.collapsed]),
-  );
   const collapsed = Object.create(null);
   for (const n of graph.nodes) {
     if (n.kind !== "Boundary") continue;
@@ -9908,6 +9934,7 @@ function changes() {
     labels,
     add_nodes,
     remove_nodes,
+    restore_nodes,
     add_edges,
     edge_labels,
     edge_label_layouts,
@@ -11055,12 +11082,414 @@ function clearPause(stroke) {
   stroke.pause = null;
 }
 
-function checkPause(e, final = false) {
+function setDefaultPencilHint() {
+  const changed = graph ? dirty(changes()) : false;
+  status(
+    `${changed ? "Unsaved changes · " : ""}Hold a closed loop for a shape · Esc cancels · V to select`,
+  );
+}
+
+function clearGestureFeedback() {
+  if (gestureOverlay) {
+    setOverlayHidden(gestureOverlay, true);
+    gestureOverlay.replaceChildren();
+  }
+  for (const button of world.querySelectorAll(
+    ".node.gesture-delete, .node.gesture-target",
+  ))
+    button.classList.remove("gesture-delete", "gesture-target");
+  const previewEl = $("pencil-preview");
+  previewEl?.classList.remove("gesture-suppressed");
+  for (const element of document.querySelectorAll(
+    "#pencil-preview .gesture-scratch-stroke",
+  ))
+    element.classList.remove("gesture-scratch-stroke");
+  gestureFeedbackActive = false;
+}
+
+function gestureItemLabel(count, singular) {
+  return `${count} ${count === 1 ? singular : `${singular}s`}`;
+}
+
+function renderGestureFeedback(gesture, samples) {
+  clearGestureFeedback();
+  if (!gesture) {
+    setDefaultPencilHint();
+    return;
+  }
+  const nodeIds = Array.isArray(gesture.node_ids)
+    ? gesture.node_ids.map(String)
+    : [];
+  const targetButtons = nodeIds.map((id) => buttons.get(id)).filter(Boolean);
+  if (gesture.kind === "scratch-delete") {
+    for (const button of targetButtons) button.classList.add("gesture-delete");
+    for (const path of document.querySelectorAll("#pencil-preview path"))
+      path.classList.add("gesture-scratch-stroke");
+    const edgeCount = Array.isArray(gesture.edge_ids)
+      ? gesture.edge_ids.length
+      : 0;
+    status(
+      `Release to delete ${gestureItemLabel(nodeIds.length + edgeCount, "item")} · Option keeps ink · Esc cancels`,
+    );
+    gestureFeedbackActive = true;
+    return;
+  }
+  if (gesture.kind === "lasso-select") {
+    for (const button of targetButtons) button.classList.add("gesture-target");
+    const points = (Array.isArray(samples) ? samples : [])
+      .filter((point) => Number.isFinite(point?.x) && Number.isFinite(point?.y))
+      .map((point) => `${point.x},${point.y}`)
+      .join(" ");
+    if (gestureOverlay && points) {
+      const polygon = document.createElementNS(SVG_NS, "polygon");
+      polygon.setAttribute("class", "gesture-lasso");
+      polygon.setAttribute("points", points);
+      gestureOverlay.replaceChildren(polygon);
+      setOverlayHidden(gestureOverlay, false);
+    }
+    $("pencil-preview")?.classList.add("gesture-suppressed");
+    status(
+      `Release to select ${gestureItemLabel(nodeIds.length, "item")} · Option keeps ink · Esc cancels`,
+    );
+    gestureFeedbackActive = true;
+    return;
+  }
+  if (gesture.kind === "align-line") {
+    for (const button of targetButtons) button.classList.add("gesture-target");
+    const start = gesture.guide_start;
+    const end = gesture.guide_end;
+    if (
+      gestureOverlay &&
+      start &&
+      end &&
+      [start.x, start.y, end.x, end.y].every((value) =>
+        Number.isFinite(Number(value)),
+      )
+    ) {
+      const line = document.createElementNS(SVG_NS, "line");
+      line.setAttribute("class", "gesture-align-guide");
+      line.setAttribute("x1", String(start.x));
+      line.setAttribute("y1", String(start.y));
+      line.setAttribute("x2", String(end.x));
+      line.setAttribute("y2", String(end.y));
+      gestureOverlay.replaceChildren(line);
+      setOverlayHidden(gestureOverlay, false);
+    }
+    $("pencil-preview")?.classList.add("gesture-suppressed");
+    status(
+      `Release to align ${gestureItemLabel(nodeIds.length, "shape")} · Option keeps ink · Esc cancels`,
+    );
+    gestureFeedbackActive = true;
+    return;
+  }
+  setDefaultPencilHint();
+}
+
+function abortGesturePreview() {
+  gesturePreviewSeq++;
+  if (gesturePreviewController) {
+    gesturePreviewController.abort();
+    gesturePreviewController = null;
+  }
+}
+
+function cancelLiveGesturePreview(stroke) {
+  if (stroke?.gesturePreviewTimer) {
+    clearTimeout(stroke.gesturePreviewTimer);
+    stroke.gesturePreviewTimer = 0;
+  }
+  abortGesturePreview();
+}
+
+function abortPendingGestureProbes() {
+  abortGesturePreview();
+  gestureReleaseSeq++;
+  if (gestureReleaseController) {
+    gestureReleaseController.abort();
+    gestureReleaseController = null;
+  }
+}
+
+function requestGesturePreview(stroke, force = false) {
   if (
-    !resolveToolDefaults(workspaceToolDefaults, docToolDefaults).pencil
-      .recognize
+    !graph?.shapes ||
+    !stroke ||
+    stroke.eraser ||
+    stroke.releaseAlt ||
+    stroke.gestureOptionBypass ||
+    !Array.isArray(stroke.samples) ||
+    stroke.samples.length < 6
   )
     return;
+  if (
+    !resolveToolDefaults(workspaceToolDefaults, docToolDefaults).pencil.gestures
+  )
+    return;
+  const now = performance.now();
+  const last = stroke.gesturePreviewAt ?? 0;
+  if (!force && now - last < GESTURE_PREVIEW_THROTTLE_MS) {
+    if (!stroke.gesturePreviewTimer) {
+      const wait = Math.max(0, GESTURE_PREVIEW_THROTTLE_MS - (now - last));
+      stroke.gesturePreviewTimer = setTimeout(() => {
+        stroke.gesturePreviewTimer = 0;
+        if (drag !== stroke || stroke.releaseAlt || stroke.gestureOptionBypass)
+          return;
+        requestGesturePreview(stroke, true);
+      }, wait);
+    }
+    return;
+  }
+  if (stroke.gesturePreviewTimer) {
+    clearTimeout(stroke.gesturePreviewTimer);
+    stroke.gesturePreviewTimer = 0;
+  }
+  stroke.gesturePreviewAt = now;
+  const seq = ++gesturePreviewSeq;
+  gesturePreviewController?.abort();
+  const controller = new AbortController();
+  gesturePreviewController = controller;
+  const sourceGraph = graph;
+  const samples = stroke.samples.map((point) => ({
+    x: point.x,
+    y: point.y,
+  }));
+  const currentZoom = zoom;
+  request(
+    "/api/preview",
+    "POST",
+    {
+      ...changes(),
+      revision: sourceGraph.revision,
+      gesture_preview: { samples, zoom: currentZoom },
+    },
+    controller.signal,
+  )
+    .then((result) => {
+      if (
+        controller.signal.aborted ||
+        seq !== gesturePreviewSeq ||
+        graph !== sourceGraph ||
+        drag !== stroke ||
+        stroke.releaseAlt ||
+        stroke.gestureOptionBypass
+      )
+        return;
+      stroke.gestureResult = result?.gesturePreview ?? null;
+      const gesture = stroke.gestureResult?.gesture ?? null;
+      if (gesture && stroke.pause) {
+        clearPause(stroke);
+        stroke.raw = false;
+      }
+      renderGestureFeedback(gesture, stroke.samples);
+    })
+    .catch((error) => {
+      if (error?.name === "AbortError") return;
+    });
+}
+
+function probeReleaseGesture(stroke, sourceGraph) {
+  cancelLiveGesturePreview(stroke);
+  gestureReleaseSeq++;
+  gestureReleaseController?.abort();
+  const seq = gestureReleaseSeq;
+  const controller = new AbortController();
+  gestureReleaseController = controller;
+  const samples = stroke.samples.map((point) => ({
+    x: point.x,
+    y: point.y,
+  }));
+  const currentZoom = zoom;
+  return request(
+    "/api/preview",
+    "POST",
+    {
+      ...changes(),
+      revision: graph.revision,
+      gesture_preview: { samples, zoom: currentZoom },
+    },
+    controller.signal,
+  )
+    .then((result) => {
+      if (
+        controller.signal.aborted ||
+        seq !== gestureReleaseSeq ||
+        graph !== sourceGraph ||
+        drag
+      )
+        return { cancelled: true, result: null };
+      return { cancelled: false, result };
+    })
+    .catch((error) => {
+      if (
+        error?.name === "AbortError" ||
+        controller.signal.aborted ||
+        seq !== gestureReleaseSeq ||
+        graph !== sourceGraph
+      )
+        return { cancelled: true, result: null };
+      return { cancelled: false, result: null };
+    })
+    .finally(() => {
+      if (gestureReleaseController === controller)
+        gestureReleaseController = null;
+    });
+}
+
+function gestureSelectableNode(node) {
+  if (!graph || !node || node.hidden || node.userHidden) return false;
+  return (
+    graph.board === "architecture" ||
+    node.kind === "Boundary" ||
+    Boolean(node.appearance) ||
+    Boolean(node.textEditable) ||
+    Boolean(node.locked) ||
+    Boolean(node.resize)
+  );
+}
+
+function applyScratchDeleteGesture(gesture) {
+  if (!graph?.shapes || saving || conflict || historyScrub || historyPending)
+    return "";
+  const nodeIds = new Set(
+    (Array.isArray(gesture?.node_ids) ? gesture.node_ids : []).map(String),
+  );
+  const edgeIds = new Set(
+    (Array.isArray(gesture?.edge_ids) ? gesture.edge_ids : []).map(String),
+  );
+  const nodes = graph.nodes.filter(
+    (node) =>
+      nodeIds.has(node.id) &&
+      !node.hidden &&
+      !node.userHidden &&
+      !node.locked &&
+      buttons.has(node.id),
+  );
+  const removedIds = new Set(nodes.map((node) => node.id));
+  const lockedIds = new Set(
+    graph.nodes.filter((node) => node.locked).map((node) => node.id),
+  );
+  const edges = graph.edges.filter(
+    (edge) =>
+      removedIds.has(edge.source) ||
+      removedIds.has(edge.target) ||
+      (edgeIds.has(edge.id) &&
+        !lockedIds.has(edge.source) &&
+        !lockedIds.has(edge.target)),
+  );
+  if (!nodes.length && !edges.length) return "";
+  clearEdge();
+  for (const edge of edges) {
+    const index = graph.edges.indexOf(edge);
+    if (index >= 0) graph.edges.splice(index, 1);
+  }
+  for (const node of nodes) {
+    selection.delete(node);
+    const index = graph.nodes.indexOf(node);
+    if (index >= 0) graph.nodes.splice(index, 1);
+    if (buttons.has(node.id)) unmount(node);
+  }
+  undo.push({ deleted: { nodes, edges } });
+  redo.length = 0;
+  prunePresentationFrames();
+  showGrips();
+  preview();
+  const count = nodes.length + edges.length;
+  return `Deleted ${gestureItemLabel(count, "item")}`;
+}
+
+function applyAlignLineGesture(gesturePreview) {
+  if (!graph?.shapes || saving || conflict || historyScrub || historyPending)
+    return "";
+  const positions =
+    gesturePreview?.positions && typeof gesturePreview.positions === "object"
+      ? gesturePreview.positions
+      : {};
+  const changed = [];
+  for (const node of graph.nodes) {
+    const position = positions[node.id];
+    if (!position || node.locked || !buttons.has(node.id)) continue;
+    const x = Number(position.x);
+    const y = Number(position.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    if (node.x === x && node.y === y) continue;
+    changed.push({ node, x, y });
+  }
+  if (!changed.length) return "Already aligned";
+  const before = snapshot(changed.map(({ node }) => node));
+  for (const { node, x, y } of changed) {
+    node.x = x;
+    node.y = y;
+    place(node);
+  }
+  undo.push(before);
+  redo.length = 0;
+  showGrips();
+  renderPorts();
+  renderMinimap();
+  syncSearchAfterChange();
+  preview();
+  return `Aligned ${gestureItemLabel(changed.length, "shape")}`;
+}
+
+function applyLassoSelectGesture(gesture) {
+  if (!graph?.shapes || saving || conflict || historyScrub || historyPending)
+    return false;
+  const nodeIds = new Set(
+    (Array.isArray(gesture?.node_ids) ? gesture.node_ids : []).map(String),
+  );
+  const targetNodes = graph.nodes.filter(
+    (node) => nodeIds.has(node.id) && gestureSelectableNode(node),
+  );
+  if (!targetNodes.length) return false;
+  const before = [...selection].map((node) => node.id);
+  const after = targetNodes.map((node) => node.id);
+  selection.clear();
+  selectionOrder = [];
+  for (const node of targetNodes) selection.add(node);
+  syncSelectionOrder();
+  layersState.selectedId = targetNodes[targetNodes.length - 1]?.id ?? null;
+  for (const node of graph.nodes)
+    buttons.get(node.id)?.classList.toggle("chosen", selection.has(node));
+  const sameSelection =
+    before.length === after.length &&
+    [...before].sort().join("\u0000") === [...after].sort().join("\u0000");
+  if (!sameSelection) {
+    undo.push({ lasso: { before, after } });
+    redo.length = 0;
+  }
+  chooseTool("select");
+  renderTaskTray();
+  return true;
+}
+
+function applyGestureRelease(gesturePreview) {
+  const gesture = gesturePreview?.gesture;
+  if (!gesture || !graph?.shapes) return false;
+  if (saving || conflict || historyScrub || historyPending) return true;
+  if (gesture.kind === "scratch-delete") {
+    const message = applyScratchDeleteGesture(gesture);
+    controls(message || undefined);
+    return true;
+  }
+  if (gesture.kind === "align-line") {
+    const message = applyAlignLineGesture(gesturePreview);
+    controls(message || undefined);
+    return true;
+  }
+  if (gesture.kind === "lasso-select") {
+    if (!applyLassoSelectGesture(gesture)) controls();
+    return true;
+  }
+  return false;
+}
+
+function checkPause(e, final = false) {
+  const resolvedPencil = resolveToolDefaults(
+    workspaceToolDefaults,
+    docToolDefaults,
+  ).pencil;
+  if (!resolvedPencil.recognize) return;
+  if (resolvedPencil.gestures && drag?.gestureResult?.gesture) return;
   const { samples, pause } = drag;
   const { minSamples, close, slop, holdMs } = graph.pencil;
   const p = worldPoint(e);
@@ -11102,18 +11531,49 @@ function checkPause(e, final = false) {
   }, holdMs);
 }
 
-function finishInk(stroke, cancel) {
+async function finishInk(stroke, cancel) {
   const { ink, rawSamples, pause, raw } = stroke;
   clearPause(stroke);
-  ink.remove();
+  cancelLiveGesturePreview(stroke);
+  const sourceGraph = graph;
   const paint = resolvedPencilPaint();
   const { pencil } = paint;
+  const gesturesEnabled = Boolean(
+    resolveToolDefaults(workspaceToolDefaults, docToolDefaults).pencil.gestures,
+  );
+  let gesturePreview = null;
+  if (
+    !cancel &&
+    gesturesEnabled &&
+    !stroke.releaseAlt &&
+    !stroke.eraser &&
+    graph?.shapes &&
+    stroke.samples.length >= 6
+  ) {
+    const probe = await probeReleaseGesture(stroke, sourceGraph);
+    if (probe.cancelled) {
+      ink.remove();
+      if (graph === sourceGraph && !drag) {
+        clearGestureFeedback();
+        controls();
+      }
+      return;
+    }
+    gesturePreview = probe.result?.gesturePreview ?? null;
+  }
+  ink.remove();
+  clearGestureFeedback();
+  if (cancel) {
+    if (graph === sourceGraph) controls();
+    return;
+  }
+  if (gesturePreview?.gesture && applyGestureRelease(gesturePreview)) return;
   const { points, pressures } = processStrokeSamples(rawSamples ?? [], {
     baseWidth: paint.width,
     taper: pencil.taper,
     smoothing: pencil.smoothing,
   });
-  if (cancel || points.length < 2) {
+  if (points.length < 2) {
     controls();
     return;
   }
@@ -17233,6 +17693,18 @@ function renderTaskTray() {
           patchDocToolDefaults("pencil", { smoothing: next });
         },
       }),
+      trayButton({
+        text: "Gestures",
+        id: "tray-gestures",
+        action: "gestures",
+        pressed: current.gestures,
+        title: "Enable optional lasso, scratch-delete, and alignment gestures",
+        onClick: () => {
+          const next = !current.gestures;
+          if (next === current.gestures) return;
+          patchDocToolDefaults("pencil", { gestures: next });
+        },
+      }),
       traySep(),
       trayScopeButton("pencil"),
     );
@@ -17998,6 +18470,28 @@ function restore(from, to) {
   picking?.abort();
   picking = null;
   const group = from.pop();
+  if (group.lasso) {
+    clearEdge();
+    const goingBack = from === undo;
+    const ids = goingBack ? group.lasso.before : group.lasso.after;
+    to.push(group);
+    selection.clear();
+    selectionOrder = [];
+    for (const id of ids) {
+      const node = graph.nodes.find((item) => item.id === id);
+      if (node) selection.add(node);
+    }
+    syncSelectionOrder();
+    layersState.selectedId = selection.size
+      ? [...selection][selection.size - 1].id
+      : null;
+    for (const node of graph.nodes)
+      buttons.get(node.id)?.classList.toggle("chosen", selection.has(node));
+    showGrips();
+    controls();
+    renderTaskTray();
+    return;
+  }
   if (group.toolDefaults) {
     const goingBack = from === undo;
     to.push(group);
@@ -18007,6 +18501,10 @@ function restore(from, to) {
     if (graph) {
       graph.toolDefaults = cloneToolDefaults(docToolDefaults);
       graph.workspaceDefaults = cloneToolDefaults(workspaceToolDefaults);
+      graph.resolvedDefaults = resolveToolDefaults(
+        workspaceToolDefaults,
+        docToolDefaults,
+      );
     }
     controls();
     renderDefaultsPopover();
@@ -18509,6 +19007,9 @@ function restore(from, to) {
 
 function syncSavedBaselines(result) {
   syncAllComponentOverrides();
+  const currentNodes = new Set(graph.nodes);
+  for (const entry of original)
+    if (!currentNodes.has(entry.n)) removedNodes.set(entry.n, entry);
   original = snapshot(graph.nodes);
   savedComponents = (graph.components ?? []).map(cloneComponentDef);
   savedLayoutConstraints = cloneConstraints(layoutConstraints);
@@ -18877,6 +19378,8 @@ canvas.onpointerdown = (e) => {
   if (e.target.closest?.("#radial-menu")) return;
   cancelCamera();
   if (!graph || saving || drag || e.button !== 0) return;
+  abortPendingGestureProbes();
+  clearGestureFeedback();
   if (historyPending) {
     e.preventDefault();
     return;
@@ -19078,7 +19581,15 @@ canvas.onpointerdown = (e) => {
     ink.id = "pencil-preview";
     world.append(ink);
     canvas.setPointerCapture(e.pointerId);
-    drag = { id: e.pointerId, ink, samples: [], rawSamples: [] };
+    drag = {
+      id: e.pointerId,
+      ink,
+      samples: [],
+      rawSamples: [],
+      gestureOptionBypass: Boolean(e.altKey),
+      releaseAlt: Boolean(e.altKey),
+      gestureResult: null,
+    };
     if (isEraser) {
       drag.eraser = eraserTip(ink);
       drag.whole = Boolean(
@@ -19253,8 +19764,20 @@ canvas.onpointermove = (e) => {
   if (drag.ink) {
     for (const sample of e.getCoalescedEvents?.() ?? []) sampleInk(sample);
     sampleInk(e);
-    if (!drag.eraser) checkPause(e);
-    else if (hasWholeErasables()) preview();
+    if (!drag.eraser) {
+      drag.gestureOptionBypass = Boolean(e.altKey);
+      if (e.altKey) {
+        drag.gestureResult = null;
+        cancelLiveGesturePreview(drag);
+        if (gestureFeedbackActive) {
+          clearGestureFeedback();
+          setDefaultPencilHint();
+        }
+      } else {
+        requestGesturePreview(drag);
+      }
+      checkPause(e);
+    } else if (hasWholeErasables()) preview();
     return;
   }
   if (drag.bend != null) return moveBend(e);
@@ -19428,6 +19951,8 @@ function finish(cancel, split) {
 canvas.onpointerup = (e) => {
   if (drag?.id === e.pointerId) {
     if (drag.ink) {
+      drag.releaseAlt = Boolean(e.altKey);
+      drag.gestureOptionBypass = Boolean(e.altKey);
       sampleInk(e, true);
       if (drag.eraser) {
         drag.whole = Boolean(
@@ -19493,7 +20018,12 @@ canvas.onpointerup = (e) => {
   }
 };
 canvas.onpointercancel = canvas.onlostpointercapture = (e) => {
-  if (drag?.id === e.pointerId && !drag.released) finish(true);
+  if (drag?.id === e.pointerId && !drag.released) {
+    finish(true);
+    clearGestureFeedback();
+    return;
+  }
+  if (!drag) clearGestureFeedback();
 };
 canvas.addEventListener(
   "wheel",
@@ -19531,7 +20061,21 @@ function bypass(e) {
     return;
   }
   if (e.key !== "Alt") return;
-  if (drag.ink && !drag.eraser) return showRecognition(e.altKey);
+  if (drag.ink && !drag.eraser) {
+    drag.gestureOptionBypass = Boolean(e.altKey);
+    if (e.altKey) {
+      drag.gestureResult = null;
+      cancelLiveGesturePreview(drag);
+      if (gestureFeedbackActive) {
+        clearGestureFeedback();
+        setDefaultPencilHint();
+      }
+    } else {
+      drag.gesturePreviewAt = 0;
+    }
+    showRecognition(e.altKey);
+    return;
+  }
   if (!drag.candidate) return;
   drag.insert = e.altKey ? null : drag.candidate;
   preview();
@@ -20037,7 +20581,20 @@ document.onkeydown = (e) => {
     return;
   }
   if (drag) {
-    if (e.key === "Escape") finish(true);
+    if (e.key === "Escape") {
+      finish(true);
+      clearGestureFeedback();
+    }
+    return;
+  }
+  if (
+    e.key === "Escape" &&
+    (gestureReleaseController || gestureFeedbackActive)
+  ) {
+    e.preventDefault();
+    abortPendingGestureProbes();
+    clearGestureFeedback();
+    controls();
     return;
   }
   if (e.key === "Escape") {
@@ -22023,6 +22580,8 @@ function mountScene(data, opts = {}) {
   snapPortTarget = null;
   blockedPortTarget = null;
   drag = null;
+  abortPendingGestureProbes();
+  clearGestureFeedback();
   brushing = false;
   const staleEditor = editor;
   editor = null;
@@ -22151,7 +22710,12 @@ function mountScene(data, opts = {}) {
   for (const button of buttons.values()) button.remove();
   buttons.clear();
   for (const child of [...world.children])
-    if (child.id !== "lines" && child.id !== "journey-overlay") child.remove();
+    if (
+      child.id !== "lines" &&
+      child.id !== "journey-overlay" &&
+      child.id !== "gesture-overlay"
+    )
+      child.remove();
   for (const pin of portPins.values()) pin.remove();
   portPins.clear();
   portsLayer.hidden = true;
