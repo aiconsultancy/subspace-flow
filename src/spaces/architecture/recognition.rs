@@ -14,10 +14,18 @@ pub(super) struct Pause {
 
 impl Architecture {
     pub(super) fn pencil_moved(&mut self, point: FlowPoint, cx: &mut Context<Self>) {
-        if !self.effective_tool_defaults(cx).pencil.recognize {
+        let defaults = self.effective_tool_defaults(cx);
+        if !defaults.pencil.recognize {
             return;
         }
-        let zoom = self.core.state.read(cx).viewport.zoom;
+        let state = self.core.state.read(cx);
+        let zoom = state.viewport.zoom;
+        if defaults.pencil.gestures
+            && gpui_flow::gestures::recognize_gesture(state, &self.pen, zoom).is_some()
+        {
+            self.pause = Pause::default();
+            return;
+        }
         if let Some((anchor, _)) = &self.pause.pending
             && (point.x - anchor.x).hypot(point.y - anchor.y) * zoom < SLOP
         {

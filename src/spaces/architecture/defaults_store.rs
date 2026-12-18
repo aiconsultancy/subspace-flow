@@ -61,6 +61,7 @@ mod tests {
                 recognize: Some(false),
                 taper: Some(false),
                 smoothing: Some(false),
+                gestures: Some(true),
             },
             note: NoteToolDefaults {
                 font: Some(TextFont::Hand),

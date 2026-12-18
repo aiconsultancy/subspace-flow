@@ -85,12 +85,13 @@ struct Server {
     workspace_defaults_path: Option<PathBuf>,
 }
 
-// Undo can restore only connectors removed from this document by this server.
-// Keep the original Rust values rather than trusting client-supplied edge data.
+// Undo can restore only connectors and nodes removed from this document by this server.
+// Keep the original Rust values rather than trusting client-supplied data.
 #[derive(Default)]
 struct EdgeHistory {
     revision: String,
     removed: HashMap<String, gpui_flow::FlowEdge>,
+    removed_nodes: HashMap<String, gpui_flow::FlowNode>,
 }
 type Reply = Response<Full<Bytes>>;
 fn reply(status: u16, mime: &str, body: impl Into<Bytes>) -> Reply {
@@ -175,6 +176,9 @@ impl Server {
                 }
                 if save && layout.arrange_preview.is_some() {
                     return Ok(error(400, "Arrange preview is a preview-only probe"));
+                }
+                if save && layout.gesture_preview.is_some() {
+                    return Ok(error(400, "Gesture preview is a preview-only probe"));
                 }
                 if !save && layout.history_action.is_some() {
                     return Ok(error(400, "History actions require saving"));
@@ -293,6 +297,7 @@ impl Server {
             + usize::from(layout.drag_label.is_some())
             + usize::from(layout.layout_preview.is_some())
             + usize::from(layout.arrange_preview.is_some())
+            + usize::from(layout.gesture_preview.is_some())
             + usize::from(layout.history_preview.is_some())
             + usize::from(layout.generate_presentation == Some(true));
         if probes > 1
@@ -320,6 +325,54 @@ impl Server {
             .filter(|e| save && layout.remove_edges.contains(e.id.as_ref()))
             .cloned()
             .collect();
+        let removed_nodes: Vec<_> = diagram
+            .state
+            .nodes
+            .iter()
+            .filter(|n| save && layout.remove_nodes.contains(n.id.as_ref()))
+            .cloned()
+            .collect();
+        let mut restored_node_ids = HashSet::new();
+        if !layout.restore_nodes.is_empty() {
+            if self.board != Board::Architecture {
+                return Err("Node restore requires a Draw document".into());
+            }
+            let history = self
+                .history
+                .lock()
+                .map_err(|_| "Connector history unavailable")?;
+            let mut ordered = Vec::with_capacity(layout.restore_nodes.len());
+            for (id, &index) in &layout.restore_nodes {
+                if history.revision != diagram.revision
+                    || layout.remove_nodes.contains(id)
+                    || diagram.state.nodes.iter().any(|n| n.id.as_ref() == id)
+                    || diagram.state.edges.iter().any(|e| e.id.as_ref() == id)
+                {
+                    return Err("Invalid node restore".into());
+                }
+                let node = history
+                    .removed_nodes
+                    .get(id)
+                    .ok_or("Unknown removed node")?
+                    .clone();
+                ordered.push((index, node));
+            }
+            if diagram.state.nodes.len() + ordered.len() > 2000 {
+                return Err("Expected a Draw document with at most 2,000 nodes".into());
+            }
+            ordered.sort_by_key(|(index, _)| *index);
+            let mut previous = None;
+            for (index, node) in ordered {
+                if previous == Some(index) {
+                    return Err("Invalid node restore order".into());
+                }
+                previous = Some(index);
+                restored_node_ids.insert(node.id.to_string());
+                let insert_at = index.min(diagram.state.nodes.len());
+                diagram.state.nodes.insert(insert_at, node);
+            }
+            diagram.state.rebuild_lookup();
+        }
         if !layout.restore_edges.is_empty() {
             let history = self
                 .history
@@ -369,18 +422,22 @@ impl Server {
             || has_components
             || component_edit
             || design_system_changed
-            || has_semantic_roles;
+            || has_semantic_roles
+            || !restored_node_ids.is_empty();
         let page_action = layout.page_action.take();
         let layout_preview = layout.layout_preview.take();
         let arrange_preview = layout.arrange_preview.take();
+        let gesture_preview = layout.gesture_preview.take();
         let history_preview = layout.history_preview.take();
         let history_action = layout.history_action.take();
         let generate_presentation = layout.generate_presentation.take() == Some(true);
         let style_requested = layout.style.is_some();
         let has_layout_edits = layout.has_edits();
-        let preview_only =
-            (layout_preview.is_some() || arrange_preview.is_some() || history_preview.is_some())
-                && !has_layout_edits;
+        let preview_only = (layout_preview.is_some()
+            || arrange_preview.is_some()
+            || gesture_preview.is_some()
+            || history_preview.is_some())
+            && !has_layout_edits;
         let mut painted = if preview_only
             || ((page_action.is_some() || generate_presentation || history_action.is_some())
                 && !has_layout_edits)
@@ -389,6 +446,15 @@ impl Server {
         } else {
             diagram.apply_layout(layout)?
         };
+        if !restored_node_ids.is_empty() {
+            for (index, node) in diagram.state.nodes.iter().enumerate() {
+                if restored_node_ids.contains(node.id.as_ref()) {
+                    painted.push(index);
+                }
+            }
+            painted.sort_unstable();
+            painted.dedup();
+        }
         if component_edit {
             let mut ids: HashSet<String> = bound_node_ids.into_iter().collect();
             ids.extend(previous_instance_ids);
@@ -450,11 +516,13 @@ impl Server {
                 let revision = diagram.save(&self.path)?;
                 if history.revision != diagram.revision {
                     history.removed.clear();
+                    history.removed_nodes.clear();
                 }
                 diagram.revision = revision.clone();
                 history.revision = revision.clone();
                 if result.scene_changed {
                     history.removed.clear();
+                    history.removed_nodes.clear();
                 }
                 revision
             };
@@ -476,6 +544,10 @@ impl Server {
         let mut arrange_preview_response = None;
         if let Some(probe) = arrange_preview {
             arrange_preview_response = Some(diagram.preview_arrange(&probe)?);
+        }
+        let mut gesture_preview_response = None;
+        if let Some(probe) = gesture_preview {
+            gesture_preview_response = Some(diagram.preview_gesture(&probe)?);
         }
         let mut layout_preview_response = None;
         if let Some(probe) = layout_preview {
@@ -544,6 +616,7 @@ impl Server {
             let revision = diagram.save(&self.path)?;
             if history.revision != diagram.revision {
                 history.removed.clear();
+                history.removed_nodes.clear();
             }
             diagram.revision = revision.clone();
             history.revision = revision.clone();
@@ -552,12 +625,19 @@ impl Server {
                 .is_some_and(|(switched, _)| *switched);
             if switched {
                 history.removed.clear();
+                history.removed_nodes.clear();
             } else {
                 for edge in &diagram.state.edges {
                     history.removed.remove(edge.id.as_ref());
                 }
                 for edge in removed {
                     history.removed.insert(edge.id.to_string(), edge);
+                }
+                for node in &diagram.state.nodes {
+                    history.removed_nodes.remove(node.id.as_ref());
+                }
+                for node in removed_nodes {
+                    history.removed_nodes.insert(node.id.to_string(), node);
                 }
             }
             revision
@@ -603,6 +683,9 @@ impl Server {
         }
         if let Some(arrange_preview) = arrange_preview_response {
             response["arrangePreview"] = arrange_preview;
+        }
+        if let Some(gesture_preview) = gesture_preview_response {
+            response["gesturePreview"] = gesture_preview;
         }
         if let Some(layout_preview) = layout_preview_response {
             response["layoutPreview"] = layout_preview;
@@ -2522,6 +2605,7 @@ mod tests {
                 recognize: Some(false),
                 taper: None,
                 smoothing: None,
+                gestures: None,
             },
             sticky: Some(true),
             ..Default::default()
@@ -2824,6 +2908,7 @@ mod tests {
                 recognize: None,
                 taper: Some(false),
                 smoothing: Some(false),
+                gestures: None,
             },
             ..Default::default()
         };
@@ -2929,5 +3014,280 @@ mod tests {
             assert_eq!(status, 400, "{error}");
             assert_eq!(std::fs::read(&path).unwrap(), disk_before_preview);
         }
+    }
+
+    #[test]
+    fn api_gesture_preview_recognizes_gestures_and_pencil_gestures_defaults_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gesture-preview.json");
+        let defaults_path = dir.path().join("gesture-defaults.json");
+        let mut a = card("a", "A", "rectangle").size(60., 40.);
+        a.position = FlowPoint::new(20., 20.);
+        let mut b = card("b", "B", "rectangle").size(60., 40.);
+        b.position = FlowPoint::new(120., 30.);
+        let mut outside = card("outside", "Outside", "rectangle").size(60., 40.);
+        outside.position = FlowPoint::new(360., 20.);
+        let mut scratch = card("scratch", "Scratch", "rectangle").size(100., 50.);
+        scratch.position = FlowPoint::new(0., 300.);
+        let state = FlowState::new(vec![a, b, outside, scratch], vec![]);
+        let original = Drawing::snapshot(&state, &Library::new()).encode().unwrap();
+        std::fs::write(&path, &original).unwrap();
+        let server = Server {
+            host: "127.0.0.1:7332".into(),
+            board: Board::Architecture,
+            path: path.clone(),
+            history: Default::default(),
+            workspace_defaults_path: Some(defaults_path.clone()),
+        };
+        let revision = Diagram::load(Board::Architecture, &path).unwrap().revision;
+
+        let zigzag: Vec<Value> = {
+            let mut points = Vec::new();
+            let ys = [310., 314., 318., 322., 326., 330., 334., 338., 342., 346.];
+            for (index, y) in ys.iter().enumerate() {
+                let (from, to) = if index % 2 == 0 {
+                    (-10., 270.)
+                } else {
+                    (270., -10.)
+                };
+                for step in 0..=24 {
+                    if index > 0 && step == 0 {
+                        continue;
+                    }
+                    let t = step as f32 / 24.;
+                    points.push(json!({"x": from + (to - from) * t, "y": y}));
+                }
+            }
+            points
+        };
+        let lasso: Vec<Value> = {
+            let corners = [(0., 0.), (200., 0.), (200., 140.), (0., 140.), (0., 0.)];
+            let mut points = Vec::new();
+            for pair in corners.windows(2) {
+                let (start_x, start_y) = pair[0];
+                let (end_x, end_y) = pair[1];
+                for step in 0..20 {
+                    let t = step as f32 / 20.;
+                    points.push(json!({
+                        "x": start_x + (end_x - start_x) * t,
+                        "y": start_y + (end_y - start_y) * t
+                    }));
+                }
+            }
+            points
+        };
+        let align: Vec<Value> = (0..=16)
+            .map(|index| {
+                let t = index as f32 / 16.;
+                json!({"x": -20. + 340. * t, "y": 55.})
+            })
+            .collect();
+
+        let (status, reply) = http_call(
+            &server,
+            "POST",
+            "/api/preview",
+            Some(json!({
+                "revision": revision,
+                "positions": {},
+                "gesture_preview": {"samples": zigzag, "zoom": 1.0}
+            })),
+        );
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(
+            reply["gesturePreview"],
+            json!({
+                "gesture": {
+                    "kind": "scratch-delete",
+                    "node_ids": ["scratch"],
+                    "edge_ids": []
+                }
+            })
+        );
+
+        let (status, reply) = http_call(
+            &server,
+            "POST",
+            "/api/preview",
+            Some(json!({
+                "revision": revision,
+                "positions": {},
+                "gesture_preview": {"samples": lasso.clone(), "zoom": 1.0}
+            })),
+        );
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(
+            reply["gesturePreview"],
+            json!({
+                "gesture": {
+                    "kind": "lasso-select",
+                    "node_ids": ["a", "b"]
+                }
+            })
+        );
+
+        let (status, reply) = http_call(
+            &server,
+            "POST",
+            "/api/preview",
+            Some(json!({
+                "revision": revision,
+                "positions": {"b": {"x": 210.0, "y": 30.0}},
+                "gesture_preview": {"samples": align, "zoom": 1.0}
+            })),
+        );
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(
+            reply["gesturePreview"]["gesture"]["kind"],
+            json!("align-line")
+        );
+        assert_eq!(reply["gesturePreview"]["applied"], json!(true));
+        assert_eq!(
+            reply["gesturePreview"]["positions"],
+            json!({
+                "a": {"x": 20.0, "y": 25.0},
+                "b": {"x": 210.0, "y": 25.0}
+            })
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+        let patch = json!({
+            "revision": revision,
+            "positions": {},
+            "gesture_preview": {"samples": lasso, "zoom": 1.0}
+        });
+        let (status, error) = http_call(&server, "PATCH", "/api/diagram", Some(patch));
+        assert_eq!(status, 400, "{error}");
+        assert!(error["error"].as_str().unwrap().contains("Gesture preview"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+        let workspace = gpui_flow::ToolDefaults {
+            pencil: gpui_flow::PencilToolDefaults {
+                gestures: Some(true),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (status, put) = http_call(
+            &server,
+            "PUT",
+            "/api/workspace-defaults",
+            Some(serde_json::to_value(&workspace).unwrap()),
+        );
+        assert_eq!(status, 200, "{put}");
+        assert_eq!(put["workspaceDefaults"]["pencil"]["gestures"], json!(true));
+        assert_eq!(put["resolvedDefaults"]["pencil"]["gestures"], json!(true));
+        assert_eq!(
+            crate::spaces::architecture::defaults_store::load(&defaults_path)
+                .pencil
+                .gestures,
+            Some(true)
+        );
+        let (status, scene) = http_call(&server, "GET", "/api/scene", None);
+        assert_eq!(status, 200, "{scene}");
+        assert_eq!(
+            scene["workspaceDefaults"]["pencil"]["gestures"],
+            json!(true)
+        );
+        assert_eq!(scene["resolvedDefaults"]["pencil"]["gestures"], json!(true));
+
+        let document_defaults = gpui_flow::ToolDefaults {
+            pencil: gpui_flow::PencilToolDefaults {
+                gestures: Some(false),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let revision = Diagram::load(Board::Architecture, &path).unwrap().revision;
+        let patch = json!({
+            "revision": revision,
+            "positions": {},
+            "tool_defaults": serde_json::to_value(&document_defaults).unwrap()
+        });
+        let (status, saved) = http_call(&server, "PATCH", "/api/diagram", Some(patch));
+        assert_eq!(status, 200, "{saved}");
+        assert_eq!(saved["toolDefaults"]["pencil"]["gestures"], json!(false));
+        assert_eq!(
+            saved["resolvedDefaults"]["pencil"]["gestures"],
+            json!(false)
+        );
+        let loaded = Diagram::load(Board::Architecture, &path).unwrap();
+        assert_eq!(loaded.state.tool_defaults.pencil.gestures, Some(false));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains(r#""gestures""#)
+        );
+        let (status, scene) = http_call(&server, "GET", "/api/scene", None);
+        assert_eq!(status, 200, "{scene}");
+        assert_eq!(scene["toolDefaults"]["pencil"]["gestures"], json!(false));
+        assert_eq!(
+            scene["workspaceDefaults"]["pencil"]["gestures"],
+            json!(true)
+        );
+        assert_eq!(
+            scene["resolvedDefaults"]["pencil"]["gestures"],
+            json!(false)
+        );
+
+        // Scratch-deleting a pre-existing non-`web-` node and undoing across a save
+        // restores the original Rust node via `restore_nodes`.
+        let rev = Diagram::load(Board::Architecture, &path).unwrap().revision;
+        let (status, removed) = http_call(
+            &server,
+            "PATCH",
+            "/api/diagram",
+            Some(json!({
+                "revision": rev,
+                "positions": {},
+                "remove_nodes": ["scratch"]
+            })),
+        );
+        assert_eq!(status, 200, "{removed}");
+        let rev = removed["revision"].as_str().unwrap().to_owned();
+        assert!(
+            Diagram::load(Board::Architecture, &path)
+                .unwrap()
+                .state
+                .get_node(&"scratch".into())
+                .is_none()
+        );
+        let (status, previewed) = http_call(
+            &server,
+            "POST",
+            "/api/preview",
+            Some(json!({
+                "revision": rev,
+                "positions": {},
+                "restore_nodes": {"scratch": 3}
+            })),
+        );
+        assert_eq!(status, 200, "{previewed}");
+        assert!(previewed["bounds"]["scratch"].is_object());
+        let (status, bad) = http_call(
+            &server,
+            "PATCH",
+            "/api/diagram",
+            Some(json!({
+                "revision": rev,
+                "positions": {},
+                "restore_nodes": {"unknown": 0}
+            })),
+        );
+        assert_eq!(status, 422, "{bad}");
+        let (status, restored) = http_call(
+            &server,
+            "PATCH",
+            "/api/diagram",
+            Some(json!({
+                "revision": rev,
+                "positions": {},
+                "restore_nodes": {"scratch": 3}
+            })),
+        );
+        assert_eq!(status, 200, "{restored}");
+        let reloaded = Diagram::load(Board::Architecture, &path).unwrap();
+        assert_eq!(reloaded.state.nodes.len(), 4);
+        assert_eq!(reloaded.state.nodes[3].id.as_ref(), "scratch");
     }
 }

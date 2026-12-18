@@ -1331,6 +1331,7 @@ id"
                 recognize: Some(false),
                 taper: Some(true),
                 smoothing: Some(false),
+                gestures: None,
             },
             eraser: gpui_flow::EraserToolDefaults { whole: Some(true) },
             note: gpui_flow::NoteToolDefaults {

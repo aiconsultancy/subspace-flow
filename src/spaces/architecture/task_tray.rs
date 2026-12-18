@@ -38,6 +38,7 @@ pub(crate) fn browser_catalog() -> serde_json::Value {
             "pencilRecognize": true,
             "pencilTaper": true,
             "pencilSmooth": true,
+            "pencilGestures": false,
             "eraserWhole": false
         }
     })
@@ -855,6 +856,21 @@ impl Architecture {
                         true
                     },
                 ));
+                let next_gestures = !pencil.gestures;
+                row = row.child(tray_pill_tooltip(
+                    "tray-pen-gestures",
+                    "Gestures",
+                    pencil.gestures,
+                    TrayTone::Normal,
+                    "Enable optional lasso, scratch-delete, and alignment gestures",
+                    cx,
+                    move |s, _, cx| {
+                        s.update_doc_tool_defaults(cx, |defaults| {
+                            defaults.pencil.gestures = Some(next_gestures);
+                        });
+                        true
+                    },
+                ));
             }
             DrawingTask::Eraser => {
                 row = row
@@ -1303,6 +1319,7 @@ mod tests {
                 recognize: None,
                 taper: Some(true),
                 smoothing: Some(false),
+                gestures: None,
             },
             note: gpui_flow::NoteToolDefaults {
                 font: Some(TextFont::Hand),
@@ -1400,6 +1417,7 @@ mod tests {
         assert_eq!(catalog["defaults"]["pencilRecognize"], json!(true));
         assert_eq!(catalog["defaults"]["pencilTaper"], json!(true));
         assert_eq!(catalog["defaults"]["pencilSmooth"], json!(true));
+        assert_eq!(catalog["defaults"]["pencilGestures"], json!(false));
         assert_eq!(catalog["defaults"]["eraserWhole"], json!(false));
     }
 }

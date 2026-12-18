@@ -1,0 +1,13 @@
+{
+  "title": "Optional undoable drawing gestures in Twilight Two",
+  "panels": [
+    {
+      "image": "Twilight-before.png",
+      "label": "Before (drawing a horizontal line across staggered shapes leaves raw ink; no Gestures toggle in the Pencil tray)"
+    },
+    {
+      "image": "Twilight-after.png",
+      "label": "After (optional Gestures pill enabled in Pencil tray; horizontal line across Gateway, Auth Check and Billing API aligns all three in one undo step)"
+    }
+  ]
+}

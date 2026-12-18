@@ -154,7 +154,7 @@ In Draw, choose **Rectangle (R)**, **Diamond (D)**, **Ellipse (O)** or **Triangl
 
 Choose **Pencil (P)** and drag to draw freehand. Close a rectangle, diamond or ellipse and hold still for 420 ms. Release when the preview appears to create an editable shape. Release quickly or hold **Option/Alt** to keep the ink. Move again to continue drawing, or press **Escape** to cancel the stroke.
 
-Pencil ink responds to tablet and Force Touch pressure alongside pointer velocity, tapers stroke ends and smooths hand tremor; toggle **Taper** and **Smooth** in the pencil tray. Partial erasing preserves pressure and stroke width across the resulting pieces.
+Pencil ink responds to tablet and Force Touch pressure alongside pointer velocity, tapers stroke ends and smooths hand tremor; toggle **Taper** and **Smooth** in the pencil tray. Partial erasing preserves pressure and stroke width across the resulting pieces. Toggle optional **Gestures** in the pencil tray for undoable scratch-delete, lasso select, and alignment-line gestures; hold **Option/Alt** to keep raw ink.
 
 Pencil stays active between strokes. Each stroke is one undo step. Press **V** to select, then double-click a recognised shape to label it. Click the ink itself to move or resize it. You can still select a shape inside a freehand loop.
 

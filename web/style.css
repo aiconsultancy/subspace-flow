@@ -6910,6 +6910,50 @@ body.presenting #layout-menu {
   stroke: #0d9488;
   stroke-width: 2;
 }
+#gesture-overlay {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 2147483647;
+}
+#gesture-overlay[hidden] {
+  display: none;
+}
+#pencil-preview.gesture-suppressed {
+  opacity: 0.14;
+}
+.gesture-lasso {
+  fill: rgba(0, 109, 101, 0.12);
+  stroke: var(--accent);
+  stroke-width: 2.25;
+  stroke-dasharray: 6 4;
+  vector-effect: non-scaling-stroke;
+}
+.gesture-align-guide {
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  stroke-dasharray: 6 4;
+  vector-effect: non-scaling-stroke;
+  fill: none;
+}
+.gesture-scratch-stroke {
+  fill: #d94b4b;
+  opacity: 0.85;
+}
+.node.gesture-delete {
+  outline: 2.5px solid #d94b4b !important;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 4px rgba(217, 75, 75, 0.16);
+}
+.node.gesture-target {
+  outline: 2.5px solid var(--accent) !important;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 4px rgba(0, 109, 101, 0.16);
+}
 
 .node.present-dim,
 .node.present-dim:disabled {
@@ -7058,6 +7102,22 @@ body[data-dark-canvas="1"] .node.active {
 }
 body[data-dark-canvas="1"] .node.target {
   outline-color: #e6f4ff;
+}
+body[data-dark-canvas="1"] .gesture-lasso {
+  fill: rgba(124, 192, 245, 0.12);
+  stroke: #7cc0f5;
+}
+body[data-dark-canvas="1"] .gesture-align-guide {
+  stroke: #7cc0f5;
+}
+body[data-dark-canvas="1"] .node.gesture-target {
+  outline: 2.5px solid #7cc0f5 !important;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 4px rgba(124, 192, 245, 0.22);
+}
+body[data-dark-canvas="1"] .node.gesture-delete {
+  outline-color: #ff8b8b !important;
+  box-shadow: 0 0 0 4px rgba(255, 139, 139, 0.2);
 }
 body[data-dark-canvas="1"] #grips [data-direction]::after {
   background: #0b2f54;
