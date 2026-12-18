@@ -1,0 +1,13 @@
+{
+  "title": "Persistent defaults by tool, document and workspace in Flexoki Light",
+  "panels": [
+    {
+      "image": "Flexoki-before.png",
+      "label": "Before (session-only task tray defaults lost on reopen; no per-tool separation, no Document vs Workspace scope badge or popover)"
+    },
+    {
+      "image": "Flexoki-after.png",
+      "label": "After (Flexoki Light Doc scope pill and Arrow defaults popover persisting per-tool settings across documents and workspace)"
+    }
+  ]
+}

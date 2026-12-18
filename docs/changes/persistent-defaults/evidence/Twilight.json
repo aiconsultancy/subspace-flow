@@ -1,0 +1,13 @@
+{
+  "title": "Persistent defaults by tool, document and workspace in Twilight Two",
+  "panels": [
+    {
+      "image": "Twilight-before.png",
+      "label": "Before (session-only task tray defaults lost on reopen; no per-tool separation, no Document vs Workspace scope badge or popover)"
+    },
+    {
+      "image": "Twilight-after.png",
+      "label": "After (per-tool defaults tracked in Document with Doc/Workspace/Default scope pill and popover to save to defaults.json or reset)"
+    }
+  ]
+}
