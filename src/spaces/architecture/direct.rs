@@ -78,6 +78,15 @@ pub(super) fn source_node(state: &FlowState) -> Option<&FlowNode> {
     selected_shape(state).filter(|n| n.parent_id.is_none())
 }
 
+pub(super) fn branchable(n: &FlowNode) -> bool {
+    !n.locked
+        && !n.hidden
+        && n.parent_id.is_none()
+        && n.stroke_points.is_empty()
+        && formats::simple(kind(n))
+        && kind(n) != "text"
+}
+
 pub(crate) const CYCLE: [&str; 4] = ["rectangle", "diamond", "ellipse", "triangle"];
 
 pub(crate) fn change_shape(node: &mut FlowNode, next: &str) {

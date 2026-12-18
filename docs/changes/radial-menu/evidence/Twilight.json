@@ -1,0 +1,13 @@
+{
+  "title": "Radial context menu with directional gestures and keyboard access in Twilight Two",
+  "panels": [
+    {
+      "image": "Twilight-before.png",
+      "label": "Before (plain selection bar only; no radial menu, flick gestures, or keyboard-accessible 8-way sector wheel)"
+    },
+    {
+      "image": "Twilight-after.png",
+      "label": "After (Shift+R or right-click opens the 8-way radial context wheel around Fraud check? with hub readout, directional ray to Duplicate, 1-8 digit shortcuts, and sticky/flick execution)"
+    }
+  ]
+}

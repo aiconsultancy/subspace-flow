@@ -713,6 +713,42 @@ mod tests {
     }
 
     #[test]
+    fn api_scene_exposes_radial_context_menu_catalog() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("radial-scene.json");
+        let state = FlowState::new(vec![], vec![]);
+        std::fs::write(
+            &path,
+            Drawing::snapshot(&state, &Library::new()).encode().unwrap(),
+        )
+        .unwrap();
+        let server = Server {
+            host: String::new(),
+            board: Board::Architecture,
+            path,
+            history: Default::default(),
+        };
+        let scene = reply_json(server.apply(Operation::Scene).unwrap());
+        let radial = &scene["radial"];
+        assert_eq!(radial["deadZonePx"], json!(24.0));
+        assert_eq!(radial["radiusPx"], json!(88.0));
+        assert_eq!(radial["shortcut"], json!("Shift+R"));
+        let contexts = radial["contexts"].as_object().unwrap();
+        for context in ["canvas", "node", "multi", "edge"] {
+            assert!(
+                contexts
+                    .get(context)
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| !items.is_empty()),
+                "missing radial context {context}"
+            );
+        }
+        assert_eq!(contexts["canvas"][0]["dir"], json!("north"));
+        assert_eq!(contexts["canvas"][0]["digit"], json!("1"));
+        assert_eq!(contexts["canvas"][0]["id"], json!("add-rectangle"));
+    }
+
+    #[test]
     fn linked_pages_page_actions_and_scene_contract_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pages-web.json");
