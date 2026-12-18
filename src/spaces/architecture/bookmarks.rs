@@ -428,6 +428,56 @@ impl Architecture {
                         .child(components_label),
                 );
 
+            let history_open = self.history_open || self.history_scrub.is_some();
+            let history_count = self.core.state.read(cx).version_snapshots.len();
+            let history_label = if history_count > 0 {
+                format!("History · {history_count}")
+            } else {
+                "History".to_owned()
+            };
+            let history_hover = if history_open {
+                t.button_on
+            } else {
+                t.button_hover
+            };
+            let history_border = if history_open { t.accent } else { t.line };
+            let history_icon = if history_open { t.accent } else { t.muted };
+            let history = h_flex()
+                .id("draw-history")
+                .role(Role::Button)
+                .aria_label("Version history and object recovery · ⇧V")
+                .occlude()
+                .h(px(32.))
+                .px(px(10.))
+                .items_center()
+                .gap(px(6.))
+                .flex_shrink_0()
+                .rounded_lg()
+                .border_1()
+                .border_color(history_border)
+                .bg(if history_open { t.button_on } else { t.surface })
+                .shadow_md()
+                .cursor_pointer()
+                .hover(move |el| el.bg(history_hover))
+                .tooltip(move |w, cx| Tooltip::new("Version history · ⇧V").build(w, cx))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.toggle_history(w, cx)))
+                .child(
+                    Icon::new(IconName::RotateCcw)
+                        .size(px(13.))
+                        .text_color(history_icon),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.fg_strong)
+                        .child(history_label),
+                );
+
             hud = hud.child(
                 h_flex()
                     .gap_2()
@@ -440,6 +490,7 @@ impl Architecture {
                     .child(layers)
                     .child(layout)
                     .child(components)
+                    .child(history)
                     .child(detail),
             );
         }
@@ -695,6 +746,7 @@ impl Architecture {
     }
 
     pub(super) fn toggle_views(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.discard_history_scrub(cx);
         if self.views_open {
             self.close_views(w, cx);
             return;

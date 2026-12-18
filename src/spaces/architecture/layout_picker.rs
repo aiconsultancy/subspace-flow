@@ -91,6 +91,7 @@ fn fit_layout_camera(state: &mut FlowState, focus: bool, reduce_motion: bool) {
 
 impl Architecture {
     pub(super) fn toggle_layout_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.discard_history_scrub(cx);
         if self.layout_open {
             self.cancel_layout_preview(window, cx);
             return;

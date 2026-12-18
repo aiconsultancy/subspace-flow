@@ -392,6 +392,7 @@ impl Architecture {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.discard_history_scrub(cx);
         if self.layout_open || self.layout_preview.is_some() {
             self.cancel_layout_preview(w, cx);
         }
@@ -443,6 +444,7 @@ impl Architecture {
                     })
                 };
                 let recent_owner = owner.clone();
+                let history_owner = owner.clone();
                 menu.item(switch("New drawing", Destination::New))
                     .item(switch("Open…", Destination::Picker))
                     .submenu("Open Recent", w, cx, move |mut menu, _, cx| {
@@ -505,6 +507,12 @@ impl Architecture {
                         s.pane = Pane::Source;
                         cx.notify();
                     }))
+                    .item(
+                        PopupMenuItem::new("Version history…  ⇧V").on_click(move |_, w, cx| {
+                            let owner = history_owner.clone();
+                            _ = owner.update(cx, |s, cx| s.toggle_history(w, cx));
+                        }),
+                    )
             },
         )
         .into_any_element()

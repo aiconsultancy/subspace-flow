@@ -424,6 +424,7 @@ fn layer_parent_chip(
 
 impl Architecture {
     pub(super) fn toggle_layers(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.discard_history_scrub(cx);
         if self.layout_open || self.layout_preview.is_some() {
             self.discard_layout_preview(cx);
         }

@@ -95,6 +95,61 @@ pub struct LayoutPreviewProbe {
     pub preset: gpui_flow::LayoutPreset,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryPreviewProbe {
+    pub snapshot_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "action", rename_all = "kebab-case")]
+#[allow(clippy::large_enum_variant)]
+pub enum HistoryAction {
+    Capture {
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        created_at: Option<u64>,
+    },
+    Rename {
+        snapshot_id: String,
+        label: String,
+    },
+    Delete {
+        snapshot_id: String,
+    },
+    Restore {
+        snapshot_id: String,
+    },
+    RecoverNode {
+        snapshot_id: String,
+        node_id: String,
+    },
+    RecoverEdge {
+        snapshot_id: String,
+        edge_id: String,
+    },
+    ApplySnapshot {
+        snapshot: gpui_flow::VersionSnapshot,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct HistoryActionResult {
+    pub scene_changed: bool,
+    pub created_snapshot_id: Option<String>,
+    pub recovered_nodes: Vec<String>,
+    pub recovered_edges: Vec<String>,
+    pub previous_snapshot: Option<gpui_flow::VersionSnapshot>,
+}
+
+fn unix_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FramePatch {
@@ -129,6 +184,7 @@ pub struct ComponentBinding {
 #[serde(deny_unknown_fields)]
 pub struct Layout {
     pub revision: String,
+    #[serde(default)]
     pub positions: HashMap<String, FlowPoint>,
     #[serde(default)]
     pub styles: HashMap<String, Appearance>,
@@ -203,6 +259,10 @@ pub struct Layout {
     #[serde(default)]
     pub layout_preview: Option<LayoutPreviewProbe>,
     #[serde(default)]
+    pub history_preview: Option<HistoryPreviewProbe>,
+    #[serde(default)]
+    pub history_action: Option<HistoryAction>,
+    #[serde(default)]
     pub presentation_frames: Option<Vec<gpui_flow::PresentationFrame>>,
     #[serde(default)]
     pub components: Option<Vec<gpui_flow::ComponentDef>>,
@@ -263,6 +323,8 @@ impl Layout {
             || self.bookmarks.is_some()
             || self.expanded_trunks.is_some()
             || self.layout_preview.is_some()
+            || self.history_preview.is_some()
+            || self.history_action.is_some()
             || self.presentation_frames.is_some()
             || self.components.is_some()
             || !self.component_bindings.is_empty()
@@ -847,6 +909,7 @@ impl Diagram {
         let presentation_frames = doc.presentation_frames;
         let components = doc.components;
         let design_system = doc.design_system;
+        let versions = doc.versions;
         let mut state = FlowState::new(doc.nodes, doc.edges);
         state.sync_boundary_collapse();
         state.viewport = doc.viewport;
@@ -858,6 +921,7 @@ impl Diagram {
         state.set_layout_constraints(doc.layout_constraints);
         state.presentation_frames = presentation_frames;
         state.set_components(components);
+        state.set_version_snapshots(versions);
         Ok(Self {
             board,
             state,
@@ -920,6 +984,7 @@ impl Diagram {
             "components":self.state.components,
             "pages":pages,"active_page":self.active_page,
             "trunks":Self::trunks_json(&self.state),
+            "versions":crate::web::scene::versions_json(self),
             "collaborators":self.state.collaborators})
     }
 
@@ -1929,7 +1994,7 @@ impl Diagram {
             || state
                 .nodes
                 .iter()
-                .any(|n| n.parent_id.as_deref().is_some_and(removing))
+                .any(|n| n.parent_id.as_deref().is_some_and(removing) && !removing(&n.id))
         {
             return Err("Cannot remove a connected node".into());
         }
@@ -1953,14 +2018,8 @@ impl Diagram {
             if locked {
                 return Err(format!("Layer {} is locked", n.id));
             }
-            if !browser_node(&n.id, kind(n))
-                || !(notes::editable(n) || ink::editable(n))
-                || !n.deletable
-                || n.parent_id.is_some()
-            {
-                return Err(
-                    "Only standalone browser shapes, notes and strokes can be removed".into(),
-                );
+            if !n.deletable {
+                return Err("Node cannot be deleted".into());
             }
             removed.push(index);
             if ink::editable(n) {
@@ -2838,6 +2897,7 @@ impl Diagram {
         let layout_constraints = graph.layout_constraints;
         let presentation_frames = graph.presentation_frames;
         let components = graph.components;
+        let versions = graph.versions;
         let viewport = graph.viewport;
         let nodes = graph.nodes;
         let edges = graph.edges;
@@ -2852,6 +2912,7 @@ impl Diagram {
         state.set_layout_constraints(layout_constraints);
         state.presentation_frames = presentation_frames;
         state.set_components(components);
+        state.set_version_snapshots(versions);
         Ok(())
     }
 
@@ -2875,6 +2936,7 @@ impl Diagram {
         let backup_constraints = self.state.layout_constraints.clone();
         let backup_presentation = self.state.presentation_frames.clone();
         let backup_components = self.state.components.clone();
+        let backup_versions = self.state.version_snapshots.clone();
         let result = (|| -> Result<(bool, Option<String>), String> {
             self.flush_active_page()?;
             match action {
@@ -3032,6 +3094,307 @@ impl Diagram {
             state.set_layout_constraints(backup_constraints);
             state.presentation_frames = backup_presentation;
             state.set_components(backup_components);
+            state.set_version_snapshots(backup_versions);
+        }
+        result
+    }
+
+    pub fn preview_history(
+        &self,
+        probe: &HistoryPreviewProbe,
+        name: &str,
+    ) -> Result<Value, String> {
+        if self.board != Board::Architecture {
+            return Err("Version history is only supported in Draw".into());
+        }
+        let snapshot = self
+            .state
+            .version_snapshots
+            .iter()
+            .find(|snapshot| snapshot.id == probe.snapshot_id)
+            .cloned()
+            .ok_or("Unknown version snapshot.")?;
+        let diff = self.state.diff_against_snapshot(&snapshot);
+        let diff_json = json!({
+            "snapshotId": diff.snapshot_id,
+            "nodes": diff.nodes.iter().map(|node| json!({
+                "id": node.id,
+                "label": node.label,
+                "nodeType": node.node_type,
+                "status": node.status,
+                "summary": node.summary,
+                "connectedEdges": node.connected_edges,
+            })).collect::<Vec<_>>(),
+            "edges": diff.edges.iter().map(|edge| json!({
+                "id": edge.id,
+                "source": edge.source,
+                "target": edge.target,
+                "label": edge.label,
+                "status": edge.status,
+                "summary": edge.summary,
+            })).collect::<Vec<_>>(),
+            "deletedNodes": diff.deleted_nodes,
+            "modifiedNodes": diff.modified_nodes,
+            "addedNodes": diff.added_nodes,
+            "unchangedNodes": diff.unchanged_nodes,
+            "deletedEdges": diff.deleted_edges,
+            "modifiedEdges": diff.modified_edges,
+            "addedEdges": diff.added_edges,
+            "styleChanged": diff.style_changed,
+            "paperChanged": diff.paper_changed,
+            "designSystemChanged": diff.design_system_changed,
+        });
+        let mut preview = Diagram {
+            board: self.board,
+            state: FlowState::new(self.state.nodes.clone(), self.state.edges.clone()),
+            assets: self.assets.clone(),
+            pages: self.pages.clone(),
+            active_page: self.active_page.clone(),
+            revision: self.revision.clone(),
+        };
+        {
+            let state = &mut preview.state;
+            state.viewport = self.state.viewport;
+            state.paper = self.state.paper;
+            state.style = self.state.style;
+            state.design_system = self.state.design_system.clone();
+            state.bookmarks = self.state.bookmarks.clone();
+            state.set_expanded_trunks(self.state.expanded_trunks.clone());
+            state.set_layout_constraints(self.state.layout_constraints.clone());
+            state.presentation_frames = self.state.presentation_frames.clone();
+            state.set_components(self.state.components.clone());
+            state.set_version_snapshots(self.state.version_snapshots.clone());
+            state.nodes = snapshot.nodes.clone();
+            state.edges = snapshot.edges.clone();
+            state.paper = snapshot.paper.unwrap_or_default();
+            state.style = snapshot.style;
+            state.design_system = snapshot.design_system.clone();
+            state.bookmarks = snapshot.bookmarks.clone();
+            state.set_expanded_trunks(snapshot.expanded_trunks.clone());
+            state.set_layout_constraints(snapshot.layout_constraints.clone());
+            state.presentation_frames = snapshot.presentation_frames.clone();
+            state.set_components(snapshot.components.clone());
+            state.rebuild_lookup();
+            state.sync_boundary_collapse();
+        }
+        let scene = crate::web::scene::describe(&preview, name);
+        Ok(json!({
+            "snapshotId": snapshot.id,
+            "label": snapshot.label,
+            "createdAt": snapshot.created_at,
+            "trigger": snapshot.trigger,
+            "diff": diff_json,
+            "scene": scene,
+        }))
+    }
+
+    pub fn apply_history_action(
+        &mut self,
+        action: HistoryAction,
+    ) -> Result<HistoryActionResult, String> {
+        if self.board != Board::Architecture {
+            return Err("Version history is only supported in Draw".into());
+        }
+        let backup_nodes = self.state.nodes.clone();
+        let backup_edges = self.state.edges.clone();
+        let backup_viewport = self.state.viewport;
+        let backup_paper = self.state.paper;
+        let backup_style = self.state.style;
+        let backup_design_system = self.state.design_system.clone();
+        let backup_bookmarks = self.state.bookmarks.clone();
+        let backup_trunks = self.state.expanded_trunks.clone();
+        let backup_constraints = self.state.layout_constraints.clone();
+        let backup_presentation = self.state.presentation_frames.clone();
+        let backup_components = self.state.components.clone();
+        let backup_snapshots = self.state.version_snapshots.clone();
+        let backup_diff = self.state.version_diff.clone();
+        let now = unix_now_secs();
+        let result = (|| -> Result<HistoryActionResult, String> {
+            let mut result = HistoryActionResult {
+                scene_changed: false,
+                created_snapshot_id: None,
+                recovered_nodes: Vec::new(),
+                recovered_edges: Vec::new(),
+                previous_snapshot: None,
+            };
+            match action {
+                HistoryAction::Capture { label, created_at } => {
+                    let snapshot = self.state.capture_version_snapshot(
+                        label.unwrap_or_default(),
+                        gpui_flow::SnapshotTrigger::Checkpoint,
+                        created_at.unwrap_or(now),
+                    );
+                    result.created_snapshot_id = Some(snapshot.id);
+                }
+                HistoryAction::Rename { snapshot_id, label } => {
+                    if !self
+                        .state
+                        .version_snapshots
+                        .iter()
+                        .any(|snapshot| snapshot.id == snapshot_id)
+                    {
+                        return Err("Unknown version snapshot.".into());
+                    }
+                    let trimmed = label.trim();
+                    if !gpui_flow::is_valid_snapshot_label(trimmed) {
+                        return Err("Invalid snapshot label.".into());
+                    }
+                    let unchanged = self
+                        .state
+                        .version_snapshots
+                        .iter()
+                        .find(|snapshot| snapshot.id == snapshot_id)
+                        .is_some_and(|snapshot| snapshot.label == trimmed);
+                    if !unchanged {
+                        self.state.rename_version_snapshot(&snapshot_id, trimmed);
+                    }
+                }
+                HistoryAction::Delete { snapshot_id } => {
+                    if !self.state.delete_version_snapshot(&snapshot_id) {
+                        return Err("Unknown version snapshot.".into());
+                    }
+                }
+                HistoryAction::Restore { snapshot_id } => {
+                    if !self
+                        .state
+                        .version_snapshots
+                        .iter()
+                        .any(|snapshot| snapshot.id == snapshot_id)
+                    {
+                        return Err("Unknown version snapshot.".into());
+                    }
+                    let previous = self.state.build_version_snapshot(
+                        "previous",
+                        "Previous state",
+                        gpui_flow::SnapshotTrigger::Auto,
+                        now,
+                    );
+                    result.scene_changed = self.state.restore_version_snapshot(&snapshot_id);
+                    result.previous_snapshot = Some(previous);
+                }
+                HistoryAction::RecoverNode {
+                    snapshot_id,
+                    node_id,
+                } => {
+                    let snapshot = self
+                        .state
+                        .version_snapshots
+                        .iter()
+                        .find(|snapshot| snapshot.id == snapshot_id)
+                        .cloned()
+                        .ok_or("Unknown version snapshot.")?;
+                    if !snapshot
+                        .nodes
+                        .iter()
+                        .any(|node| node.id.as_ref() == node_id.as_str())
+                    {
+                        return Err("Unknown node in version snapshot.".into());
+                    }
+                    let previous = self.state.build_version_snapshot(
+                        "previous",
+                        "Previous state",
+                        gpui_flow::SnapshotTrigger::Auto,
+                        now,
+                    );
+                    let outcome = self
+                        .state
+                        .recover_node_from_snapshot(&snapshot_id, &node_id.clone().into())
+                        .ok_or("Could not recover node.")?;
+                    result.recovered_nodes = outcome
+                        .recovered_nodes
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect();
+                    result.recovered_edges = outcome
+                        .recovered_edges
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect();
+                    result.scene_changed =
+                        !result.recovered_nodes.is_empty() || !result.recovered_edges.is_empty();
+                    result.previous_snapshot = Some(previous);
+                }
+                HistoryAction::RecoverEdge {
+                    snapshot_id,
+                    edge_id,
+                } => {
+                    let snapshot = self
+                        .state
+                        .version_snapshots
+                        .iter()
+                        .find(|snapshot| snapshot.id == snapshot_id)
+                        .cloned()
+                        .ok_or("Unknown version snapshot.")?;
+                    let snap_edge = snapshot
+                        .edges
+                        .iter()
+                        .find(|edge| edge.id.as_ref() == edge_id.as_str())
+                        .cloned()
+                        .ok_or("Unknown edge in version snapshot.")?;
+                    for endpoint in [&snap_edge.source, &snap_edge.target] {
+                        let live = self.state.nodes.iter().any(|node| node.id == *endpoint);
+                        let in_snapshot = snapshot.nodes.iter().any(|node| node.id == *endpoint);
+                        if !live && !in_snapshot {
+                            return Err("Edge endpoint is unavailable.".into());
+                        }
+                    }
+                    let previous = self.state.build_version_snapshot(
+                        "previous",
+                        "Previous state",
+                        gpui_flow::SnapshotTrigger::Auto,
+                        now,
+                    );
+                    let outcome = self
+                        .state
+                        .recover_edge_from_snapshot(&snapshot_id, &edge_id.clone().into())
+                        .ok_or("Could not recover edge.")?;
+                    result.recovered_nodes = outcome
+                        .recovered_nodes
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect();
+                    result.recovered_edges = outcome
+                        .recovered_edges
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect();
+                    result.scene_changed =
+                        !result.recovered_nodes.is_empty() || !result.recovered_edges.is_empty();
+                    result.previous_snapshot = Some(previous);
+                }
+                HistoryAction::ApplySnapshot { snapshot } => {
+                    if !snapshot.is_valid() {
+                        return Err("Invalid version snapshot.".into());
+                    }
+                    let previous = self.state.build_version_snapshot(
+                        "previous",
+                        "Previous state",
+                        gpui_flow::SnapshotTrigger::Auto,
+                        now,
+                    );
+                    result.scene_changed = self.state.apply_raw_snapshot(&snapshot);
+                    result.previous_snapshot = Some(previous);
+                }
+            }
+            Ok(result)
+        })();
+        if result.is_err() {
+            let state = &mut self.state;
+            state.nodes = backup_nodes;
+            state.edges = backup_edges;
+            state.viewport = backup_viewport;
+            state.paper = backup_paper;
+            state.style = backup_style;
+            state.design_system = backup_design_system;
+            state.bookmarks = backup_bookmarks;
+            state.set_expanded_trunks(backup_trunks);
+            state.set_layout_constraints(backup_constraints);
+            state.presentation_frames = backup_presentation;
+            state.set_components(backup_components);
+            state.set_version_snapshots(backup_snapshots);
+            state.set_version_diff(backup_diff);
+            state.rebuild_lookup();
+            state.sync_boundary_collapse();
         }
         result
     }

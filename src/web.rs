@@ -17,7 +17,7 @@ use std::{
     path::PathBuf,
     process::ExitCode,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub fn launch() -> ExitCode {
@@ -104,6 +104,13 @@ fn error(status: u16, message: &str) -> Reply {
     json_reply(status, json!({"error":message}))
 }
 
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 impl Server {
     async fn respond(self, req: Request<Incoming>) -> Result<Reply, Infallible> {
         let headers = req.headers();
@@ -150,6 +157,12 @@ impl Server {
                 if save && layout.generate_presentation == Some(true) {
                     return Ok(error(400, "Generate presentation is a preview-only probe"));
                 }
+                if save && layout.history_preview.is_some() {
+                    return Ok(error(400, "History preview is a preview-only probe"));
+                }
+                if !save && layout.history_action.is_some() {
+                    return Ok(error(400, "History actions require saving"));
+                }
                 self.document(if save {
                     Operation::Save(layout)
                 } else {
@@ -185,6 +198,9 @@ impl Server {
         if !save && layout.page_action.is_some() {
             return Err("Page actions require saving".into());
         }
+        if !save && layout.history_action.is_some() {
+            return Err("History actions require saving".into());
+        }
         let insert = layout.insert.take();
         let erase = layout.erase.clone();
         let probes = usize::from(insert.is_some())
@@ -194,6 +210,7 @@ impl Server {
             + usize::from(layout.pick_edge.is_some())
             + usize::from(layout.drag_label.is_some())
             + usize::from(layout.layout_preview.is_some())
+            + usize::from(layout.history_preview.is_some())
             + usize::from(layout.generate_presentation == Some(true));
         if probes > 1
             || (save && probes != 0)
@@ -272,12 +289,16 @@ impl Server {
             || has_semantic_roles;
         let page_action = layout.page_action.take();
         let layout_preview = layout.layout_preview.take();
+        let history_preview = layout.history_preview.take();
+        let history_action = layout.history_action.take();
         let generate_presentation = layout.generate_presentation.take() == Some(true);
         let style_requested = layout.style.is_some();
         let has_layout_edits = layout.has_edits();
-        let preview_only = layout_preview.is_some() && !has_layout_edits;
+        let preview_only =
+            (layout_preview.is_some() || history_preview.is_some()) && !has_layout_edits;
         let mut painted = if preview_only
-            || ((page_action.is_some() || generate_presentation) && !has_layout_edits)
+            || ((page_action.is_some() || generate_presentation || history_action.is_some())
+                && !has_layout_edits)
         {
             Vec::new()
         } else {
@@ -326,6 +347,45 @@ impl Server {
             }
             painted.sort_unstable();
             painted.dedup();
+        }
+        if let Some(probe) = history_preview {
+            let preview = diagram.preview_history(&probe, &name)?;
+            return Ok(json_reply(
+                200,
+                json!({"revision": diagram.revision, "historyPreview": preview}),
+            ));
+        }
+        if let Some(action) = history_action {
+            let result = diagram.apply_history_action(action)?;
+            let revision = {
+                let mut history = self
+                    .history
+                    .lock()
+                    .map_err(|_| "Connector history unavailable")?;
+                let revision = diagram.save(&self.path)?;
+                if history.revision != diagram.revision {
+                    history.removed.clear();
+                }
+                diagram.revision = revision.clone();
+                history.revision = revision.clone();
+                if result.scene_changed {
+                    history.removed.clear();
+                }
+                revision
+            };
+            let scene_changed = result.scene_changed || has_layout_edits;
+            let mut response = json!({
+                "revision": revision,
+                "versions": scene::versions_json(&diagram),
+                "createdSnapshotId": result.created_snapshot_id,
+                "recoveredNodes": result.recovered_nodes,
+                "recoveredEdges": result.recovered_edges,
+                "previousSnapshot": result.previous_snapshot,
+            });
+            if scene_changed {
+                response["scene"] = scene::describe(&diagram, &name);
+            }
+            return Ok(json_reply(200, response));
         }
         let mut layout_preview_response = None;
         if let Some(probe) = layout_preview {
@@ -381,6 +441,12 @@ impl Server {
         };
         let arrow = probe.map(|p| diagram.preview_arrow(p)).transpose()?;
         let revision = if save {
+            if diagram.board == Board::Architecture
+                && has_layout_edits
+                && !diagram.state.version_snapshots.is_empty()
+            {
+                diagram.state.record_save_snapshot("Saved", unix_now_secs());
+            }
             let mut history = self
                 .history
                 .lock()
@@ -463,6 +529,9 @@ impl Server {
             if switched {
                 response["scene"] = scene::describe(&diagram, &name);
             }
+        }
+        if save && diagram.board == Board::Architecture {
+            response["versions"] = scene::versions_json(&diagram);
         }
         Ok(json_reply(200, response))
     }
@@ -1938,5 +2007,272 @@ mod tests {
             .apply(Operation::Preview(layout))
             .unwrap_err();
         assert_eq!(error, "Design systems require a Draw document");
+    }
+
+    #[test]
+    fn version_history_capture_preview_diff_recover_restore_undo_and_non_draw_rejection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history-web.json");
+        let mut a = card("web-a", "Orders", "rectangle");
+        a.position = FlowPoint::new(0., 0.);
+        let mut b = card("web-b", "Fraud check?", "diamond");
+        b.position = FlowPoint::new(260., 0.);
+        let mut c = card("web-c", "Manual Review", "rectangle");
+        c.position = FlowPoint::new(520., 0.);
+        let state = FlowState::new(
+            vec![a, b, c],
+            vec![
+                FlowEdge::new("ab", "web-a", "web-b"),
+                FlowEdge::new("bc", "web-b", "web-c"),
+            ],
+        );
+        let original = Drawing::snapshot(&state, &Library::new()).encode().unwrap();
+        std::fs::write(&path, &original).unwrap();
+        let server = Server {
+            host: String::new(),
+            board: Board::Architecture,
+            path: path.clone(),
+            history: Default::default(),
+        };
+        let load = || Diagram::load(Board::Architecture, &path).unwrap();
+        let edit = |mut body: Value| {
+            body["revision"] = json!(load().revision);
+            body["positions"] = json!({});
+            serde_json::from_value::<Layout>(body).unwrap()
+        };
+        let save = |body| server.clone().apply(Operation::Save(edit(body))).unwrap();
+        let preview = |body| {
+            server
+                .clone()
+                .apply(Operation::Preview(edit(body)))
+                .unwrap()
+        };
+
+        let captured = reply_json(save(json!({
+            "history_action": {"action": "capture", "label": "Initial", "created_at": 100}
+        })));
+        assert_eq!(captured["createdSnapshotId"], json!("snap-1"));
+        assert_eq!(captured["versions"].as_array().unwrap().len(), 1);
+        assert_eq!(captured["versions"][0]["label"], json!("Initial"));
+        assert_eq!(captured["versions"][0]["trigger"], json!("checkpoint"));
+        assert_eq!(captured["versions"][0]["nodeCount"], json!(3));
+        assert_eq!(captured["versions"][0]["edgeCount"], json!(2));
+        assert_eq!(
+            captured["versions"][0]["designSystemPreset"],
+            json!("default")
+        );
+
+        let captured_second = reply_json(save(json!({
+            "history_action": {"action": "capture", "label": "Second"}
+        })));
+        assert_eq!(captured_second["createdSnapshotId"], json!("snap-2"));
+        let renamed = reply_json(save(json!({
+            "history_action": {"action": "rename", "snapshot_id": "snap-1", "label": "Before edits"}
+        })));
+        assert_eq!(renamed["versions"][0]["label"], json!("Before edits"));
+        let deleted = reply_json(save(json!({
+            "history_action": {"action": "delete", "snapshot_id": "snap-2"}
+        })));
+        assert_eq!(deleted["versions"].as_array().unwrap().len(), 1);
+        assert_eq!(deleted["versions"][0]["id"], json!("snap-1"));
+
+        // Edit live drawing: remove the fraud-check node and rename the manual review node.
+        save(json!({
+            "remove_nodes": ["web-b"],
+            "remove_edges": ["ab", "bc"],
+            "labels": {"web-c": {"text": "Manual Review Updated"}}
+        }));
+        let edited = load();
+        assert_eq!(edited.state.nodes.len(), 2);
+        assert!(
+            edited
+                .state
+                .nodes
+                .iter()
+                .all(|node| node.id.as_ref() != "web-b")
+        );
+        let bytes_before_preview = std::fs::read(&path).unwrap();
+        let preview_reply = reply_json(preview(json!({
+            "history_preview": {"snapshot_id": "snap-1"}
+        })));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes_before_preview);
+        let history_preview = &preview_reply["historyPreview"];
+        assert_eq!(history_preview["snapshotId"], json!("snap-1"));
+        assert_eq!(history_preview["label"], json!("Before edits"));
+        assert_eq!(history_preview["createdAt"], json!(100));
+        assert_eq!(history_preview["trigger"], json!("checkpoint"));
+        let diff = &history_preview["diff"];
+        assert_eq!(diff["snapshotId"], json!("snap-1"));
+        assert_eq!(diff["deletedNodes"], json!(1));
+        assert_eq!(diff["modifiedNodes"], json!(1));
+        assert_eq!(diff["addedNodes"], json!(0));
+        assert_eq!(diff["deletedEdges"], json!(2));
+        assert_eq!(diff["modifiedEdges"], json!(0));
+        assert_eq!(diff["addedEdges"], json!(0));
+        let deleted_node = diff["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["id"] == json!("web-b"))
+            .unwrap();
+        assert_eq!(deleted_node["status"], json!("deleted"));
+        assert_eq!(deleted_node["connectedEdges"], json!(2));
+        let modified_node = diff["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["id"] == json!("web-c"))
+            .unwrap();
+        assert_eq!(modified_node["status"], json!("modified"));
+        let preview_scene = &history_preview["scene"];
+        let preview_nodes = preview_scene["nodes"].as_array().unwrap();
+        assert_eq!(preview_nodes.len(), 3);
+        assert!(
+            preview_nodes
+                .iter()
+                .any(|node| node["id"] == json!("web-b"))
+        );
+        assert_eq!(preview_scene["versions"][0]["label"], json!("Before edits"));
+        assert_eq!(
+            preview_scene["maxVersions"],
+            json!(gpui_flow::MAX_VERSION_SNAPSHOTS)
+        );
+
+        let recovered = reply_json(save(json!({
+            "history_action": {"action": "recover-node", "snapshot_id": "snap-1", "node_id": "web-b"}
+        })));
+        assert_eq!(recovered["recoveredNodes"], json!(["web-b"]));
+        let recovered_edges = recovered["recoveredEdges"].as_array().unwrap();
+        assert_eq!(recovered_edges.len(), 2);
+        assert!(recovered["scene"].is_object());
+        assert_eq!(recovered["scene"]["nodes"].as_array().unwrap().len(), 3);
+        let previous_snapshot = recovered["previousSnapshot"].clone();
+        assert_eq!(previous_snapshot["id"], json!("previous"));
+        assert!(
+            previous_snapshot["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|node| node["id"] != json!("web-b"))
+        );
+        let recovered_reload = load();
+        assert_eq!(recovered_reload.state.nodes.len(), 3);
+        assert_eq!(recovered_reload.state.edges.len(), 2);
+        assert!(
+            recovered_reload
+                .state
+                .nodes
+                .iter()
+                .find(|node| node.id.as_ref() == "web-c")
+                .is_some_and(|node| node.label == "Manual Review Updated")
+        );
+
+        let undone = reply_json(save(json!({
+            "history_action": {"action": "apply-snapshot", "snapshot": previous_snapshot}
+        })));
+        assert!(undone["scene"].is_object());
+        assert_eq!(undone["scene"]["nodes"].as_array().unwrap().len(), 2);
+        let undone_reload = load();
+        assert_eq!(undone_reload.state.nodes.len(), 2);
+        assert!(
+            undone_reload
+                .state
+                .nodes
+                .iter()
+                .all(|node| node.id.as_ref() != "web-b")
+        );
+
+        let restored = reply_json(save(json!({
+            "history_action": {"action": "restore", "snapshot_id": "snap-1"}
+        })));
+        assert!(restored["scene"].is_object());
+        assert!(restored["previousSnapshot"].is_object());
+        let restored_reload = load();
+        assert_eq!(restored_reload.state.nodes.len(), 3);
+        assert_eq!(restored_reload.state.edges.len(), 2);
+        assert!(
+            restored_reload
+                .state
+                .nodes
+                .iter()
+                .find(|node| node.id.as_ref() == "web-c")
+                .is_some_and(|node| node.label == "Manual Review")
+        );
+        assert_eq!(restored_reload.state.version_snapshots.len(), 2);
+        assert!(
+            restored_reload
+                .state
+                .version_snapshots
+                .iter()
+                .any(|snapshot| snapshot.id == "snap-1" && snapshot.label == "Before edits")
+        );
+        assert!(
+            restored_reload
+                .state
+                .version_snapshots
+                .iter()
+                .any(|snapshot| snapshot.trigger == gpui_flow::SnapshotTrigger::Save)
+        );
+        let final_bytes = std::fs::read(&path).unwrap();
+        let reopened = Diagram::load(Board::Architecture, &path).unwrap();
+        assert_eq!(reopened.state.nodes.len(), 3);
+        assert!(
+            reopened
+                .state
+                .version_snapshots
+                .iter()
+                .any(|snapshot| snapshot.id == "snap-1")
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), final_bytes);
+
+        // History preview is rejected on save, history action is rejected on preview.
+        let preview_on_save = server
+            .clone()
+            .apply(Operation::Save(edit(json!({
+                "history_preview": {"snapshot_id": "snap-1"}
+            }))))
+            .unwrap_err();
+        assert!(preview_on_save.contains("probe"));
+        let action_on_preview = server
+            .clone()
+            .apply(Operation::Preview(edit(json!({
+                "history_action": {"action": "capture", "label": "Nope"}
+            }))))
+            .unwrap_err();
+        assert_eq!(action_on_preview, "History actions require saving");
+
+        // Non-Draw boards reject history actions and previews.
+        let builder_dir = tempfile::tempdir().unwrap();
+        let builder_path = builder_dir.path().join("builder-history.json");
+        let document =
+            crate::spaces::builder::document::Document::new(vec![], vec![], Default::default());
+        std::fs::write(&builder_path, document.encode().unwrap()).unwrap();
+        let builder_revision = Diagram::load(Board::Builder, &builder_path)
+            .unwrap()
+            .revision;
+        let builder_server = Server {
+            host: String::new(),
+            board: Board::Builder,
+            path: builder_path,
+            history: Default::default(),
+        };
+        let builder_edit = |mut body: Value| {
+            body["revision"] = json!(builder_revision);
+            body["positions"] = json!({});
+            serde_json::from_value::<Layout>(body).unwrap()
+        };
+        let error = builder_server
+            .clone()
+            .apply(Operation::Save(builder_edit(json!({
+                "history_action": {"action": "capture", "label": "Nope"}
+            }))))
+            .unwrap_err();
+        assert_eq!(error, "Version history is only supported in Draw");
+        let error = builder_server
+            .apply(Operation::Preview(builder_edit(json!({
+                "history_preview": {"snapshot_id": "snap-1"}
+            }))))
+            .unwrap_err();
+        assert_eq!(error, "Version history is only supported in Draw");
     }
 }

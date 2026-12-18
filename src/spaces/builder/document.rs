@@ -58,6 +58,8 @@ pub(crate) struct Document {
     pub presentation_frames: Vec<gpui_flow::PresentationFrame>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<gpui_flow::ComponentDef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub versions: Vec<gpui_flow::VersionSnapshot>,
 }
 
 impl Document {
@@ -80,6 +82,7 @@ impl Document {
             layout_constraints: Vec::new(),
             presentation_frames: Vec::new(),
             components: Vec::new(),
+            versions: Vec::new(),
         }
     }
 
@@ -127,6 +130,11 @@ impl Document {
 
     pub fn with_components(mut self, components: Vec<gpui_flow::ComponentDef>) -> Self {
         self.components = components;
+        self
+    }
+
+    pub fn with_versions(mut self, versions: Vec<gpui_flow::VersionSnapshot>) -> Self {
+        self.versions = versions;
         self
     }
 
@@ -341,6 +349,21 @@ impl Document {
                 constraint.kind,
             )) {
                 return Err("Layout constraints must be unique".into());
+            }
+        }
+        if self.versions.len() > gpui_flow::MAX_VERSION_SNAPSHOTS {
+            return Err(format!(
+                "At most {} version snapshots are allowed",
+                gpui_flow::MAX_VERSION_SNAPSHOTS
+            ));
+        }
+        let mut version_ids = HashSet::new();
+        for snapshot in &self.versions {
+            if !snapshot.is_valid() {
+                return Err("Version snapshot is invalid".into());
+            }
+            if !version_ids.insert(snapshot.id.as_str()) {
+                return Err("Version snapshot IDs must be unique".into());
             }
         }
         if self.presentation_frames.len() > gpui_flow::MAX_PRESENTATION_FRAMES {
@@ -1160,6 +1183,46 @@ id"
             .encode()
             .is_err()
         );
+    }
+
+    #[test]
+    fn version_snapshots_round_trip_omit_when_empty_and_reject_invalid_entries() {
+        let nodes = vec![FlowNode::new("a", 0., 0.), FlowNode::new("b", 200., 0.)];
+        let edges = vec![FlowEdge::new("e", "a", "b")];
+        let default = Document::new(nodes.clone(), edges.clone(), Viewport::default());
+        let default_json = String::from_utf8(default.encode().unwrap()).unwrap();
+        assert!(!default_json.contains("versions"));
+        let mut state = gpui_flow::FlowState::new(nodes.clone(), edges.clone());
+        let snapshot = state.capture_version_snapshot(
+            "Checkpoint",
+            gpui_flow::SnapshotTrigger::Checkpoint,
+            12,
+        );
+        let document = Document::new(nodes.clone(), edges.clone(), Viewport::default())
+            .with_versions(vec![snapshot.clone()]);
+        let bytes = document.encode().unwrap();
+        let restored = Document::decode(&bytes).unwrap();
+        assert_eq!(restored.versions, vec![snapshot.clone()]);
+        assert_eq!(restored.versions[0].label, "Checkpoint");
+
+        let duplicate = Document::new(nodes.clone(), edges.clone(), Viewport::default())
+            .with_versions(vec![snapshot.clone(), snapshot.clone()]);
+        assert!(duplicate.encode().is_err());
+
+        let mut invalid = snapshot.clone();
+        invalid.label = "Bad	label".into();
+        let invalid = Document::new(nodes.clone(), edges.clone(), Viewport::default())
+            .with_versions(vec![invalid]);
+        assert!(invalid.encode().is_err());
+
+        let mut too_many = Vec::new();
+        for index in 0..=gpui_flow::MAX_VERSION_SNAPSHOTS {
+            let mut item = snapshot.clone();
+            item.id = format!("snap-{index}");
+            too_many.push(item);
+        }
+        let too_many = Document::new(nodes, edges, Viewport::default()).with_versions(too_many);
+        assert!(too_many.encode().is_err());
     }
 
     #[test]

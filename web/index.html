@@ -35,6 +35,109 @@
       </svg>
       <span>Find</span>
     </button>
+    <div id="history-wrap" hidden>
+      <button
+        id="history-btn"
+        type="button"
+        title="Version history and object recovery (Shift+V)"
+        aria-haspopup="true"
+        aria-expanded="false"
+        aria-controls="history-menu"
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+          <path d="M3 3v5h5" />
+          <path d="M12 7v5l3 2" />
+        </svg>
+        <span>History</span>
+        <span id="history-count" class="history-count" hidden>0</span>
+      </button>
+      <div
+        id="history-menu"
+        hidden
+        role="dialog"
+        aria-label="Version history and object recovery"
+      >
+        <div class="history-head">
+          <div class="history-title-wrap">
+            <span class="history-title">Version history</span>
+            <span id="history-badge" class="history-badge">Live</span>
+          </div>
+          <button
+            type="button"
+            id="history-close"
+            class="history-close"
+            aria-label="Close version history"
+          >
+            &times;
+          </button>
+        </div>
+        <form id="history-capture-form" class="history-capture">
+          <input
+            id="history-label-input"
+            type="text"
+            maxlength="80"
+            placeholder="Checkpoint name (optional)..."
+            aria-label="Checkpoint name"
+          />
+          <button type="submit" id="history-capture-btn">+ Checkpoint</button>
+        </form>
+        <div id="history-scrubber" class="history-scrubber" hidden>
+          <div class="history-scrub-nav">
+            <button
+              type="button"
+              id="history-prev"
+              title="Previous version ([)"
+              aria-label="Previous version"
+            >
+              &larr;
+            </button>
+            <input
+              type="range"
+              id="history-range"
+              min="0"
+              max="0"
+              step="1"
+              value="0"
+              aria-label="Scrub version timeline"
+            />
+            <button
+              type="button"
+              id="history-next"
+              title="Next version (])"
+              aria-label="Next version"
+            >
+              &rarr;
+            </button>
+          </div>
+          <div
+            id="history-stops"
+            class="history-stops"
+            role="group"
+            aria-label="Version milestones"
+          ></div>
+        </div>
+        <div id="history-meta" class="history-meta" hidden></div>
+        <div id="history-actions" class="history-actions" hidden>
+          <button type="button" id="history-restore" class="primary">
+            Restore version
+          </button>
+          <button type="button" id="history-live">Back to Now</button>
+        </div>
+        <div id="history-diff-section" class="history-diff-section" hidden>
+          <div class="history-diff-head">
+            <span>Objects to recover</span>
+            <span id="history-diff-counts" class="history-diff-counts"></span>
+          </div>
+          <div id="history-diff-list" class="history-diff-list"></div>
+        </div>
+        <div id="history-empty" class="history-empty">
+          Capture a checkpoint to scrub versions visually and recover individual
+          deleted or modified objects.
+        </div>
+        <p id="history-note" class="history-note" hidden></p>
+      </div>
+    </div>
     <div id="style-wrap" hidden>
       <button
         type="button"

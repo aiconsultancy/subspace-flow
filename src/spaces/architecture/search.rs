@@ -762,6 +762,7 @@ fn find_icon_button(
 
 impl Architecture {
     pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.discard_history_scrub(cx);
         self.slash = None;
         self.views_open = false;
         self.components_open = false;
@@ -795,6 +796,7 @@ impl Architecture {
             cx.notify();
             return;
         }
+        self.discard_history_scrub(cx);
         self.slash = None;
         self.views_open = false;
         self.components_open = false;

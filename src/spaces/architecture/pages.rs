@@ -99,6 +99,9 @@ impl Architecture {
             return;
         }
         self.commit_label(cx);
+        self.discard_history_scrub(cx);
+        self.history_open = false;
+        self.history_renaming = None;
         self.stop_presentation_mode(None, cx);
         self.present_open = false;
         self.editing_slide_id = None;
@@ -247,6 +250,7 @@ impl Architecture {
         let layout_constraints = graph.layout_constraints;
         let presentation_frames = graph.presentation_frames;
         let components = graph.components;
+        let versions = graph.versions;
         let viewport = graph.viewport;
         let nodes = graph.nodes;
         let edges = graph.edges;
@@ -262,6 +266,7 @@ impl Architecture {
             state.set_layout_constraints(layout_constraints);
             state.presentation_frames = presentation_frames;
             state.set_components(components);
+            state.set_version_snapshots(versions);
             if let Some(history) = history {
                 state.restore_page_history(history);
             }
@@ -284,6 +289,9 @@ impl Architecture {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        self.discard_history_scrub(cx);
+        self.history_open = false;
+        self.history_renaming = None;
         let name = name.trim().to_owned();
         if !gpui_flow::is_valid_page_name(&name) {
             self.toast = format!(
@@ -555,6 +563,7 @@ impl Architecture {
     }
 
     pub(super) fn toggle_pages(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.discard_history_scrub(cx);
         if self.pages_open {
             self.close_pages(w, cx);
             return;
