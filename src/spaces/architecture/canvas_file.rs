@@ -235,6 +235,80 @@ mod tests {
     }
 
     #[test]
+    fn design_system_changes_mark_dirty_undo_clears_dirty_and_saving_resets_saved_design_system() {
+        let mut state = FlowState::new(vec![card("a", "Review", "rectangle")], vec![]);
+        let lib = Library::new();
+        let mut session = Session::default();
+        let file = || File {
+            path: "Design system review.json".into(),
+            revision: "saved".into(),
+        };
+        session.saved(file(), Drawing::snapshot(&state, &lib).graph);
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert!(session.saved_design_system.is_default());
+
+        assert!(state.set_design_system_preset(gpui_flow::DesignSystemPreset::CloudNeon));
+        session.refresh(&state);
+        assert!(session.dirty);
+        assert!(session.saved_design_system.is_default());
+        assert_eq!(
+            state.design_system.preset,
+            gpui_flow::DesignSystemPreset::CloudNeon
+        );
+
+        assert!(state.undo());
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert!(state.design_system.is_default());
+
+        assert!(state.set_design_system_preset(gpui_flow::DesignSystemPreset::PrintMono));
+        assert!(state.set_nodes_semantic_role(&["a".into()], Some(gpui_flow::SemanticRole::Risk)));
+        let saved = Drawing::snapshot(&state, &lib);
+        assert_eq!(
+            saved.graph.design_system.preset,
+            gpui_flow::DesignSystemPreset::PrintMono
+        );
+        assert_eq!(
+            saved.graph.nodes[0].semantic_role,
+            Some(gpui_flow::SemanticRole::Risk)
+        );
+        let encoded = saved.encode().unwrap();
+        session.saved(file(), saved.graph);
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert_eq!(
+            session.saved_design_system.preset,
+            gpui_flow::DesignSystemPreset::PrintMono
+        );
+
+        let (document, _) = Drawing::decode(encoded.as_bytes()).unwrap();
+        assert_eq!(
+            document.design_system.preset,
+            gpui_flow::DesignSystemPreset::PrintMono
+        );
+        assert_eq!(
+            document.nodes[0].semantic_role,
+            Some(gpui_flow::SemanticRole::Risk)
+        );
+        let mut reopened = FlowState::new(vec![], vec![]);
+        reopened.open_document(
+            document.nodes.clone(),
+            document.edges.clone(),
+            document.viewport,
+        );
+        reopened.design_system = document.design_system;
+        assert_eq!(
+            reopened.design_system.preset,
+            gpui_flow::DesignSystemPreset::PrintMono
+        );
+        assert_eq!(
+            reopened.nodes[0].semantic_role,
+            Some(gpui_flow::SemanticRole::Risk)
+        );
+    }
+
+    #[test]
     fn bookmark_changes_mark_dirty_undo_clears_dirty_and_saving_resets_saved_bookmarks() {
         let mut state = FlowState::new(vec![card("a", "Review", "rectangle")], vec![]);
         let lib = Library::new();
@@ -776,6 +850,7 @@ pub(super) struct Session {
     saved_edges: Vec<FlowEdge>,
     saved_paper: gpui_flow::Paper,
     saved_style: gpui_flow::VisualStyle,
+    saved_design_system: gpui_flow::DesignSystem,
     saved_bookmarks: Vec<gpui_flow::ViewportBookmark>,
     saved_expanded_trunks: Vec<String>,
     saved_layout_constraints: Vec<gpui_flow::LayoutConstraint>,
@@ -798,6 +873,7 @@ impl Default for Session {
             saved_edges: Vec::new(),
             saved_paper: gpui_flow::Paper::default(),
             saved_style: gpui_flow::VisualStyle::Clean,
+            saved_design_system: gpui_flow::DesignSystem::default(),
             saved_bookmarks: Vec::new(),
             saved_expanded_trunks: Vec::new(),
             saved_layout_constraints: Vec::new(),
@@ -871,6 +947,7 @@ fn edges_match(saved: &[FlowEdge], live: &[FlowEdge]) -> bool {
 fn document_matches(live: &document::Document, saved: &document::Document) -> bool {
     live.paper == saved.paper
         && live.style == saved.style
+        && live.design_system == saved.design_system
         && live.bookmarks == saved.bookmarks
         && live.expanded_trunks == saved.expanded_trunks
         && live.layout_constraints == saved.layout_constraints
@@ -883,6 +960,7 @@ fn document_matches(live: &document::Document, saved: &document::Document) -> bo
 fn state_matches(state: &FlowState, nodes: &[FlowNode], saved: &document::Document) -> bool {
     saved.paper.unwrap_or_default() == state.paper
         && saved.style == state.style
+        && saved.design_system == state.design_system
         && saved.bookmarks == state.bookmarks
         && saved.expanded_trunks == state.expanded_trunks
         && saved.layout_constraints == state.layout_constraints
@@ -986,6 +1064,7 @@ impl Session {
         self.saved_edges = graph.edges.clone();
         self.saved_paper = graph.paper.unwrap_or_default();
         self.saved_style = graph.style;
+        self.saved_design_system = graph.design_system.clone();
         self.saved_bookmarks = graph.bookmarks.clone();
         self.saved_expanded_trunks = graph.expanded_trunks.clone();
         self.saved_layout_constraints = graph.layout_constraints.clone();
@@ -1231,6 +1310,8 @@ impl Architecture {
         self.renaming_page = None;
         self.components_open = false;
         self.component_renaming = None;
+        self.design_system_open = false;
+        self.ds_status = None;
         self.clear_find_state(cx);
         self.clear_layers_state(cx);
         self.library.borrow_mut().extend(assets);
@@ -1261,6 +1342,7 @@ impl Architecture {
         self.breadcrumbs = vec![active_page_id.clone()];
         let paper = graph.paper.unwrap_or_default();
         let style = graph.style;
+        let design_system = graph.design_system.clone();
         let bookmarks = graph.bookmarks;
         let expanded_trunks = graph.expanded_trunks;
         let layout_constraints = graph.layout_constraints;
@@ -1271,6 +1353,7 @@ impl Architecture {
             st.sync_boundary_collapse();
             st.paper = paper;
             st.style = style;
+            st.design_system = design_system;
             st.bookmarks = bookmarks;
             st.set_expanded_trunks(expanded_trunks);
             st.set_layout_constraints(layout_constraints.clone());

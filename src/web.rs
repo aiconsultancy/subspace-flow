@@ -242,6 +242,9 @@ impl Server {
             }
         }
         let has_components = layout.components.is_some() || !layout.component_bindings.is_empty();
+        let design_system_changed = layout.design_system.is_some();
+        let has_semantic_roles = !layout.semantic_roles.is_empty();
+        let semantic_role_ids: Vec<String> = layout.semantic_roles.keys().cloned().collect();
         let bound_node_ids: Vec<String> = layout.component_bindings.keys().cloned().collect();
         let component_edit = has_components || layout.edits_component_node(&diagram.state);
         let previous_instance_ids: Vec<String> = diagram
@@ -264,7 +267,9 @@ impl Server {
             || !layout.link_pages.is_empty()
             || layout.layout_constraints.is_some()
             || has_components
-            || component_edit;
+            || component_edit
+            || design_system_changed
+            || has_semantic_roles;
         let page_action = layout.page_action.take();
         let layout_preview = layout.layout_preview.take();
         let generate_presentation = layout.generate_presentation.take() == Some(true);
@@ -302,12 +307,25 @@ impl Server {
             }
             page_action_result = Some((switched, created));
         }
-        if style_requested
-            && !page_action_result
-                .as_ref()
-                .is_some_and(|(switched, _)| *switched)
-        {
+        let page_switched = page_action_result
+            .as_ref()
+            .is_some_and(|(switched, _)| *switched);
+        if (style_requested || design_system_changed) && !page_switched {
             painted = (0..diagram.state.nodes.len()).collect();
+        }
+        if has_semantic_roles && !page_switched {
+            for id in &semantic_role_ids {
+                if let Some(index) = diagram
+                    .state
+                    .nodes
+                    .iter()
+                    .position(|node| node.id.as_ref() == id.as_str())
+                {
+                    painted.push(index);
+                }
+            }
+            painted.sort_unstable();
+            painted.dedup();
         }
         let mut layout_preview_response = None;
         if let Some(probe) = layout_preview {
@@ -417,6 +435,12 @@ impl Server {
         if style_requested {
             response["style"] = json!(diagram.state.active_visual_style().id());
             response["shapes"] = scene::shape_templates(&diagram);
+        }
+        if design_system_changed {
+            response["designSystem"] = json!(diagram.state.design_system);
+            if !page_switched {
+                response["shapes"] = scene::shape_templates(&diagram);
+            }
         }
         if let Some(label_drag) = label_drag {
             response["labelDrag"] = label_drag;
@@ -1514,5 +1538,405 @@ mod tests {
         .unwrap();
         let error = server.apply(Operation::Preview(layout)).unwrap_err();
         assert_eq!(error, "Components require a Draw document");
+    }
+
+    #[test]
+    fn semantic_design_systems_roles_preview_save_rollback_and_non_draw_rejection() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("design-system-web.json");
+        let lib = Library::new();
+        let mut a = card("a", "Orders API", "rectangle");
+        a.position = FlowPoint::new(0., 0.);
+        let mut b = card("b", "Ledger", "rectangle");
+        b.position = FlowPoint::new(320., 0.);
+        let mut locked = card("locked", "Locked", "rectangle");
+        locked.position = FlowPoint::new(0., 140.);
+        locked.locked = true;
+        let mut note = card("note", "Runbook", "text").size(180., 44.);
+        note.position = FlowPoint::new(320., 140.);
+        let ink_node = crate::spaces::architecture::ink::stroke(
+            "ink-1",
+            "pencil",
+            &[
+                FlowPoint::new(520., 180.),
+                FlowPoint::new(560., 190.),
+                FlowPoint::new(600., 205.),
+            ],
+        );
+        let state = FlowState::new(vec![a, b, locked, note, ink_node], vec![]);
+        let original = Drawing::snapshot(&state, &lib).encode().unwrap();
+        std::fs::write(&path, &original).unwrap();
+        let server = Server {
+            host: String::new(),
+            board: Board::Architecture,
+            path: path.clone(),
+            history: Default::default(),
+        };
+        let load = || Diagram::load(Board::Architecture, &path).unwrap();
+        let edit = |mut body: Value| {
+            body["revision"] = json!(load().revision);
+            if body.get("positions").is_none() {
+                body["positions"] = json!({});
+            }
+            serde_json::from_value::<Layout>(body).unwrap()
+        };
+
+        let scene = reply_json(server.clone().apply(Operation::Scene).unwrap());
+        assert_eq!(scene["designSystem"], json!({}));
+        let presets = scene["designSystemPresets"].as_array().unwrap();
+        assert_eq!(presets.len(), 5);
+        let preset_ids: Vec<_> = presets
+            .iter()
+            .map(|preset| preset["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            preset_ids,
+            [
+                "default",
+                "executive-slate",
+                "cloud-neon",
+                "high-contrast",
+                "print-mono"
+            ]
+        );
+        for preset in presets {
+            assert!(preset["label"].as_str().is_some_and(|s| !s.is_empty()));
+            assert!(preset["summary"].as_str().is_some_and(|s| !s.is_empty()));
+            let tokens = preset["tokens"].as_object().unwrap();
+            assert_eq!(tokens.len(), 7);
+            for role in [
+                "service", "store", "external", "decision", "queue", "risk", "boundary",
+            ] {
+                assert!(tokens[role]["fill"].is_number());
+                assert!(tokens[role]["stroke"].is_number());
+            }
+        }
+        let roles = scene["semanticRoles"].as_array().unwrap();
+        assert_eq!(roles.len(), 7);
+        let role_ids: Vec<_> = roles
+            .iter()
+            .map(|role| role["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            role_ids,
+            [
+                "service", "store", "external", "decision", "queue", "risk", "boundary"
+            ]
+        );
+        for role in roles {
+            assert!(role["label"].as_str().is_some());
+            assert_eq!(
+                role["tag"].as_str().unwrap(),
+                role["label"].as_str().unwrap().to_uppercase()
+            );
+        }
+        let scene_nodes = scene["nodes"].as_array().unwrap();
+        for node in scene_nodes {
+            assert_eq!(node["semanticRole"], Value::Null);
+        }
+        let visibility = crate::web::scene::visibility(&load());
+        assert_eq!(visibility["designSystem"], json!({}));
+        assert_eq!(visibility["a"]["semanticRole"], Value::Null);
+
+        let preview = reply_json(
+            server
+                .clone()
+                .apply(Operation::Preview(edit(json!({
+                    "design_system": {"preset": "executive-slate"}
+                }))))
+                .unwrap(),
+        );
+        assert_eq!(preview["designSystem"]["preset"], json!("executive-slate"));
+        assert!(preview["designSystem"].get("overrides").is_none());
+        for id in ["a", "b", "locked", "note", "ink-1"] {
+            assert!(preview["symbols"].get(id).is_some(), "missing {id}");
+        }
+        let preview_a = preview["symbols"]["a"].as_str().unwrap();
+        assert!(preview_a.contains(r##"fill="#1e3a5f""##), "{preview_a}");
+        assert!(preview_a.contains(r##"stroke="#0f2540""##), "{preview_a}");
+        assert!(
+            preview["shapes"]["rectangle"]["symbol"]
+                .as_str()
+                .unwrap()
+                .contains(r##"fill="#1e3a5f""##)
+        );
+        assert_eq!(preview["visibility"]["a"]["semanticRole"], Value::Null);
+        assert_eq!(std::fs::read(&path).unwrap(), original.as_bytes());
+
+        let custom_design_system = json!({
+            "preset": "executive-slate",
+            "name": "Board tokens",
+            "overrides": {
+                "risk": {
+                    "fill": 0x123456,
+                    "stroke": 0x654321,
+                    "font": "mono",
+                    "radius": 10,
+                    "stroke_width": 2
+                }
+            }
+        });
+        let saved = reply_json(
+            server
+                .clone()
+                .apply(Operation::Save(edit(json!({
+                    "design_system": custom_design_system.clone(),
+                    "semantic_roles": {"a": "risk", "b": "store", "note": "queue"}
+                }))))
+                .unwrap(),
+        );
+        assert_eq!(saved["designSystem"]["preset"], json!("executive-slate"));
+        assert_eq!(saved["designSystem"]["name"], json!("Board tokens"));
+        assert_eq!(
+            saved["designSystem"]["overrides"]["risk"]["fill"],
+            json!(0x123456)
+        );
+        let saved_a = saved["symbols"]["a"].as_str().unwrap();
+        assert!(
+            saved_a.contains(r#"data-semantic-role="risk""#),
+            "{saved_a}"
+        );
+        assert!(saved_a.contains(r#"data-role-tag="risk""#), "{saved_a}");
+        assert!(saved_a.contains(">RISK</text>"), "{saved_a}");
+        assert!(saved_a.contains(r##"fill="#123456""##), "{saved_a}");
+        assert!(saved_a.contains(r##"stroke="#654321""##), "{saved_a}");
+        assert!(saved_a.contains(r#"stroke-width="2""#), "{saved_a}");
+        assert!(saved_a.contains("JetBrains Mono"), "{saved_a}");
+        assert!(
+            saved["symbols"]["note"]
+                .as_str()
+                .unwrap()
+                .contains("JetBrains Mono")
+        );
+        assert!(
+            saved["symbols"]["note"]
+                .as_str()
+                .unwrap()
+                .contains(r#"data-semantic-role="queue""#)
+        );
+        assert!(
+            saved["symbols"]["b"]
+                .as_str()
+                .unwrap()
+                .contains(r#"data-role-tag="store""#)
+        );
+        assert_eq!(saved["visibility"]["a"]["semanticRole"], json!("risk"));
+        assert_eq!(saved["visibility"]["b"]["semanticRole"], json!("store"));
+        assert_eq!(
+            saved["visibility"]["designSystem"]["overrides"]["risk"]["fill"],
+            json!(0x123456)
+        );
+        assert!(
+            saved["shapes"]["rectangle"]["symbol"]
+                .as_str()
+                .unwrap()
+                .contains(r##"fill="#1e3a5f""##)
+        );
+        let reloaded = load();
+        assert_eq!(
+            reloaded.state.design_system.preset,
+            gpui_flow::DesignSystemPreset::ExecutiveSlate
+        );
+        assert_eq!(reloaded.state.design_system.name, "Board tokens");
+        assert_eq!(
+            reloaded
+                .state
+                .design_system
+                .token(gpui_flow::SemanticRole::Risk),
+            gpui_flow::RoleToken {
+                fill: 0x123456,
+                stroke: 0x654321,
+                font: gpui_flow::TextFont::Mono,
+                radius: Some(10),
+                stroke_width: Some(2),
+            }
+        );
+        assert_eq!(
+            reloaded.state.get_node(&"a".into()).unwrap().semantic_role,
+            Some(gpui_flow::SemanticRole::Risk)
+        );
+        assert_eq!(
+            reloaded.state.get_node(&"b".into()).unwrap().semantic_role,
+            Some(gpui_flow::SemanticRole::Store)
+        );
+        assert_eq!(
+            reloaded
+                .state
+                .get_node(&"note".into())
+                .unwrap()
+                .semantic_role,
+            Some(gpui_flow::SemanticRole::Queue)
+        );
+
+        let baseline = std::fs::read_to_string(&path).unwrap();
+        let role_only = reply_json(
+            server
+                .clone()
+                .apply(Operation::Preview(edit(json!({
+                    "semantic_roles": {"b": "external"}
+                }))))
+                .unwrap(),
+        );
+        assert!(role_only.get("designSystem").is_none());
+        let role_symbol = role_only["symbols"]["b"].as_str().unwrap();
+        assert!(role_symbol.contains(r#"data-semantic-role="external""#));
+        assert!(role_symbol.contains(r#"data-role-tag="external""#));
+        assert_eq!(
+            role_only["visibility"]["b"]["semanticRole"],
+            json!("external")
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), baseline);
+
+        let invalid = server
+            .clone()
+            .apply(Operation::Save(edit(json!({
+                "positions": {"a": {"x": 900.0, "y": 0.0}},
+                "design_system": {
+                    "preset": "default",
+                    "overrides": {
+                        "service": {
+                            "fill": 0x1000000,
+                            "stroke": 0
+                        }
+                    }
+                }
+            }))))
+            .unwrap_err();
+        assert_eq!(invalid, "Invalid design system");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), baseline);
+        assert_eq!(load().state.nodes[0].position.x, 0.0);
+        assert_eq!(
+            load().state.design_system.preset,
+            gpui_flow::DesignSystemPreset::ExecutiveSlate
+        );
+
+        let locked_err = server
+            .clone()
+            .apply(Operation::Save(edit(json!({
+                "positions": {"a": {"x": 900.0, "y": 0.0}},
+                "design_system": {"preset": "cloud-neon"},
+                "semantic_roles": {"locked": "risk"}
+            }))))
+            .unwrap_err();
+        assert!(locked_err.contains("locked"), "{locked_err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), baseline);
+        assert_eq!(load().state.nodes[0].position.x, 0.0);
+        assert_eq!(
+            load().state.design_system.preset,
+            gpui_flow::DesignSystemPreset::ExecutiveSlate
+        );
+
+        let ink_err = server
+            .clone()
+            .apply(Operation::Save(edit(json!({
+                "semantic_roles": {"ink-1": "risk"}
+            }))))
+            .unwrap_err();
+        assert!(ink_err.contains("Ink"), "{ink_err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), baseline);
+
+        let missing_err = server
+            .clone()
+            .apply(Operation::Save(edit(json!({
+                "semantic_roles": {"missing": "risk"}
+            }))))
+            .unwrap_err();
+        assert!(missing_err.contains("Unknown"), "{missing_err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), baseline);
+
+        let added = reply_json(
+            server
+                .clone()
+                .apply(Operation::Save(edit(json!({
+                    "add_nodes": [{
+                        "id": "web-queue",
+                        "kind": "rectangle",
+                        "position": {"x": 480.0, "y": 40.0},
+                        "size": [176.0, 88.0],
+                        "text": "Dispatch",
+                        "sketch": false,
+                        "semantic_role": "queue"
+                    }]
+                }))))
+                .unwrap(),
+        );
+        assert!(
+            added["symbols"]["web-queue"]
+                .as_str()
+                .unwrap()
+                .contains(r#"data-semantic-role="queue""#)
+        );
+        assert!(
+            added["symbols"]["web-queue"]
+                .as_str()
+                .unwrap()
+                .contains(r#"data-role-tag="queue""#)
+        );
+        assert_eq!(
+            load()
+                .state
+                .get_node(&"web-queue".into())
+                .unwrap()
+                .semantic_role,
+            Some(gpui_flow::SemanticRole::Queue)
+        );
+
+        let page_added = reply_json(
+            server
+                .clone()
+                .apply(Operation::Save(edit(json!({
+                    "page_action": {"kind": "add", "name": "Follow-up"}
+                }))))
+                .unwrap(),
+        );
+        assert_eq!(page_added["createdPageId"], json!("page-2"));
+        let reloaded = load();
+        assert_eq!(
+            reloaded
+                .pages
+                .iter()
+                .find(|page| page.id == "page-2")
+                .unwrap()
+                .graph
+                .design_system
+                .preset,
+            gpui_flow::DesignSystemPreset::ExecutiveSlate
+        );
+
+        let builder_dir = tempfile::tempdir().unwrap();
+        let builder_path = builder_dir.path().join("builder.json");
+        let document =
+            crate::spaces::builder::document::Document::new(vec![], vec![], Default::default());
+        std::fs::write(&builder_path, document.encode().unwrap()).unwrap();
+        let revision = Diagram::load(Board::Builder, &builder_path)
+            .unwrap()
+            .revision;
+        let builder_server = Server {
+            host: String::new(),
+            board: Board::Builder,
+            path: builder_path.clone(),
+            history: Default::default(),
+        };
+        let layout: Layout = serde_json::from_value(json!({
+            "revision": revision,
+            "positions": {},
+            "design_system": {"preset": "cloud-neon"}
+        }))
+        .unwrap();
+        let error = builder_server
+            .clone()
+            .apply(Operation::Preview(layout))
+            .unwrap_err();
+        assert_eq!(error, "Design systems require a Draw document");
+        let layout: Layout = serde_json::from_value(json!({
+            "revision": revision,
+            "positions": {},
+            "semantic_roles": {"a": "risk"}
+        }))
+        .unwrap();
+        let error = builder_server
+            .apply(Operation::Preview(layout))
+            .unwrap_err();
+        assert_eq!(error, "Design systems require a Draw document");
     }
 }

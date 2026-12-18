@@ -434,6 +434,11 @@ pub(crate) fn query(state: &FlowState, lib: &Library, raw: &str) -> Vec<SearchMa
                 kind_terms.push("override".to_owned());
             }
         }
+        if let Some(role) = node.semantic_role {
+            kind_terms.push("role".to_owned());
+            kind_terms.push(role.label().to_lowercase());
+            kind_terms.push(role.id().to_owned());
+        }
 
         let mut ancestors = Vec::new();
         let mut seen = HashSet::new();
@@ -1487,5 +1492,30 @@ mod tests {
         assert!(!hit.title.contains('`') && !hit.title.contains("**"));
         let orders = query(&state, &lib, "post");
         assert!(orders.iter().any(|item| item.title == "Orders API"));
+    }
+
+    #[test]
+    fn semantic_roles_are_searchable_by_label_id_and_role_keyword() {
+        let lib = Library::new();
+        let nodes = vec![
+            card("a", "Orders", "rectangle").semantic_role(gpui_flow::SemanticRole::Store),
+            card("b", "Dispatch", "rectangle").semantic_role(gpui_flow::SemanticRole::Queue),
+            card("c", "Stripe", "rectangle").semantic_role(gpui_flow::SemanticRole::External),
+            card("d", "Failover", "rectangle").semantic_role(gpui_flow::SemanticRole::Risk),
+        ];
+        let state = FlowState::new(nodes, vec![]);
+        for (term, title) in [
+            ("risk", "Failover"),
+            ("store", "Orders"),
+            ("queue", "Dispatch"),
+            ("external", "Stripe"),
+            ("role", "Failover"),
+        ] {
+            let hits = query(&state, &lib, term);
+            assert!(
+                hits.iter().any(|item| item.title == title),
+                "expected {term} to find {title}"
+            );
+        }
     }
 }

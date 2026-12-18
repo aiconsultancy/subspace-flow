@@ -95,6 +95,8 @@ impl Architecture {
         self.renaming_page = None;
         self.components_open = false;
         self.component_renaming = None;
+        self.design_system_open = false;
+        self.ds_status = None;
         self.layers_open = false;
         self.layers_needs_focus = false;
         if self.find_open {
@@ -434,6 +436,8 @@ impl Architecture {
     ) {
         self.components_open = false;
         self.component_renaming = None;
+        self.design_system_open = false;
+        self.ds_status = None;
         let count = self.core.state.read(cx).presentation_frames.len();
         if count == 0 {
             self.present_open = true;

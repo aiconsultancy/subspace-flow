@@ -53,6 +53,12 @@ const componentToggle = $("component-toggle"),
   componentsMakeSelected = $("components-make-selected"),
   componentsList = $("components-list"),
   componentsEmpty = $("components-empty");
+const roleToggle = $("role-toggle"),
+  roleToggleDot = $("role-toggle-dot"),
+  roleToggleLabel = $("role-toggle-label"),
+  rolePopover = $("role-popover"),
+  rolePopoverClose = $("role-popover-close"),
+  roleList = $("role-list");
 const pagesWrap = $("pages-wrap"),
   pagesBtn = $("pages-btn"),
   pagesMenu = $("pages-menu"),
@@ -135,6 +141,7 @@ function showGrips() {
       ty + n.y * zoom > top + clearance;
     bar.style.top = above ? `${top}px` : "";
     bar.style.bottom = above ? "auto" : "";
+    if (rolePopoverOpen) positionRolePopover();
   }
   grips.hidden =
     !n?.resize ||
@@ -222,7 +229,27 @@ const styleWrap = $("style-wrap"),
   styleBtn = $("style-btn"),
   styleLabel = $("style-label"),
   styleMenu = $("style-menu"),
-  styleList = $("style-list");
+  styleList = $("style-list"),
+  styleTabMedium = $("style-tab-medium"),
+  styleTabTokens = $("style-tab-tokens"),
+  stylePaneMedium = $("style-pane-medium"),
+  stylePaneTokens = $("style-pane-tokens"),
+  dsActiveBadge = $("ds-active-badge"),
+  dsPresets = $("ds-presets"),
+  dsReset = $("ds-reset"),
+  dsRoleTabs = $("ds-role-tabs"),
+  dsTokenEditor = $("ds-token-editor"),
+  dsFillSwatches = $("ds-fill-swatches"),
+  dsStrokeSwatches = $("ds-stroke-swatches"),
+  dsFontSeg = $("ds-font-seg"),
+  dsRadiusSeg = $("ds-radius-seg"),
+  dsCopyJson = $("ds-copy-json"),
+  dsImportToggle = $("ds-import-toggle"),
+  dsImportBox = $("ds-import-box"),
+  dsImportInput = $("ds-import-input"),
+  dsImportApply = $("ds-import-apply"),
+  dsImportCancel = $("ds-import-cancel"),
+  dsImportError = $("ds-import-error");
 const viewsWrap = $("views-wrap"),
   viewsMenu = $("views-menu"),
   viewsList = $("views-list"),
@@ -338,6 +365,119 @@ const DEFAULT_LAYOUT_PRESETS = [
   },
   { id: "organic", label: "Organic", summary: "Force-settled natural cluster" },
 ];
+function dsToken(
+  fill,
+  stroke,
+  font = "auto",
+  radius = null,
+  stroke_width = null,
+) {
+  return { fill, stroke, font, radius, stroke_width };
+}
+const MAX_DESIGN_SYSTEM_NAME_LEN = 64;
+const DEFAULT_SEMANTIC_ROLES = [
+  { id: "service", label: "Service", tag: "SERVICE" },
+  { id: "store", label: "Store", tag: "STORE" },
+  { id: "external", label: "External", tag: "EXTERNAL" },
+  { id: "decision", label: "Decision", tag: "DECISION" },
+  { id: "queue", label: "Queue", tag: "QUEUE" },
+  { id: "risk", label: "Risk", tag: "RISK" },
+  { id: "boundary", label: "Boundary", tag: "BOUNDARY" },
+];
+const DEFAULT_DESIGN_SYSTEM_PRESETS = [
+  {
+    id: "default",
+    label: "Subspace Default",
+    summary: "Soft pastel shapes and classic C4 blue",
+    tokens: {
+      service: dsToken(0xdceaff, 0x263752),
+      store: dsToken(0xcaf1df, 0x1f5f47),
+      external: dsToken(0xe8e0ff, 0x4b3b8c),
+      decision: dsToken(0xffedb5, 0x7a5410),
+      queue: dsToken(0xffe1d6, 0x8c3b28),
+      risk: dsToken(0xfbd9d0, 0x9f2336),
+      boundary: dsToken(0xe2e8f0, 0x64748b, "auto", 8),
+    },
+  },
+  {
+    id: "executive-slate",
+    label: "Executive Slate",
+    summary: "Boardroom navy, deep teal and warm stone",
+    tokens: {
+      service: dsToken(0x1e3a5f, 0x0f2540, "sans", 6),
+      store: dsToken(0x115e59, 0x0b3f3c, "sans", 6),
+      external: dsToken(0x475569, 0x1e293b, "sans", 6),
+      decision: dsToken(0xd97706, 0x92400e, "sans", 4),
+      queue: dsToken(0x334155, 0x0f172a, "mono", 10),
+      risk: dsToken(0x9f1239, 0x6b0d28, "sans", 6),
+      boundary: dsToken(0xcbd5e1, 0x475569, "sans", 6),
+    },
+  },
+  {
+    id: "cloud-neon",
+    label: "Cloud Neon",
+    summary: "Cobalt, emerald and violet technical accents",
+    tokens: {
+      service: dsToken(0x1d4ed8, 0x60a5fa, "mono", 10),
+      store: dsToken(0x047857, 0x34d399, "mono", 10),
+      external: dsToken(0x6d28d9, 0xc4b5fd, "mono", 10),
+      decision: dsToken(0xb45309, 0xfbbf24, "mono", 4),
+      queue: dsToken(0x0e7490, 0x22d3ee, "mono", 12),
+      risk: dsToken(0xbe123c, 0xfb7185, "mono", 8),
+      boundary: dsToken(0x312e81, 0x818cf8, "mono", 10),
+    },
+  },
+  {
+    id: "high-contrast",
+    label: "High Contrast",
+    summary: "WCAG AAA bold outlines and high-contrast ink",
+    tokens: {
+      service: dsToken(0xffffff, 0x000000, "sans", 4, 3),
+      store: dsToken(0xe0f2fe, 0x000000, "sans", 4, 3),
+      external: dsToken(0xf3e8ff, 0x000000, "sans", 4, 3),
+      decision: dsToken(0xfef08a, 0x000000, "sans", 0, 3),
+      queue: dsToken(0xdcfce7, 0x000000, "sans", 12, 3),
+      risk: dsToken(0xfecdd3, 0x991b1b, "sans", 4, 3),
+      boundary: dsToken(0xf8fafc, 0x000000, "sans", 4, 3),
+    },
+  },
+  {
+    id: "print-mono",
+    label: "Print Mono",
+    summary: "Publication grayscale and crisp monospace",
+    tokens: {
+      service: dsToken(0xf8fafc, 0x1e293b, "mono", 2),
+      store: dsToken(0xe2e8f0, 0x0f172a, "mono", 2),
+      external: dsToken(0xcbd5e1, 0x0f172a, "mono", 2),
+      decision: dsToken(0xf1f5f9, 0x0f172a, "mono", 0),
+      queue: dsToken(0xdce3ec, 0x1e293b, "mono", 8),
+      risk: dsToken(0x1e293b, 0x020617, "mono", 2),
+      boundary: dsToken(0xf1f5f9, 0x334155, "mono", 2),
+    },
+  },
+];
+const DS_FILL_SWATCHES = [
+  0x1e3a5f, 0x115e59, 0x6d28d9, 0xd97706, 0xbe123c, 0xdceaff, 0xcaf1df,
+  0xf8fafc,
+];
+const DS_STROKE_SWATCHES = [
+  0x0f172a, 0x1e3a5f, 0x115e59, 0x7c3aed, 0x9f1239, 0x60a5fa,
+];
+const DS_ROLE_FONTS = ["auto", "sans", "hand", "mono"];
+const DS_FONT_OPTIONS = [
+  { value: "auto", label: "Auto" },
+  { value: "sans", label: "Sans" },
+  { value: "hand", label: "Hand" },
+  { value: "mono", label: "Mono" },
+];
+const DS_RADIUS_VALUES = [null, 0, 4, 8, 12];
+const DS_PRESET_DOT_ROLES = [
+  "service",
+  "store",
+  "external",
+  "decision",
+  "risk",
+];
 const undo = [],
   redo = [];
 let savedPaper = { pattern: "dots", tone: "theme" };
@@ -345,6 +485,10 @@ let paperOpen = false;
 let savedStyle = "clean";
 let previewedStyle = "clean";
 let styleOpen = false;
+let styleTab = "medium";
+let savedDesignSystem = normalizeDesignSystem(null);
+let dsRoleTab = DEFAULT_SEMANTIC_ROLES[0].id;
+let dsImportOpen = false;
 let savedBookmarks = [];
 let savedPresentationFrames = [];
 let presentOpen = false;
@@ -428,6 +572,8 @@ let savedComponents = [];
 let componentsOpen = false;
 let componentPopoverOpen = false;
 let componentPopoverNodeId = null;
+let rolePopoverOpen = false;
+let rolePopoverNodeId = null;
 let renamingComponentId = null;
 let pageBusy = false;
 let breadcrumbsSignature = "";
@@ -882,6 +1028,293 @@ function visualStyles() {
     };
   });
 }
+function normalizeSemanticRole(value) {
+  return typeof value === "string" &&
+    DEFAULT_SEMANTIC_ROLES.some((role) => role.id === value)
+    ? value
+    : null;
+}
+function semanticRoles() {
+  const served = Array.isArray(graph?.semanticRoles) ? graph.semanticRoles : [];
+  if (!served.length) return DEFAULT_SEMANTIC_ROLES;
+  return DEFAULT_SEMANTIC_ROLES.map((role) => {
+    const match = served.find((item) => item && item.id === role.id);
+    return match
+      ? {
+          id: role.id,
+          label: match.label || role.label,
+          tag: match.tag || role.tag,
+        }
+      : role;
+  });
+}
+function designSystemPresets() {
+  const served = Array.isArray(graph?.designSystemPresets)
+    ? graph.designSystemPresets
+    : [];
+  if (!served.length) return DEFAULT_DESIGN_SYSTEM_PRESETS;
+  return DEFAULT_DESIGN_SYSTEM_PRESETS.map((fallback) => {
+    const match = served.find((item) => item && item.id === fallback.id);
+    if (!match) return fallback;
+    const tokens = { ...fallback.tokens };
+    if (match.tokens && typeof match.tokens === "object") {
+      for (const role of DEFAULT_SEMANTIC_ROLES) {
+        if (match.tokens[role.id])
+          tokens[role.id] = normalizeRoleToken(match.tokens[role.id]);
+      }
+    }
+    return {
+      id: fallback.id,
+      label: match.label || fallback.label,
+      summary: match.summary || fallback.summary,
+      tokens,
+    };
+  });
+}
+function presetDefaultToken(presetId, roleId) {
+  const preset =
+    DEFAULT_DESIGN_SYSTEM_PRESETS.find((item) => item.id === presetId) ??
+    DEFAULT_DESIGN_SYSTEM_PRESETS[0];
+  return {
+    ...(preset.tokens[roleId] ??
+      DEFAULT_DESIGN_SYSTEM_PRESETS[0].tokens[roleId]),
+  };
+}
+function normalizeHexInt(value, fallback) {
+  const number = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  const integer = Math.round(number);
+  return integer >= 0 && integer <= 0xffffff ? integer : fallback;
+}
+function normalizeRoleToken(raw) {
+  const source = raw && typeof raw === "object" ? raw : {};
+  let radius = null;
+  if (
+    source.radius !== null &&
+    source.radius !== undefined &&
+    source.radius !== ""
+  ) {
+    const value = Number(source.radius);
+    if (Number.isFinite(value))
+      radius = Math.max(0, Math.min(32, Math.round(value)));
+  }
+  let strokeWidth = null;
+  if (
+    source.stroke_width !== null &&
+    source.stroke_width !== undefined &&
+    source.stroke_width !== ""
+  ) {
+    const value = Number(source.stroke_width);
+    if (Number.isFinite(value))
+      strokeWidth = Math.max(1, Math.min(8, Math.round(value)));
+  }
+  return {
+    fill: normalizeHexInt(source.fill, 0xffffff),
+    stroke: normalizeHexInt(source.stroke, 0x334155),
+    font: DS_ROLE_FONTS.includes(source.font) ? source.font : "auto",
+    radius,
+    stroke_width: strokeWidth,
+  };
+}
+function sameRoleToken(a, b) {
+  const left = normalizeRoleToken(a);
+  const right = normalizeRoleToken(b);
+  return (
+    left.fill === right.fill &&
+    left.stroke === right.stroke &&
+    left.font === right.font &&
+    left.radius === right.radius &&
+    left.stroke_width === right.stroke_width
+  );
+}
+function normalizeDesignSystem(raw) {
+  const source = raw && typeof raw === "object" ? raw : {};
+  const presetIds = DEFAULT_DESIGN_SYSTEM_PRESETS.map((preset) => preset.id);
+  const preset = presetIds.includes(source.preset) ? source.preset : "default";
+  const rawName = typeof source.name === "string" ? source.name.trim() : "";
+  const name = Array.from(rawName)
+    .filter((char) => !/[\u0000-\u001f\u007f-\u009f]/.test(char))
+    .slice(0, MAX_DESIGN_SYSTEM_NAME_LEN)
+    .join("");
+  const overrides = {};
+  const sourceOverrides =
+    source.overrides &&
+    typeof source.overrides === "object" &&
+    !Array.isArray(source.overrides)
+      ? source.overrides
+      : {};
+  for (const role of DEFAULT_SEMANTIC_ROLES) {
+    if (!Object.hasOwn(sourceOverrides, role.id)) continue;
+    const token = normalizeRoleToken(sourceOverrides[role.id]);
+    if (!sameRoleToken(token, presetDefaultToken(preset, role.id)))
+      overrides[role.id] = token;
+  }
+  return { preset, name, overrides };
+}
+function cloneDesignSystem(ds) {
+  const norm = normalizeDesignSystem(ds);
+  const overrides = {};
+  for (const [roleId, token] of Object.entries(norm.overrides))
+    overrides[roleId] = { ...token };
+  return { preset: norm.preset, name: norm.name, overrides };
+}
+function sameDesignSystem(a, b) {
+  return (
+    JSON.stringify(cloneDesignSystem(a)) ===
+    JSON.stringify(cloneDesignSystem(b))
+  );
+}
+function isDefaultDesignSystem(ds) {
+  const norm = normalizeDesignSystem(ds);
+  return (
+    norm.preset === "default" &&
+    norm.name === "" &&
+    Object.keys(norm.overrides).length === 0
+  );
+}
+function serializeRoleToken(token) {
+  const norm = normalizeRoleToken(token);
+  const out = { fill: norm.fill, stroke: norm.stroke };
+  if (norm.font !== "auto") out.font = norm.font;
+  if (norm.radius !== null) out.radius = norm.radius;
+  if (norm.stroke_width !== null) out.stroke_width = norm.stroke_width;
+  return out;
+}
+function serializeDesignSystem(ds) {
+  const norm = normalizeDesignSystem(ds);
+  const out = {};
+  if (norm.preset !== "default") out.preset = norm.preset;
+  if (norm.name) out.name = norm.name;
+  const roles = DEFAULT_SEMANTIC_ROLES.map((role) => role.id).filter(
+    (roleId) => norm.overrides[roleId],
+  );
+  if (roles.length) {
+    out.overrides = {};
+    for (const roleId of roles)
+      out.overrides[roleId] = serializeRoleToken(norm.overrides[roleId]);
+  }
+  return out;
+}
+function resolvedDesignToken(ds, roleId) {
+  const norm = normalizeDesignSystem(ds);
+  if (norm.overrides[roleId]) return { ...norm.overrides[roleId] };
+  return presetDefaultToken(norm.preset, roleId);
+}
+function designSystemDisplayName(ds) {
+  const norm = normalizeDesignSystem(ds);
+  if (norm.name) return norm.name;
+  if (isDefaultDesignSystem(norm)) return "Default";
+  const preset =
+    DEFAULT_DESIGN_SYSTEM_PRESETS.find((item) => item.id === norm.preset) ??
+    DEFAULT_DESIGN_SYSTEM_PRESETS[0];
+  const count = Object.keys(norm.overrides).length;
+  return count ? `${preset.label} · ${count} custom` : preset.label;
+}
+function parseDesignSystemJson(raw) {
+  const text = String(raw ?? "").trim();
+  if (!text) return { error: "Paste design tokens JSON to import" };
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (e) {
+    return { error: `Invalid JSON: ${e.message}` };
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data))
+    return { error: "Design system JSON must be an object" };
+  const allowedKeys = ["preset", "name", "overrides"];
+  for (const key of Object.keys(data)) {
+    if (!allowedKeys.includes(key))
+      return { error: `Unknown design system field: ${key}` };
+  }
+  const presetIds = DEFAULT_DESIGN_SYSTEM_PRESETS.map((preset) => preset.id);
+  const result = { preset: "default", name: "", overrides: {} };
+  if (Object.hasOwn(data, "preset")) {
+    if (typeof data.preset !== "string" || !presetIds.includes(data.preset))
+      return { error: "Unknown design system preset" };
+    result.preset = data.preset;
+  }
+  if (Object.hasOwn(data, "name")) {
+    if (typeof data.name !== "string")
+      return { error: "Design system name must be a string" };
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(data.name))
+      return { error: "Design system name cannot contain control characters" };
+    const trimmed = data.name.trim();
+    if (Array.from(trimmed).length > MAX_DESIGN_SYSTEM_NAME_LEN)
+      return {
+        error: `Design system name must be ${MAX_DESIGN_SYSTEM_NAME_LEN} characters or fewer`,
+      };
+    result.name = trimmed;
+  }
+  if (Object.hasOwn(data, "overrides")) {
+    const rawOverrides = data.overrides;
+    if (
+      !rawOverrides ||
+      typeof rawOverrides !== "object" ||
+      Array.isArray(rawOverrides)
+    )
+      return { error: "Overrides must be an object keyed by semantic role" };
+    const roleIds = DEFAULT_SEMANTIC_ROLES.map((role) => role.id);
+    const tokenKeys = ["fill", "stroke", "font", "radius", "stroke_width"];
+    const isHexInt = (value) =>
+      typeof value === "number" &&
+      Number.isInteger(value) &&
+      value >= 0 &&
+      value <= 0xffffff;
+    for (const [roleId, rawToken] of Object.entries(rawOverrides)) {
+      if (!roleIds.includes(roleId))
+        return { error: `Unknown semantic role: ${roleId}` };
+      if (!rawToken || typeof rawToken !== "object" || Array.isArray(rawToken))
+        return { error: `Token for ${roleId} must be an object` };
+      for (const key of Object.keys(rawToken)) {
+        if (!tokenKeys.includes(key))
+          return { error: `Unknown token field for ${roleId}: ${key}` };
+      }
+      if (!isHexInt(rawToken.fill) || !isHexInt(rawToken.stroke))
+        return {
+          error: `Fill and stroke for ${roleId} must be integers from 0 to 16777215`,
+        };
+      const token = {
+        fill: rawToken.fill,
+        stroke: rawToken.stroke,
+        font: "auto",
+        radius: null,
+        stroke_width: null,
+      };
+      if (Object.hasOwn(rawToken, "font")) {
+        if (!DS_ROLE_FONTS.includes(rawToken.font))
+          return { error: `Invalid font for ${roleId}` };
+        token.font = rawToken.font;
+      }
+      if (Object.hasOwn(rawToken, "radius") && rawToken.radius !== null) {
+        if (
+          typeof rawToken.radius !== "number" ||
+          !Number.isInteger(rawToken.radius) ||
+          rawToken.radius < 0 ||
+          rawToken.radius > 32
+        )
+          return { error: `Radius for ${roleId} must be 0 to 32 or null` };
+        token.radius = rawToken.radius;
+      }
+      if (
+        Object.hasOwn(rawToken, "stroke_width") &&
+        rawToken.stroke_width !== null
+      ) {
+        if (
+          typeof rawToken.stroke_width !== "number" ||
+          !Number.isInteger(rawToken.stroke_width) ||
+          rawToken.stroke_width < 1 ||
+          rawToken.stroke_width > 8
+        )
+          return {
+            error: `Stroke width for ${roleId} must be 1 to 8 or null`,
+          };
+        token.stroke_width = rawToken.stroke_width;
+      }
+      result.overrides[roleId] = token;
+    }
+  }
+  return { designSystem: normalizeDesignSystem(result) };
+}
 function cssColor(value, fallback = "#f8fafc") {
   if (typeof value === "number" && Number.isFinite(value)) return rgb(value);
   if (typeof value === "string" && value.trim()) return value.trim();
@@ -1087,6 +1520,189 @@ function renderStyleMenu() {
     styleList.append(button);
   }
 }
+function renderDsSwatches(container, values, active, label, locked, key) {
+  if (!container) return;
+  if (container.dataset.built !== "true") {
+    container.dataset.built = "true";
+    container.replaceChildren();
+    for (const value of values) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "ds-swatch";
+      button.dataset.value = String(value);
+      button.style.setProperty("--swatch", rgb(value));
+      button.onclick = () =>
+        patchDesignSystemRoleToken(dsRoleTab, { [key]: value });
+      container.append(button);
+    }
+  }
+  for (const button of container.children) {
+    const value = Number(button.dataset.value);
+    const hex = rgb(value).toUpperCase();
+    button.disabled = locked;
+    button.setAttribute("aria-pressed", String(value === active));
+    button.setAttribute("aria-label", `${label}: ${hex}`);
+    button.title = `${label}: ${hex}`;
+  }
+}
+function dsRadiusOptions(active) {
+  const values = [...DS_RADIUS_VALUES];
+  if (active !== null && !values.includes(active)) {
+    values.push(active);
+    values.sort((a, b) => (a === null ? -1 : b === null ? 1 : a - b));
+  }
+  return values.map((value) => ({
+    value,
+    label: value === null ? "Auto" : String(value),
+  }));
+}
+function renderDsSeg(container, options, active, label, locked, onSelect) {
+  if (!container) return;
+  const signature = options.map((option) => option.label).join("|");
+  if (container.dataset.built !== signature) {
+    container.dataset.built = signature;
+    container.replaceChildren();
+    for (const option of options) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = option.label;
+      button.onclick = () => onSelect(option.value);
+      container.append(button);
+    }
+  }
+  options.forEach((option, index) => {
+    const button = container.children[index];
+    if (!button) return;
+    button.disabled = locked;
+    button.setAttribute("aria-pressed", String(option.value === active));
+    button.setAttribute("aria-label", `${label}: ${option.label}`);
+    button.title = `${label}: ${option.label}`;
+  });
+}
+function renderDesignSystemMenu() {
+  if (!dsPresets || !graph) return;
+  const ds = normalizeDesignSystem(graph.designSystem);
+  graph.designSystem = ds;
+  const locked = saving || conflict || Boolean(drag);
+  const custom = !isDefaultDesignSystem(ds);
+  if (dsActiveBadge) {
+    const badge = designSystemDisplayName(ds);
+    dsActiveBadge.textContent = badge;
+    dsActiveBadge.title = badge;
+    dsActiveBadge.classList.toggle("custom", custom);
+  }
+  dsPresets.replaceChildren();
+  for (const preset of designSystemPresets()) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "ds-preset-btn";
+    button.dataset.preset = preset.id;
+    button.setAttribute("aria-pressed", String(preset.id === ds.preset));
+    button.disabled = locked;
+    const dots = document.createElement("span");
+    dots.className = "ds-dots";
+    dots.setAttribute("aria-hidden", "true");
+    for (const roleId of DS_PRESET_DOT_ROLES) {
+      const token =
+        preset.tokens[roleId] ?? presetDefaultToken(preset.id, roleId);
+      const dot = document.createElement("span");
+      dot.className = "ds-dot";
+      dot.style.setProperty("--role-fill", rgb(token.fill));
+      dot.style.setProperty("--role-stroke", rgb(token.stroke));
+      dots.append(dot);
+    }
+    const copy = document.createElement("span");
+    copy.className = "ds-preset-copy";
+    const name = document.createElement("span");
+    name.className = "ds-preset-name";
+    name.textContent = preset.label;
+    const summary = document.createElement("span");
+    summary.className = "ds-preset-summary";
+    summary.textContent = preset.summary;
+    copy.append(name, summary);
+    button.append(dots, copy);
+    button.onclick = () => setDesignSystemPreset(preset.id);
+    dsPresets.append(button);
+  }
+  const overrideCount = Object.keys(ds.overrides).length;
+  if (dsReset) {
+    dsReset.hidden = overrideCount === 0;
+    dsReset.disabled = locked;
+  }
+  if (dsRoleTabs) {
+    if (!DEFAULT_SEMANTIC_ROLES.some((role) => role.id === dsRoleTab))
+      dsRoleTab = DEFAULT_SEMANTIC_ROLES[0].id;
+    dsRoleTabs.replaceChildren();
+    for (const role of semanticRoles()) {
+      const token = resolvedDesignToken(ds, role.id);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "ds-role-tab";
+      button.dataset.role = role.id;
+      button.setAttribute("aria-pressed", String(role.id === dsRoleTab));
+      button.title = role.label;
+      const dot = document.createElement("span");
+      dot.className = "role-dot";
+      dot.setAttribute("aria-hidden", "true");
+      dot.style.setProperty("--role-fill", rgb(token.fill));
+      dot.style.setProperty("--role-stroke", rgb(token.stroke));
+      const label = document.createElement("span");
+      label.textContent = role.label;
+      button.append(dot, label);
+      button.onclick = () => {
+        dsRoleTab = role.id;
+        renderDesignSystemMenu();
+      };
+      dsRoleTabs.append(button);
+    }
+  }
+  const token = resolvedDesignToken(ds, dsRoleTab);
+  const overridden = Object.hasOwn(ds.overrides, dsRoleTab);
+  if (dsTokenEditor) {
+    dsTokenEditor.dataset.role = dsRoleTab;
+    dsTokenEditor.classList.toggle("overridden", overridden);
+    dsTokenEditor.title = overridden
+      ? "Custom role token"
+      : "Preset role token";
+  }
+  renderDsSwatches(
+    dsFillSwatches,
+    DS_FILL_SWATCHES,
+    token.fill,
+    "Fill",
+    locked,
+    "fill",
+  );
+  renderDsSwatches(
+    dsStrokeSwatches,
+    DS_STROKE_SWATCHES,
+    token.stroke,
+    "Stroke",
+    locked,
+    "stroke",
+  );
+  renderDsSeg(dsFontSeg, DS_FONT_OPTIONS, token.font, "Font", locked, (value) =>
+    patchDesignSystemRoleToken(dsRoleTab, { font: value }),
+  );
+  renderDsSeg(
+    dsRadiusSeg,
+    dsRadiusOptions(token.radius),
+    token.radius,
+    "Radius",
+    locked,
+    (value) => patchDesignSystemRoleToken(dsRoleTab, { radius: value }),
+  );
+  for (const button of [
+    dsCopyJson,
+    dsImportToggle,
+    dsImportApply,
+    dsImportCancel,
+  ])
+    if (button) button.disabled = locked;
+  if (dsImportBox) dsImportBox.hidden = !dsImportOpen;
+  if (dsImportToggle)
+    dsImportToggle.setAttribute("aria-expanded", String(dsImportOpen));
+}
 function syncStyleControls() {
   if (!styleWrap) return;
   const supported = Boolean(graph?.shapes);
@@ -1097,14 +1713,19 @@ function syncStyleControls() {
   }
   const active = normalizeVisualStyle(graph.style);
   graph.style = active;
+  graph.designSystem = normalizeDesignSystem(graph.designSystem);
   const meta =
     visualStyles().find((item) => item.id === active) ??
     DEFAULT_VISUAL_STYLES[0];
-  styleLabel.textContent = active === "clean" ? "Style" : meta.label;
-  styleBtn.classList.toggle("active", active !== "clean");
+  const dsCustom = !isDefaultDesignSystem(graph.designSystem);
+  styleLabel.textContent =
+    active === "clean" ? (dsCustom ? "Tokens" : "Style") : meta.label;
+  styleBtn.classList.toggle("active", active !== "clean" || dsCustom);
   styleBtn.title =
     active === "clean"
-      ? "Visual style (Shift+Y)"
+      ? dsCustom
+        ? `Design tokens: ${designSystemDisplayName(graph.designSystem)} (Shift+D)`
+        : "Visual style (Shift+Y)"
       : `Visual style: ${meta.label} (Shift+Y)`;
   const locked = saving || conflict || Boolean(drag);
   styleBtn.disabled = locked;
@@ -1116,6 +1737,21 @@ function syncStyleControls() {
       String(button.dataset.style === active),
     );
   }
+}
+function setStyleTab(tab) {
+  styleTab = tab === "tokens" ? "tokens" : "medium";
+  const medium = styleTab === "medium";
+  if (styleTabMedium) {
+    styleTabMedium.setAttribute("aria-selected", String(medium));
+    styleTabMedium.tabIndex = medium ? 0 : -1;
+  }
+  if (styleTabTokens) {
+    styleTabTokens.setAttribute("aria-selected", String(!medium));
+    styleTabTokens.tabIndex = medium ? -1 : 0;
+  }
+  if (stylePaneMedium) stylePaneMedium.hidden = !medium;
+  if (stylePaneTokens) stylePaneTokens.hidden = medium;
+  if (!medium) renderDesignSystemMenu();
 }
 function setStyleMenu(open, refocus = false) {
   const next = Boolean(open && graph?.shapes && !saving && !conflict && !drag);
@@ -1133,19 +1769,37 @@ function setStyleMenu(open, refocus = false) {
     if (layersState.open) setLayersPanel(false);
     if (linkPagePopoverOpen) setLinkPagePopover(false);
     if (portsPopoverOpen) setPortsPopover(false);
-    closeComponentPopover();
+    if (componentPopoverOpen) closeComponentPopover();
     if (componentsOpen) setComponentsMenu(false);
+    closeRolePopover();
     closeSlash(false);
   }
   styleOpen = next;
   styleMenu.hidden = !styleOpen;
   styleBtn.setAttribute("aria-expanded", String(styleOpen));
   if (styleOpen) {
+    setStyleTab(styleTab);
     renderStyleMenu();
+    renderDesignSystemMenu();
     for (const button of styleList.querySelectorAll(".style-item"))
       button.disabled = saving || conflict || Boolean(drag) || !graph?.shapes;
-  } else if (refocus && graph) {
-    canvas.focus({ preventScroll: true });
+  } else {
+    if (document.activeElement && styleMenu.contains(document.activeElement))
+      document.activeElement.blur?.();
+    if (refocus && graph) canvas.focus({ preventScroll: true });
+  }
+}
+function openStyleTokens() {
+  if (!graph?.shapes || saving || conflict || drag) return;
+  if (styleOpen && styleTab === "tokens") {
+    setStyleMenu(false, true);
+    return;
+  }
+  setStyleTab("tokens");
+  setStyleMenu(true);
+  if (styleOpen) {
+    renderDesignSystemMenu();
+    styleTabTokens?.focus({ preventScroll: true });
   }
 }
 function setVisualStyle(next) {
@@ -1166,6 +1820,123 @@ function cycleVisualStyle() {
   const index = VISUAL_STYLE_IDS.indexOf(current);
   const next = VISUAL_STYLE_IDS[(index + 1) % VISUAL_STYLE_IDS.length];
   setVisualStyle(next);
+}
+function setDesignSystem(next) {
+  if (!graph || saving || drag || conflict) return false;
+  const normalized = normalizeDesignSystem(next);
+  if (sameDesignSystem(graph.designSystem, normalized)) {
+    renderDesignSystemMenu();
+    syncStyleControls();
+    return false;
+  }
+  undo.push({ designSystem: cloneDesignSystem(graph.designSystem) });
+  redo.length = 0;
+  graph.designSystem = normalized;
+  renderDesignSystemMenu();
+  syncStyleControls();
+  controls();
+  preview();
+  return true;
+}
+function setDesignSystemPreset(presetId) {
+  if (
+    typeof presetId !== "string" ||
+    !DEFAULT_DESIGN_SYSTEM_PRESETS.some((preset) => preset.id === presetId)
+  )
+    return false;
+  return setDesignSystem({ preset: presetId, name: "", overrides: {} });
+}
+function patchDesignSystemRoleToken(roleId, patch) {
+  if (!graph || saving || drag || conflict) return false;
+  if (!DEFAULT_SEMANTIC_ROLES.some((role) => role.id === roleId)) return false;
+  const current = normalizeDesignSystem(graph.designSystem);
+  const resolved = resolvedDesignToken(current, roleId);
+  const updated = normalizeRoleToken({ ...resolved, ...patch });
+  if (sameRoleToken(updated, resolved)) {
+    renderDesignSystemMenu();
+    return false;
+  }
+  const overrides = {};
+  for (const [id, token] of Object.entries(current.overrides))
+    overrides[id] = { ...token };
+  if (sameRoleToken(updated, presetDefaultToken(current.preset, roleId)))
+    delete overrides[roleId];
+  else overrides[roleId] = updated;
+  return setDesignSystem({ ...current, overrides });
+}
+function resetDesignSystemOverrides() {
+  const current = normalizeDesignSystem(graph?.designSystem);
+  if (!Object.keys(current.overrides).length) {
+    renderDesignSystemMenu();
+    return false;
+  }
+  return setDesignSystem({ ...current, overrides: {} });
+}
+function copyDesignSystemJson() {
+  const text = JSON.stringify(
+    serializeDesignSystem(graph?.designSystem ?? {}),
+    null,
+    2,
+  );
+  const fallback = () => {
+    const field = document.createElement("textarea");
+    field.value = text;
+    field.setAttribute("readonly", "");
+    field.style.position = "fixed";
+    field.style.opacity = "0";
+    field.style.pointerEvents = "none";
+    document.body.append(field);
+    field.select();
+    try {
+      document.execCommand("copy");
+    } catch {
+      // Clipboard access can be unavailable in embedded browsers.
+    }
+    field.remove();
+  };
+  try {
+    const pending = navigator.clipboard?.writeText?.(text);
+    if (pending?.catch) pending.catch(fallback);
+    else if (!navigator.clipboard?.writeText) fallback();
+  } catch {
+    fallback();
+  }
+  status("Copied design tokens JSON");
+  return text;
+}
+function showImportError(message) {
+  if (dsImportError) {
+    dsImportError.textContent = message;
+    dsImportError.hidden = !message;
+  }
+  if (!dsImportInput) return;
+  if (message) dsImportInput.setAttribute("aria-invalid", "true");
+  else dsImportInput.removeAttribute("aria-invalid");
+}
+function setImportBoxOpen(open, focusField = true) {
+  dsImportOpen = Boolean(open);
+  if (dsImportBox) dsImportBox.hidden = !dsImportOpen;
+  if (dsImportToggle)
+    dsImportToggle.setAttribute("aria-expanded", String(dsImportOpen));
+  showImportError("");
+  if (dsImportOpen && focusField) dsImportInput?.focus({ preventScroll: true });
+}
+function closeImportBox(clear = true) {
+  if (clear && dsImportInput) dsImportInput.value = "";
+  setImportBoxOpen(false, false);
+}
+function applyImportedDesignSystem() {
+  if (!dsImportInput) return false;
+  const parsed = parseDesignSystemJson(dsImportInput.value);
+  if (parsed.error) {
+    showImportError(parsed.error);
+    return false;
+  }
+  showImportError("");
+  closeImportBox(true);
+  const applied = setDesignSystem(parsed.designSystem);
+  if (applied) status("Design system imported");
+  return applied;
 }
 function setPaperMenu(open) {
   const next = Boolean(open && graph?.shapes && !saving && !conflict && !drag);
@@ -2746,6 +3517,10 @@ function normalizeNode(n) {
   n.pinned = Boolean(n.pinned);
   n.z = Number.isFinite(Number(n.z)) ? Number(n.z) : 0;
   n.parent = n.parent ?? null;
+  const rawSemanticRole = Object.hasOwn(n, "semanticRole")
+    ? n.semanticRole
+    : n.semantic_role;
+  n.semanticRole = normalizeSemanticRole(rawSemanticRole);
   n.linkPage =
     typeof n.linkPage === "string" && n.linkPage.length ? n.linkPage : null;
   n.linkEditable = Boolean(n.linkEditable);
@@ -4717,15 +5492,37 @@ function applyVisibility(result) {
     const limit = Number(result.maxComponents);
     if (limit > 0) graph.maxComponents = Math.floor(limit);
   }
+  let dsChanged = false;
+  const rawDesignSystem =
+    visibility && Object.hasOwn(visibility, "designSystem")
+      ? visibility.designSystem
+      : visibility && Object.hasOwn(visibility, "design_system")
+        ? visibility.design_system
+        : Object.hasOwn(result, "designSystem")
+          ? result.designSystem
+          : null;
+  if (rawDesignSystem && typeof rawDesignSystem === "object") {
+    const nextDesignSystem = normalizeDesignSystem(rawDesignSystem);
+    if (!sameDesignSystem(graph.designSystem, nextDesignSystem)) {
+      graph.designSystem = nextDesignSystem;
+      dsChanged = true;
+      changed = true;
+    }
+  }
   if (!visibility) {
     if (changed) {
       syncAllComponentOverrides();
       renderComponentsMenu();
     }
+    if (dsChanged) {
+      renderDesignSystemMenu();
+      syncStyleControls();
+    }
     return changed;
   }
   for (const [id, info] of Object.entries(visibility)) {
-    if (id === "components") continue;
+    if (id === "components" || id === "designSystem" || id === "design_system")
+      continue;
     if (!info || typeof info !== "object" || Array.isArray(info)) continue;
     const node = graph.nodes.find((n) => n.id === id);
     if (!node) continue;
@@ -4778,6 +5575,10 @@ function applyVisibility(result) {
           : null;
     if (Object.hasOwn(info, "linkEditable"))
       node.linkEditable = Boolean(info.linkEditable);
+    if (Object.hasOwn(info, "semanticRole"))
+      node.semanticRole = normalizeSemanticRole(info.semanticRole);
+    else if (Object.hasOwn(info, "semantic_role"))
+      node.semanticRole = normalizeSemanticRole(info.semantic_role);
     if (
       Object.hasOwn(info, "componentId") ||
       Object.hasOwn(info, "component_id")
@@ -4832,6 +5633,10 @@ function applyVisibility(result) {
   syncAllComponentOverrides();
   syncSelectionOrder();
   prunePresentationFrames();
+  if (dsChanged) {
+    renderDesignSystemMenu();
+    syncStyleControls();
+  }
   renderLayers();
   renderComponentsMenu();
   if (layoutOpen) renderLayoutMenu();
@@ -5010,6 +5815,7 @@ function snapshot(nodes) {
     collapsed: Boolean(n.collapsed),
     hidden: Boolean(n.hidden),
     userHidden: Boolean(n.userHidden),
+    semanticRole: normalizeSemanticRole(n.semanticRole),
     locked: Boolean(n.locked),
     pinned: Boolean(n.pinned),
     z: Number(n.z ?? 0),
@@ -7657,6 +8463,7 @@ function syncComponentChrome(node, formatVisible, textMode) {
 }
 
 function closeComponentPopover() {
+  closeRolePopover();
   if (!componentPopoverOpen && componentPopover.hidden) return;
   componentPopoverOpen = false;
   componentPopoverNodeId = null;
@@ -7695,6 +8502,7 @@ function setComponentPopover(open, refocus = false) {
     if (portsPopoverOpen) setPortsPopover(false);
     if (linkPagePopoverOpen) setLinkPagePopover(false);
     if (componentsOpen) setComponentsMenu(false);
+    closeRolePopover();
     closeSlash(false);
     componentPopoverOpen = true;
     componentPopoverNodeId = node.id;
@@ -7713,6 +8521,226 @@ function setComponentPopover(open, refocus = false) {
     document.activeElement.blur?.();
   controls();
   if (!componentPopoverOpen && refocus) canvas.focus({ preventScroll: true });
+}
+function roleEligibleNode() {
+  if (!graph || selection.size !== 1) return null;
+  const [node] = selection;
+  if (!node || node.locked || node.hidden) return null;
+  if (isStroke(node.kind)) return null;
+  if (tool !== "select" || editor) return null;
+  return node;
+}
+function selectedSemanticRoleNodes() {
+  return [...selection].filter(
+    (node) => node && !node.locked && !node.hidden && !isStroke(node.kind),
+  );
+}
+function roleMeta(roleId) {
+  return semanticRoles().find((role) => role.id === roleId) ?? null;
+}
+function updateRoleToggle(node = roleEligibleNode()) {
+  if (!roleToggle) return;
+  const show = Boolean(node);
+  roleToggle.hidden = !show;
+  if (!show) {
+    roleToggle.setAttribute("aria-expanded", "false");
+    roleToggle.classList.remove("active");
+    roleToggle.disabled = saving || conflict;
+    roleToggleLabel.textContent = "Role";
+    roleToggle.title = "Assign semantic role";
+    if (roleToggleDot) {
+      roleToggleDot.hidden = true;
+      roleToggleDot.style.removeProperty("--role-fill");
+      roleToggleDot.style.removeProperty("--role-stroke");
+    }
+    return;
+  }
+  const roleId = normalizeSemanticRole(node.semanticRole);
+  const role = roleId ? roleMeta(roleId) : null;
+  roleToggle.classList.toggle("active", Boolean(role));
+  if (role) {
+    const token = resolvedDesignToken(graph.designSystem, role.id);
+    if (roleToggleDot) {
+      roleToggleDot.hidden = false;
+      roleToggleDot.style.setProperty("--role-fill", rgb(token.fill));
+      roleToggleDot.style.setProperty("--role-stroke", rgb(token.stroke));
+    }
+    roleToggleLabel.textContent = `Role: ${role.label}`;
+    roleToggle.title = `Semantic role: ${role.label}`;
+  } else {
+    if (roleToggleDot) {
+      roleToggleDot.hidden = true;
+      roleToggleDot.style.removeProperty("--role-fill");
+      roleToggleDot.style.removeProperty("--role-stroke");
+    }
+    roleToggleLabel.textContent = "Role";
+    roleToggle.title = "Assign semantic role";
+  }
+  roleToggle.setAttribute(
+    "aria-expanded",
+    String(rolePopoverOpen && rolePopoverNodeId === node.id),
+  );
+  roleToggle.disabled = saving || conflict;
+}
+function renderRolePopover(node = roleEligibleNode()) {
+  if (!roleList || !node) return;
+  const current = normalizeSemanticRole(node.semanticRole);
+  const locked = saving || conflict || Boolean(drag) || Boolean(node.locked);
+  roleList.replaceChildren();
+  const none = document.createElement("button");
+  none.type = "button";
+  none.className = "role-chip role-chip-none";
+  none.dataset.role = "";
+  none.setAttribute("aria-pressed", String(!current));
+  none.disabled = locked;
+  none.textContent = "None";
+  none.title = "Clear semantic role";
+  none.onclick = () => setSelectedSemanticRole(null);
+  roleList.append(none);
+  for (const role of semanticRoles()) {
+    const token = resolvedDesignToken(graph.designSystem, role.id);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "role-chip";
+    button.dataset.role = role.id;
+    button.setAttribute("aria-pressed", String(current === role.id));
+    button.disabled = locked;
+    button.title = `${role.label} · ${role.tag}`;
+    const dot = document.createElement("span");
+    dot.className = "role-dot";
+    dot.setAttribute("aria-hidden", "true");
+    dot.style.setProperty("--role-fill", rgb(token.fill));
+    dot.style.setProperty("--role-stroke", rgb(token.stroke));
+    const label = document.createElement("span");
+    label.textContent = role.label;
+    button.append(dot, label);
+    button.onclick = () => setSelectedSemanticRole(role.id);
+    roleList.append(button);
+  }
+}
+function positionRolePopover() {
+  if (!rolePopover) return;
+  const bar = $("format");
+  if (!bar || bar.hidden) return;
+  const mainBox = canvas.getBoundingClientRect();
+  const barBox = bar.getBoundingClientRect();
+  if (!mainBox.height || !barBox.height) return;
+  const above =
+    barBox.top - mainBox.top < 120 &&
+    barBox.top - mainBox.top < mainBox.bottom - barBox.bottom;
+  if (above) {
+    rolePopover.style.top = `${Math.round(barBox.bottom - mainBox.top + 6)}px`;
+    rolePopover.style.bottom = "auto";
+  } else {
+    rolePopover.style.top = "auto";
+    rolePopover.style.bottom = `${Math.max(8, Math.round(mainBox.bottom - barBox.top + 6))}px`;
+  }
+}
+function syncRoleChrome(node, formatVisible, textMode) {
+  const show =
+    Boolean(node) &&
+    formatVisible &&
+    !textMode &&
+    tool === "select" &&
+    !editor &&
+    !brushing;
+  updateRoleToggle(show ? node : null);
+  if (!show) {
+    if (rolePopoverOpen || !rolePopover.hidden) {
+      rolePopoverOpen = false;
+      rolePopoverNodeId = null;
+    }
+    rolePopover.hidden = true;
+    return;
+  }
+  if (rolePopoverOpen && rolePopoverNodeId !== node.id) {
+    rolePopoverOpen = false;
+    rolePopoverNodeId = null;
+  }
+  if (!rolePopoverOpen) {
+    rolePopover.hidden = true;
+    return;
+  }
+  rolePopover.hidden = false;
+  positionRolePopover();
+  renderRolePopover(node);
+}
+function closeRolePopover() {
+  if (!rolePopoverOpen && rolePopover.hidden) return;
+  rolePopoverOpen = false;
+  rolePopoverNodeId = null;
+  rolePopover.hidden = true;
+  if (document.activeElement && rolePopover.contains(document.activeElement))
+    document.activeElement.blur?.();
+  updateRoleToggle();
+}
+function setRolePopover(open, refocus = false) {
+  const node = roleEligibleNode();
+  const next = Boolean(
+    open && node && !saving && !conflict && tool === "select" && !editor,
+  );
+  if (!next && !rolePopoverOpen) {
+    rolePopover.hidden = true;
+    updateRoleToggle(node);
+    return;
+  }
+  if (next) {
+    setPaperMenu(false);
+    setStyleMenu(false);
+    setViewsMenu(false);
+    if (presentOpen) setPresentMenu(false);
+    if (layoutOpen || layoutPreview || layoutPending) setLayoutMenu(false);
+    if (pagesOpen) setPagesMenu(false);
+    if (layersState.open) setLayersPanel(false);
+    if (portsPopoverOpen) setPortsPopover(false);
+    if (linkPagePopoverOpen) setLinkPagePopover(false);
+    if (componentPopoverOpen) closeComponentPopover();
+    if (componentsOpen) setComponentsMenu(false);
+    closeSlash(false);
+    rolePopoverOpen = true;
+    rolePopoverNodeId = node.id;
+  } else {
+    rolePopoverOpen = false;
+    rolePopoverNodeId = null;
+  }
+  rolePopover.hidden = !rolePopoverOpen;
+  if (rolePopoverOpen) {
+    positionRolePopover();
+    renderRolePopover(node);
+  } else if (
+    document.activeElement &&
+    rolePopover.contains(document.activeElement)
+  )
+    document.activeElement.blur?.();
+  controls();
+  if (!rolePopoverOpen && refocus) canvas.focus({ preventScroll: true });
+}
+function setSelectedSemanticRole(roleOrNull) {
+  if (!graph || saving || conflict || drag || editor) return false;
+  const role = roleOrNull == null ? null : String(roleOrNull);
+  if (role !== null && !normalizeSemanticRole(role)) return false;
+  const targets = selectedSemanticRoleNodes();
+  if (!targets.length) return false;
+  const states = [];
+  for (const node of targets) {
+    const current = normalizeSemanticRole(node.semanticRole);
+    if (current === role) continue;
+    states.push({ node, role: current });
+  }
+  if (!states.length) {
+    updateRoleToggle();
+    if (rolePopoverOpen) renderRolePopover();
+    controls();
+    return false;
+  }
+  undo.push({ semanticRoleStates: states });
+  redo.length = 0;
+  for (const node of targets) node.semanticRole = role;
+  updateRoleToggle();
+  controls();
+  preview();
+  syncSearchAfterChange();
+  return true;
 }
 
 function renderComponentsMenu() {
@@ -7959,7 +8987,8 @@ function changes() {
     parents = Object.create(null),
     frames = Object.create(null),
     ports = Object.create(null),
-    link_pages = Object.create(null);
+    link_pages = Object.create(null),
+    semantic_roles = Object.create(null);
   for (const {
     n,
     kind,
@@ -7980,6 +9009,7 @@ function changes() {
     linkPage,
     componentId,
     componentOverrides,
+    semanticRole,
   } of original) {
     if (!added.delete(n)) {
       remove_nodes.push(n.id);
@@ -8027,6 +9057,9 @@ function changes() {
     if (!sameHandles(n.handles, handles)) ports[n.id] = cloneHandles(n.handles);
     if ((n.linkPage ?? null) !== (linkPage ?? null))
       link_pages[n.id] = n.linkPage ?? null;
+    const nextSemanticRole = normalizeSemanticRole(n.semanticRole);
+    if (nextSemanticRole !== (semanticRole ?? null))
+      semantic_roles[n.id] = nextSemanticRole;
   }
   for (const n of added) {
     if (n.linkPage) link_pages[n.id] = n.linkPage;
@@ -8175,9 +9208,14 @@ function changes() {
   const componentEdits = !sameComponentList(graph.components, savedComponents)
     ? { components: (graph.components ?? []).map(cloneComponentDef) }
     : {};
+  const designSystem = !sameDesignSystem(graph.designSystem, savedDesignSystem)
+    ? { design_system: serializeDesignSystem(graph.designSystem) }
+    : {};
   return {
     ...componentEdits,
     ...(Object.keys(component_bindings).length ? { component_bindings } : {}),
+    ...designSystem,
+    ...(Object.keys(semantic_roles).length ? { semantic_roles } : {}),
     ...visualStyle,
     ...paper,
     ...bookmarks,
@@ -8332,12 +9370,15 @@ function nodeDraft(n) {
     ...(n.kind === "Boundary" ? { frame: cloneFrame(n.frame) } : {}),
     component_id: n.componentId ?? null,
     component_overrides: normalizeComponentOverrides(n.componentOverrides),
+    semantic_role: normalizeSemanticRole(n.semanticRole),
   };
 }
 
 function dirty(edits) {
   return (
     !sameComponentList(graph.components, savedComponents) ||
+    !sameDesignSystem(graph.designSystem, savedDesignSystem) ||
+    Object.keys(edits.semantic_roles ?? {}).length > 0 ||
     Object.keys(edits.component_bindings ?? {}).length > 0 ||
     Object.values(edits).some((group) =>
       Array.isArray(group)
@@ -11282,6 +12323,11 @@ function showStyle() {
     formatVisible,
     textMode,
   );
+  syncRoleChrome(
+    formatVisible && selection.size === 1 ? roleEligibleNode() : null,
+    formatVisible,
+    textMode,
+  );
 
   textToggle.hidden = !textEligible || brushing;
   textToggle.setAttribute("aria-expanded", String(textMode));
@@ -11722,6 +12768,7 @@ function scoreNodeToken(token, fields) {
   }
   if (fields.tech && fields.tech.includes(token)) return 50;
   if (fields.body && fields.body.includes(token)) return 50;
+  if (fields.role && fields.role.includes(token)) return 46;
   if (fields.terms.includes(token)) return 48;
   if (fields.kindAll.includes(token)) return 40;
   if (fields.parents.includes(token)) return 32;
@@ -11815,6 +12862,9 @@ function runSearchQuery(raw) {
     }
     if (overrideKeys(node.componentOverrides).length)
       extraTerms.push("override");
+    const roleId = normalizeSemanticRole(node.semanticRole);
+    const role = roleId ? roleMeta(roleId) : null;
+    if (role) extraTerms.push(role.id, role.label, role.tag);
     const terms = [...info.terms, kind, badge, ...extraTerms]
       .map((term) => String(term).toLowerCase())
       .filter(Boolean);
@@ -11829,6 +12879,7 @@ function runSearchQuery(raw) {
       kindAll: uniqueTerms.join(" "),
       parents: ancestors.map((item) => item.title.toLowerCase()).join(" "),
       component: String(componentName).toLowerCase(),
+      role: role ? `${role.id} ${role.label} ${role.tag}`.toLowerCase() : "",
       id: String(node.id ?? "").toLowerCase(),
     };
     let score = 0;
@@ -12685,6 +13736,7 @@ function controls(message) {
     (Boolean(selectedShape.componentEditable) ||
       (Boolean(selectedShape.componentId) &&
         Boolean(componentById(selectedShape.componentId))));
+  const roleSelected = Boolean(roleEligibleNode());
   $("format").hidden =
     !!editor ||
     !!drag?.probe ||
@@ -12693,7 +13745,8 @@ function controls(message) {
       !portsSelected &&
       !linkSelected &&
       !textSelected &&
-      !componentSelected) ||
+      !componentSelected &&
+      !roleSelected) ||
     lockedSelected ||
     tool !== "select";
   showStyle();
@@ -13060,6 +14113,40 @@ function restore(from, to) {
     syncSearchAfterChange();
     return;
   }
+  if (group.designSystem) {
+    to.push({ designSystem: cloneDesignSystem(graph.designSystem) });
+    graph.designSystem = normalizeDesignSystem(group.designSystem);
+    renderDesignSystemMenu();
+    syncStyleControls();
+    controls();
+    preview();
+    syncSearchAfterChange();
+    return;
+  }
+  if (Array.isArray(group.semanticRoleStates)) {
+    const states = group.semanticRoleStates
+      .map((state) => {
+        const node =
+          graph.nodes.find((item) => item.id === state.node?.id) ?? state.node;
+        return node ? { node, role: state.role ?? null } : null;
+      })
+      .filter(Boolean);
+    if (states.length) {
+      to.push({
+        semanticRoleStates: states.map(({ node }) => ({
+          node,
+          role: normalizeSemanticRole(node.semanticRole),
+        })),
+      });
+      for (const { node, role } of states)
+        node.semanticRole = normalizeSemanticRole(role);
+    }
+    updateRoleToggle();
+    controls();
+    preview();
+    syncSearchAfterChange();
+    return;
+  }
   if (group.portsEdit) {
     clearEdge();
     const edit = group.portsEdit;
@@ -13393,6 +14480,8 @@ function syncSavedBaselines(result) {
   savedStyle = normalizeVisualStyle(graph.style);
   graph.style = savedStyle;
   previewedStyle = savedStyle;
+  graph.designSystem = normalizeDesignSystem(graph.designSystem);
+  savedDesignSystem = cloneDesignSystem(graph.designSystem);
   savedBookmarks = cloneBookmarks(graph.bookmarks);
   graph.presentation_frames = clonePresentationFrames(
     graph.presentation_frames ?? [],
@@ -13683,7 +14772,7 @@ canvas.onpointerdown = (e) => {
   editor?.blur();
   if (
     e.target.closest(
-      "#format,#tools,#route,#exit-focus,#exit-present,#presenter-bar,#slash-palette,#minimap-wrap,#search-bar,#layers-panel,#ports-popover,#link-page-popover,#component-popover,#breadcrumbs-bar,#pages-menu,#link-badges,.page-link-badge",
+      "#format,#tools,#route,#exit-focus,#exit-present,#presenter-bar,#slash-palette,#minimap-wrap,#search-bar,#layers-panel,#ports-popover,#link-page-popover,#component-popover,#role-popover,#breadcrumbs-bar,#pages-menu,#link-badges,.page-link-badge",
     )
   )
     return;
@@ -14243,7 +15332,10 @@ canvas.onpointercancel = canvas.onlostpointercapture = (e) => {
 canvas.addEventListener(
   "wheel",
   (e) => {
-    if (editor || e.target.closest?.("#ports-popover, #component-popover"))
+    if (
+      editor ||
+      e.target.closest?.("#ports-popover, #component-popover, #role-popover")
+    )
       return;
     e.preventDefault();
     if (!drag)
@@ -14288,6 +15380,26 @@ canvas.addEventListener("pointerleave", () => {
   lastPointer = null;
 });
 document.onkeydown = (e) => {
+  const typingInField = Boolean(
+    e.target.closest?.("input, textarea, [contenteditable]"),
+  );
+  if (
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    e.shiftKey &&
+    !e.repeat &&
+    !typingInField &&
+    !presentState.active &&
+    !focus.on &&
+    !editor &&
+    graph?.shapes &&
+    (e.code === "KeyD" || e.key.toLowerCase() === "d")
+  ) {
+    e.preventDefault();
+    openStyleTokens();
+    return;
+  }
   if (e.target.closest?.("#present-menu")) {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -14373,6 +15485,13 @@ document.onkeydown = (e) => {
     if (e.key === "Escape") {
       e.preventDefault();
       setComponentPopover(false, true);
+    }
+    return;
+  }
+  if (e.target.closest?.("#role-popover")) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setRolePopover(false, true);
     }
     return;
   }
@@ -14558,6 +15677,7 @@ document.onkeydown = (e) => {
     !portsPopoverOpen &&
     !linkPagePopoverOpen &&
     !componentPopoverOpen &&
+    !rolePopoverOpen &&
     !componentsOpen &&
     !searchState.open &&
     !slashState &&
@@ -14578,6 +15698,11 @@ document.onkeydown = (e) => {
     return;
   }
   if (e.key === "Escape") {
+    if (rolePopoverOpen) {
+      e.preventDefault();
+      setRolePopover(false, true);
+      return;
+    }
     if (styleOpen) {
       e.preventDefault();
       setStyleMenu(false);
@@ -14797,7 +15922,7 @@ document.onkeydown = (e) => {
       setStyleMenu(false);
     const inChrome = Boolean(
       e.target.closest?.(
-        "input, textarea, [contenteditable], [role='menu'], [role='dialog'], #present-menu, #style-menu, #views-menu, #pages-menu, #paper-menu, #layout-menu, #ports-popover, #link-page-popover, #component-popover, #components-menu, #search-bar, #layers-panel, #slash-palette, #presenter-bar",
+        "input, textarea, [contenteditable], [role='menu'], [role='dialog'], #present-menu, #style-menu, #views-menu, #pages-menu, #paper-menu, #layout-menu, #ports-popover, #link-page-popover, #component-popover, #role-popover, #components-menu, #search-bar, #layers-panel, #slash-palette, #presenter-bar",
       ),
     );
     if (
@@ -15058,6 +16183,11 @@ componentToggle.onclick = () => {
   setComponentPopover(!componentPopoverOpen);
 };
 componentPopoverClose.onclick = () => setComponentPopover(false, true);
+roleToggle.onclick = () => {
+  if (!roleEligibleNode()) return;
+  setRolePopover(!rolePopoverOpen);
+};
+rolePopoverClose.onclick = () => setRolePopover(false, true);
 compMakeForm.onsubmit = (e) => {
   e.preventDefault();
   const node = componentEligibleNode();
@@ -15170,6 +16300,25 @@ presentPrev.onclick = () => stepPresentation(-1);
 presentNext.onclick = () => stepPresentation(1);
 presentPause.onclick = () => togglePresentationPause();
 styleBtn.onclick = () => setStyleMenu(!styleOpen);
+styleTabMedium.onclick = () => setStyleTab("medium");
+styleTabTokens.onclick = () => setStyleTab("tokens");
+styleMenu?.querySelector(".style-tabs")?.addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  e.preventDefault();
+  const nextTab = styleTab === "medium" ? "tokens" : "medium";
+  setStyleTab(nextTab);
+  (nextTab === "tokens" ? styleTabTokens : styleTabMedium)?.focus({
+    preventScroll: true,
+  });
+});
+dsReset.onclick = () => resetDesignSystemOverrides();
+dsCopyJson.onclick = () => copyDesignSystemJson();
+dsImportToggle.onclick = () => setImportBoxOpen(!dsImportOpen);
+dsImportApply.onclick = () => applyImportedDesignSystem();
+dsImportCancel.onclick = () => closeImportBox(true);
+dsImportInput.oninput = () => {
+  if (dsImportError && !dsImportError.hidden) showImportError("");
+};
 $("paper").onclick = () => setPaperMenu(!paperOpen);
 for (const b of paperMenu.querySelectorAll("[data-paper-pattern]"))
   b.onclick = () => setPaper({ pattern: b.dataset.paperPattern });
@@ -15192,6 +16341,8 @@ document.addEventListener("pointerdown", (e) => {
     !e.target.closest?.("#component-popover, #component-toggle")
   )
     setComponentPopover(false);
+  if (rolePopoverOpen && !e.target.closest?.("#role-popover, #role-toggle"))
+    setRolePopover(false);
   if (componentsOpen && !e.target.closest?.("#components-wrap"))
     setComponentsMenu(false);
   if (slashState && !e.target.closest?.("#slash-palette")) closeSlash(false);
@@ -15362,6 +16513,9 @@ $("detail-tier").onclick = cycleSemanticZoom;
 $("minus").onclick = () => scale(0.8);
 $("plus").onclick = () => scale(1.25);
 window.onresize = fit;
+window.addEventListener("resize", () => {
+  if (rolePopoverOpen) positionRolePopover();
+});
 window.onbeforeunload = (e) => {
   if (editor || (original && dirty(changes()))) {
     e.preventDefault();
@@ -15409,6 +16563,8 @@ function mountScene(data, opts = {}) {
   paperMenu.hidden = true;
   $("paper").setAttribute("aria-expanded", "false");
   styleOpen = false;
+  styleTab = "medium";
+  dsImportOpen = false;
   styleMenu.hidden = true;
   styleBtn.setAttribute("aria-expanded", "false");
   viewsOpen = false;
@@ -15432,6 +16588,9 @@ function mountScene(data, opts = {}) {
   componentPopoverOpen = false;
   componentPopoverNodeId = null;
   componentPopover.hidden = true;
+  rolePopoverOpen = false;
+  rolePopoverNodeId = null;
+  rolePopover.hidden = true;
   compMakeInput.value = "";
   compMakeInput.removeAttribute("aria-invalid");
   componentsOpen = false;
@@ -15507,7 +16666,7 @@ function mountScene(data, opts = {}) {
   if (
     document.activeElement &&
     document.activeElement.closest?.(
-      "#search-bar, #layers-panel, #views-menu, #pages-menu, #present-menu, #presenter-bar, #exit-present, #ports-popover, #link-page-popover, #component-popover, #components-wrap, #style-wrap, #paper-wrap, #layout-wrap",
+      "#search-bar, #layers-panel, #views-menu, #pages-menu, #present-menu, #presenter-bar, #exit-present, #ports-popover, #link-page-popover, #component-popover, #role-popover, #components-wrap, #style-wrap, #paper-wrap, #layout-wrap",
     )
   )
     document.activeElement.blur?.();
@@ -15548,7 +16707,10 @@ function mountScene(data, opts = {}) {
   graph.style = normalizeVisualStyle(graph.style);
   savedStyle = graph.style;
   previewedStyle = graph.style;
+  graph.designSystem = normalizeDesignSystem(graph.designSystem);
+  savedDesignSystem = cloneDesignSystem(graph.designSystem);
   renderStyleMenu();
+  renderDesignSystemMenu();
   applyGrid();
   graph.bookmarks = cloneBookmarks(graph.bookmarks ?? []);
   graph.collaborators = Array.isArray(graph.collaborators)

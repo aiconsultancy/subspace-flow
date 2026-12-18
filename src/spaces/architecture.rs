@@ -4,6 +4,7 @@ pub(crate) mod brush;
 mod canvas_file;
 mod cloud;
 mod components;
+mod design_system;
 mod direct;
 pub(crate) use direct::{CYCLE, Direction, change_shape};
 pub(crate) mod eraser;
@@ -151,6 +152,9 @@ pub struct Architecture {
     components_open: bool,
     component_renaming: Option<String>,
     component_input: Entity<InputState>,
+    design_system_open: bool,
+    ds_selected_role: gpui_flow::SemanticRole,
+    ds_status: Option<String>,
     present_open: bool,
     presenting: bool,
     present_panels: Option<(bool, bool)>,
@@ -352,6 +356,8 @@ impl Architecture {
             self.stop_presentation_mode(None, cx);
             self.present_open = false;
             self.editing_slide_id = None;
+            self.design_system_open = false;
+            self.ds_status = None;
         }
         if on && (self.layout_open || self.layout_preview.is_some()) {
             self.discard_layout_preview(cx);
@@ -366,6 +372,8 @@ impl Architecture {
             self.renaming_page = None;
             self.components_open = false;
             self.component_renaming = None;
+            self.design_system_open = false;
+            self.ds_status = None;
             self.layers_open = false;
             self.layers_needs_focus = false;
             self.focus_panels = Some((self.show_library, self.properties));
@@ -532,6 +540,8 @@ impl Architecture {
         self.show_text = false;
         self.present_open = false;
         self.editing_slide_id = None;
+        self.design_system_open = false;
+        self.ds_status = None;
         if !self.core.state.read(cx).interactive {
             self.toast = "Unlock the drawing to make changes.".into();
             return;
@@ -562,12 +572,14 @@ impl Architecture {
         let presentation_frames = graph.presentation_frames;
         let components = graph.components;
         let style = graph.style;
+        let design_system = graph.design_system.clone();
         self.edit(cx, |s| {
             s.push_document_undo();
             s.set_nodes(graph.nodes);
             s.set_edges(graph.edges);
             s.paper = graph.paper.unwrap_or_default();
             s.style = style;
+            s.design_system = design_system;
             s.set_expanded_trunks(graph.expanded_trunks);
             s.set_layout_constraints(graph.layout_constraints);
             s.presentation_frames = presentation_frames;
@@ -1041,6 +1053,8 @@ impl Architecture {
         self.renaming_bookmark = None;
         self.components_open = false;
         self.component_renaming = None;
+        self.design_system_open = false;
+        self.ds_status = None;
         let (ox, oy) = self.core.flow.read(cx).canvas_origin();
         let (anchor, screen) = {
             let state = self.core.state.read(cx);
@@ -1510,6 +1524,11 @@ impl Render for Architecture {
                 if s.components_open {
                     s.components_open = false;
                     s.component_renaming = None;
+                    cx.notify();
+                }
+                if s.design_system_open {
+                    s.design_system_open = false;
+                    s.ds_status = None;
                     cx.notify();
                 }
                 // Only a press on empty graph space starts a marquee.
@@ -2144,6 +2163,34 @@ impl Render for Architecture {
                 && !key.modifiers.platform
                 && !key.modifiers.control
                 && !key.modifiers.alt
+                && key.key.eq_ignore_ascii_case("d")
+                && !event.is_held
+                && !this.focus
+                && !this.presenting
+                && !this.present_open
+                && this.editing.is_none()
+                && this.slash.is_none()
+                && this.file_input.is_none()
+                && !this.find_open
+                && this.layout_preview.is_none()
+                && !this.layers_input.focus_handle(cx).is_focused(w)
+                && !this.search.focus_handle(cx).is_focused(w)
+                && !this.page_input.focus_handle(cx).is_focused(w)
+                && !this.bookmark_input.focus_handle(cx).is_focused(w)
+                && !this.port_input.focus_handle(cx).is_focused(w)
+                && !this.component_input.focus_handle(cx).is_focused(w)
+                && !this.slash_input.focus_handle(cx).is_focused(w)
+                && !this.slide_title_input.focus_handle(cx).is_focused(w)
+                && !this.slide_notes_input.focus_handle(cx).is_focused(w)
+            {
+                cx.stop_propagation();
+                this.toggle_design_system(cx);
+                return;
+            }
+            if key.modifiers.shift
+                && !key.modifiers.platform
+                && !key.modifiers.control
+                && !key.modifiers.alt
                 && key.key.eq_ignore_ascii_case("y")
                 && !event.is_held
                 && !this.focus
@@ -2297,6 +2344,13 @@ impl Render for Architecture {
                 cx.stop_propagation();
                 cx.notify();
             } else if key.key == "escape" {
+                if this.design_system_open {
+                    this.design_system_open = false;
+                    this.ds_status = None;
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.find_open {
                     this.close_find(w, cx);
                     cx.stop_propagation();
@@ -2401,7 +2455,11 @@ impl Render for Architecture {
         .child(self.find_overlay(cx))
         .child(self.layers_overlay(cx))
         .when(
-            self.editing.is_none() && !self.space_pan && self.tool == "select" && !self.presenting,
+            self.editing.is_none()
+                && !self.space_pan
+                && self.tool == "select"
+                && !self.presenting
+                && !self.design_system_open,
             |el| {
                 el.when_some(self.selection_bar(cx), |el, bar| el.child(bar))
                     .when_some(self.branch_controls(cx), |el, controls| el.child(controls))
@@ -2411,6 +2469,7 @@ impl Render for Architecture {
             (!self.focus || self.dock_revealed) && !self.presenting,
             |el| el.child(self.dock(cx)),
         )
+        .child(self.design_system_popover(cx))
         .when_some(self.focus_exit(cx), |el, exit| el.child(exit))
         .when_some(self.focus_reveal(cx), |el, reveal| el.child(reveal))
         .when_some(self.presentation_overlay(cx), |el, overlay| {
@@ -2646,7 +2705,15 @@ impl Dashboard for Architecture {
                         }) {
                             return div().size_full().into_any_element();
                         }
-                        let (zoom, detail, child_count, proxy_count, page_names, doc_style) = {
+                        let (
+                            zoom,
+                            detail,
+                            child_count,
+                            proxy_count,
+                            page_names,
+                            doc_style,
+                            design_system,
+                        ) = {
                             let s = state.read(cx);
                             let page_names = owner
                                 .upgrade()
@@ -2668,6 +2735,7 @@ impl Dashboard for Architecture {
                                 },
                                 page_names,
                                 s.active_visual_style(),
+                                s.design_system.clone(),
                             )
                         };
                         let drill_owner = owner.clone();
@@ -2696,6 +2764,7 @@ impl Dashboard for Architecture {
                                 Some(state.clone()),
                                 Some(&links),
                                 doc_style,
+                                &design_system,
                                 cx,
                             ))
                             .on_mouse_down(MouseButton::Left, move |e, w, cx| {
@@ -2947,6 +3016,9 @@ impl Dashboard for Architecture {
             components_open: false,
             component_renaming: None,
             component_input,
+            design_system_open: false,
+            ds_selected_role: gpui_flow::SemanticRole::Service,
+            ds_status: None,
             present_open: false,
             presenting: false,
             present_panels: None,
@@ -3097,6 +3169,7 @@ impl Dashboard for Architecture {
                 KeyHelp::new("⇧A", "Preview and apply layouts"),
                 KeyHelp::new("⇧P", "Pin or unpin shapes in layout"),
                 KeyHelp::new("⇧Y", "Switch visual style"),
+                KeyHelp::new("⇧D", "Design system tokens"),
                 KeyHelp::new("F / ⌘\\", "Toggle focus mode"),
                 KeyHelp::new("⌘F", "Find in diagram"),
                 KeyHelp::new("⌘[ / ⌘]", "Back / forward pages"),

@@ -282,6 +282,8 @@ impl Architecture {
         self.editing_slide_id = None;
         self.layers_open = false;
         self.layers_needs_focus = false;
+        self.design_system_open = false;
+        self.ds_status = None;
         self.slash = None;
         self.branch = None;
         self.components_open = true;

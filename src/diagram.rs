@@ -193,6 +193,10 @@ pub struct Layout {
     #[serde(default)]
     pub style: Option<gpui_flow::VisualStyle>,
     #[serde(default)]
+    pub design_system: Option<gpui_flow::DesignSystem>,
+    #[serde(default)]
+    pub semantic_roles: HashMap<String, Option<gpui_flow::SemanticRole>>,
+    #[serde(default)]
     pub bookmarks: Option<Vec<gpui_flow::ViewportBookmark>>,
     #[serde(default)]
     pub expanded_trunks: Option<Vec<String>>,
@@ -254,6 +258,8 @@ impl Layout {
             || self.layout_constraints.is_some()
             || self.paper.is_some()
             || self.style.is_some()
+            || self.design_system.is_some()
+            || !self.semantic_roles.is_empty()
             || self.bookmarks.is_some()
             || self.expanded_trunks.is_some()
             || self.layout_preview.is_some()
@@ -555,6 +561,8 @@ struct NewNode {
     pub component_id: Option<String>,
     #[serde(default)]
     pub component_overrides: gpui_flow::ComponentOverrides,
+    #[serde(default)]
+    pub semantic_role: Option<gpui_flow::SemanticRole>,
 }
 
 #[derive(Deserialize)]
@@ -838,11 +846,13 @@ impl Diagram {
         };
         let presentation_frames = doc.presentation_frames;
         let components = doc.components;
+        let design_system = doc.design_system;
         let mut state = FlowState::new(doc.nodes, doc.edges);
         state.sync_boundary_collapse();
         state.viewport = doc.viewport;
         state.paper = doc.paper.unwrap_or_default();
         state.style = doc.style;
+        state.design_system = design_system;
         state.bookmarks = doc.bookmarks;
         state.set_expanded_trunks(doc.expanded_trunks);
         state.set_layout_constraints(doc.layout_constraints);
@@ -873,6 +883,7 @@ impl Diagram {
                 "user_hidden":n.user_hidden,"locked":n.locked,"pinned":n.pinned,
                 "shape":n.shape,"handles":n.handles,"stroke_points":n.stroke_points,
                 "link_page":n.link_page,
+                "semantic_role":n.semantic_role,
                 "component_id":n.component_id,"component_overrides":n.component_overrides
             });
             if let Some(key) = n.node_type.as_deref()
@@ -901,6 +912,7 @@ impl Diagram {
         json!({"name":name,"board":self.board,"revision":self.revision,"nodes":nodes,
             "edges":self.state.edges,"assets":artwork,"viewport":self.state.viewport,
             "paper":self.state.paper,"style":self.state.active_visual_style().id(),
+            "design_system":self.state.design_system,
             "bookmarks":self.state.bookmarks,
             "expanded_trunks":self.state.expanded_trunks,
             "layout_constraints":self.state.layout_constraints,
@@ -1216,6 +1228,9 @@ impl Diagram {
     pub fn apply_layout(&mut self, mut layout: Layout) -> Result<Vec<usize>, String> {
         let paper = layout.paper.take();
         let style = layout.style.take();
+        let design_system = layout.design_system.take();
+        let semantic_roles = std::mem::take(&mut layout.semantic_roles);
+        let has_design_edits = design_system.is_some() || !semantic_roles.is_empty();
         let bookmarks = layout.bookmarks.take();
         let expanded_trunks = layout.expanded_trunks.take();
         let presentation_frames = layout.presentation_frames.take();
@@ -1248,6 +1263,21 @@ impl Diagram {
         if style.is_some() && self.board != Board::Architecture {
             return Err("Visual style requires a Draw document".into());
         }
+        if has_design_edits && self.board != Board::Architecture {
+            return Err("Design systems require a Draw document".into());
+        }
+        if let Some(ref next) = design_system
+            && !next.is_valid()
+        {
+            return Err("Invalid design system".into());
+        }
+        if semantic_roles
+            .keys()
+            .any(|id| layout.remove_nodes.contains(id))
+        {
+            return Err("Unknown node for semantic role".into());
+        }
+        validate_semantic_roles(&self.state.nodes, &semantic_roles, &locked)?;
         if let Some(ref list) = bookmarks {
             if self.board != Board::Architecture {
                 return Err("Viewport bookmarks require a Draw document".into());
@@ -1333,6 +1363,8 @@ impl Diagram {
             && !has_pin_edits
             && (paper.is_some()
                 || style.is_some()
+                || design_system.is_some()
+                || !semantic_roles.is_empty()
                 || bookmarks.is_some()
                 || expanded_trunks.is_some()
                 || presentation_frames.is_some()
@@ -1366,8 +1398,14 @@ impl Diagram {
             if let Some(next) = components {
                 apply_component_list(&mut self.state, next);
             }
-            let changed = apply_component_bindings(&mut self.state, component_bindings);
+            if let Some(next) = design_system {
+                self.state.design_system = next;
+            }
+            let mut changed = apply_component_bindings(&mut self.state, component_bindings);
             self.state.sync_component_overrides();
+            changed.extend(apply_semantic_roles(&mut self.state.nodes, &semantic_roles));
+            changed.sort_unstable();
+            changed.dedup();
             return Ok(changed);
         }
         let rollback = (!collapsed.is_empty()
@@ -1379,6 +1417,8 @@ impl Diagram {
             || !layout.ports.is_empty()
             || has_pin_edits
             || style.is_some()
+            || design_system.is_some()
+            || !semantic_roles.is_empty()
             || !frames.is_empty()
             || !reflow_frames.is_empty()
             || has_link_pages
@@ -1393,6 +1433,7 @@ impl Diagram {
                 self.state.isolated_layer.clone(),
                 self.state.presentation_frames.clone(),
                 self.state.style,
+                self.state.design_system.clone(),
                 self.state.components.clone(),
             )
         });
@@ -1751,6 +1792,8 @@ impl Diagram {
             && reflow_frames.is_empty()
             && paper.is_none()
             && style.is_none()
+            && design_system.is_none()
+            && semantic_roles.is_empty()
             && bookmarks.is_none()
             && expanded_trunks.is_none()
             && !has_link_pages
@@ -1816,6 +1859,11 @@ impl Diagram {
                     &self.state.edges,
                 );
             }
+            if let Some(next) = design_system {
+                self.state.design_system = next;
+            }
+            let mut role_changes = apply_semantic_roles(&mut self.state.nodes, &semantic_roles);
+            changed.append(&mut role_changes);
             changed.sort_unstable();
             changed.dedup();
             Ok(changed)
@@ -1828,6 +1876,7 @@ impl Diagram {
                 isolated_layer,
                 presentation_frames,
                 old_style,
+                old_design_system,
                 old_components,
             )) = rollback
         {
@@ -1837,6 +1886,7 @@ impl Diagram {
             self.state.isolated_layer = isolated_layer;
             self.state.presentation_frames = presentation_frames;
             self.state.style = old_style;
+            self.state.design_system = old_design_system;
             self.state.components = old_components;
             self.state.rebuild_lookup();
         }
@@ -2097,6 +2147,9 @@ impl Diagram {
                 node.component_id = Some(component_id.clone().into());
                 node.component_overrides = draft.component_overrides;
             }
+            node.semantic_role = draft
+                .semantic_role
+                .or_else(|| comp_def.as_ref().and_then(|def| def.semantic_role));
             additions.push(node);
         }
         restored.sort_by_key(|(index, _)| *index);
@@ -2779,6 +2832,7 @@ impl Diagram {
             .clone();
         let paper = graph.paper.unwrap_or_default();
         let style = graph.style;
+        let design_system = graph.design_system;
         let bookmarks = graph.bookmarks;
         let expanded_trunks = graph.expanded_trunks;
         let layout_constraints = graph.layout_constraints;
@@ -2792,6 +2846,7 @@ impl Diagram {
         state.sync_boundary_collapse();
         state.paper = paper;
         state.style = style;
+        state.design_system = design_system;
         state.bookmarks = bookmarks;
         state.set_expanded_trunks(expanded_trunks);
         state.set_layout_constraints(layout_constraints);
@@ -2814,6 +2869,7 @@ impl Diagram {
         let backup_viewport = self.state.viewport;
         let backup_paper = self.state.paper;
         let backup_style = self.state.style;
+        let backup_design_system = self.state.design_system.clone();
         let backup_bookmarks = self.state.bookmarks.clone();
         let backup_trunks = self.state.expanded_trunks.clone();
         let backup_constraints = self.state.layout_constraints.clone();
@@ -2871,10 +2927,13 @@ impl Diagram {
                         self.flush_active_page()?;
                     }
                     let current_style = self.state.active_visual_style();
+                    let current_design_system = self.state.design_system.clone();
                     self.pages.push(DrawingPage {
                         id: id.clone(),
                         name,
-                        graph: formats::empty_page_document().with_style(current_style),
+                        graph: formats::empty_page_document()
+                            .with_style(current_style)
+                            .with_design_system(current_design_system),
                     });
                     if switch {
                         self.active_page = id.clone();
@@ -2967,6 +3026,7 @@ impl Diagram {
             state.sync_boundary_collapse();
             state.paper = backup_paper;
             state.style = backup_style;
+            state.design_system = backup_design_system;
             state.bookmarks = backup_bookmarks;
             state.set_expanded_trunks(backup_trunks);
             state.set_layout_constraints(backup_constraints);
@@ -3085,6 +3145,45 @@ fn prune_presentation_frame_refs(
             .journey_edges
             .retain(|id| edge_ids.contains(id.as_ref()));
     }
+}
+
+fn validate_semantic_roles(
+    nodes: &[gpui_flow::FlowNode],
+    roles: &HashMap<String, Option<gpui_flow::SemanticRole>>,
+    locked: &BTreeMap<String, bool>,
+) -> Result<(), String> {
+    for (id, role) in roles {
+        let Some(node) = nodes.iter().find(|node| node.id.as_ref() == id.as_str()) else {
+            return Err(format!("Unknown node for semantic role: {id}"));
+        };
+        let effective_locked = locked.get(id).copied().unwrap_or(node.locked);
+        if effective_locked {
+            return Err(format!("Layer {id} is locked"));
+        }
+        if !node.stroke_points.is_empty() || ink::is_stroke(kind(node)) {
+            return Err("Ink cannot have a semantic role".into());
+        }
+        let _ = role;
+    }
+    Ok(())
+}
+
+fn apply_semantic_roles(
+    nodes: &mut [gpui_flow::FlowNode],
+    roles: &HashMap<String, Option<gpui_flow::SemanticRole>>,
+) -> Vec<usize> {
+    let mut changed = Vec::new();
+    for (id, role) in roles {
+        if let Some((index, node)) = nodes
+            .iter_mut()
+            .enumerate()
+            .find(|(_, node)| node.id.as_ref() == id.as_str())
+        {
+            node.semantic_role = *role;
+            changed.push(index);
+        }
+    }
+    changed
 }
 
 fn validate_layout_constraints(
@@ -5178,11 +5277,11 @@ Handles orders",
         assert_eq!(boundary_node["proxyCount"], json!(0));
         assert_eq!(
             scene::visibility(&diagram)["group"],
-            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": -1, "parent": null, "label": "Storefront", "linkPage": null, "linkEditable": true, "textEditable": true, "textStyle": {}, "componentId": null, "componentName": null, "componentOverrides": {}, "componentEditable": true, "childCount": 2, "proxyCount": 0, "frame": {"padding": 24, "gap": gpui_flow::DEFAULT_FRAME_GAP, "title": "inline", "background": "tinted", "reflow": "none", "fill": null, "stroke": 0x147eba}, "resize": {"minWidth": 160.0, "minHeight": 96.0, "maxWidth": null, "maxHeight": null, "ratio": false}})
+            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": -1, "parent": null, "label": "Storefront", "linkPage": null, "linkEditable": true, "textEditable": true, "textStyle": {}, "semanticRole": null, "componentId": null, "componentName": null, "componentOverrides": {}, "componentEditable": true, "childCount": 2, "proxyCount": 0, "frame": {"padding": 24, "gap": gpui_flow::DEFAULT_FRAME_GAP, "title": "inline", "background": "tinted", "reflow": "none", "fill": null, "stroke": 0x147eba}, "resize": {"minWidth": 160.0, "minHeight": 96.0, "maxWidth": null, "maxHeight": null, "ratio": false}})
         );
         assert_eq!(
             scene::visibility(&diagram)["a"],
-            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "label": "Web app", "linkPage": null, "linkEditable": true, "textEditable": true, "textStyle": {}, "componentId": null, "componentName": null, "componentOverrides": {}, "componentEditable": true, "appearance": {"fill": null, "stroke": null, "style": {"stroke_width": null, "opacity": 100, "radius": null}, "sketch": false}, "resolved": {"fill": 14478079, "stroke": 2504530, "style": {"stroke_width": null, "opacity": 100, "radius": null}, "sketch": false}, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": true})
+            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "label": "Web app", "linkPage": null, "linkEditable": true, "textEditable": true, "textStyle": {}, "semanticRole": null, "componentId": null, "componentName": null, "componentOverrides": {}, "componentEditable": true, "appearance": {"fill": null, "stroke": null, "style": {"stroke_width": null, "opacity": 100, "radius": null}, "sketch": false}, "resolved": {"fill": 14478079, "stroke": 2504530, "style": {"stroke_width": null, "opacity": 100, "radius": null}, "sketch": false}, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": true})
         );
         assert!(scene::highlight(&mut diagram, "external").unwrap()["endpoints"].is_object());
 
@@ -5233,11 +5332,12 @@ Handles orders",
         assert_eq!(
             scene::visibility(&diagram),
             json!({
-                "group": {"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": true, "z": -1, "parent": null, "label": "Storefront", "linkPage": null, "linkEditable": true, "textEditable": true, "textStyle": {}, "componentId": null, "componentName": null, "componentOverrides": {}, "componentEditable": true, "childCount": 2, "proxyCount": 1, "frame": {"padding": 24, "gap": gpui_flow::DEFAULT_FRAME_GAP, "title": "inline", "background": "tinted", "reflow": "none", "fill": null, "stroke": 0x147eba}, "resize": {"minWidth": 160.0, "minHeight": 96.0, "maxWidth": null, "maxHeight": null, "ratio": false}},
-                "a": {"hidden": true, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "label": "Web app", "linkPage": null, "linkEditable": false, "textEditable": false, "textStyle": {}, "componentId": null, "componentName": null, "componentOverrides": {}, "componentEditable": false, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": false},
-                "b": {"hidden": true, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "label": "Orders API", "linkPage": null, "linkEditable": false, "textEditable": false, "textStyle": {}, "componentId": null, "componentName": null, "componentOverrides": {}, "componentEditable": false, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": false},
-                "out": {"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": null, "label": "Payments", "linkPage": null, "linkEditable": true, "textEditable": true, "textStyle": {}, "componentId": null, "componentName": null, "componentOverrides": {}, "componentEditable": true, "appearance": {"fill": null, "stroke": null, "style": {"stroke_width": null, "opacity": 100, "radius": null}, "sketch": false}, "resolved": {"fill": 14478079, "stroke": 2504530, "style": {"stroke_width": null, "opacity": 100, "radius": null}, "sketch": false}, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": true},
-                "components": []
+                "group": {"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": true, "z": -1, "parent": null, "label": "Storefront", "linkPage": null, "linkEditable": true, "textEditable": true, "textStyle": {}, "semanticRole": null, "componentId": null, "componentName": null, "componentOverrides": {}, "componentEditable": true, "childCount": 2, "proxyCount": 1, "frame": {"padding": 24, "gap": gpui_flow::DEFAULT_FRAME_GAP, "title": "inline", "background": "tinted", "reflow": "none", "fill": null, "stroke": 0x147eba}, "resize": {"minWidth": 160.0, "minHeight": 96.0, "maxWidth": null, "maxHeight": null, "ratio": false}},
+                "a": {"hidden": true, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "label": "Web app", "linkPage": null, "linkEditable": false, "textEditable": false, "textStyle": {}, "semanticRole": null, "componentId": null, "componentName": null, "componentOverrides": {}, "componentEditable": false, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": false},
+                "b": {"hidden": true, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "label": "Orders API", "linkPage": null, "linkEditable": false, "textEditable": false, "textStyle": {}, "semanticRole": null, "componentId": null, "componentName": null, "componentOverrides": {}, "componentEditable": false, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": false},
+                "out": {"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": null, "label": "Payments", "linkPage": null, "linkEditable": true, "textEditable": true, "textStyle": {}, "semanticRole": null, "componentId": null, "componentName": null, "componentOverrides": {}, "componentEditable": true, "appearance": {"fill": null, "stroke": null, "style": {"stroke_width": null, "opacity": 100, "radius": null}, "sketch": false}, "resolved": {"fill": 14478079, "stroke": 2504530, "style": {"stroke_width": null, "opacity": 100, "radius": null}, "sketch": false}, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": true},
+                "components": [],
+                "designSystem": {}
             })
         );
         let collapsed_connections = scene::connections(&diagram);
@@ -5303,7 +5403,7 @@ Handles orders",
         );
         assert_eq!(
             scene::visibility(&reopened)["group"],
-            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": -1, "parent": null, "label": "Storefront", "linkPage": null, "linkEditable": true, "textEditable": true, "textStyle": {}, "componentId": null, "componentName": null, "componentOverrides": {}, "componentEditable": true, "childCount": 2, "proxyCount": 0, "frame": {"padding": 24, "gap": gpui_flow::DEFAULT_FRAME_GAP, "title": "inline", "background": "tinted", "reflow": "none", "fill": null, "stroke": 0x147eba}, "resize": {"minWidth": 160.0, "minHeight": 96.0, "maxWidth": null, "maxHeight": null, "ratio": false}})
+            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": -1, "parent": null, "label": "Storefront", "linkPage": null, "linkEditable": true, "textEditable": true, "textStyle": {}, "semanticRole": null, "componentId": null, "componentName": null, "componentOverrides": {}, "componentEditable": true, "childCount": 2, "proxyCount": 0, "frame": {"padding": 24, "gap": gpui_flow::DEFAULT_FRAME_GAP, "title": "inline", "background": "tinted", "reflow": "none", "fill": null, "stroke": 0x147eba}, "resize": {"minWidth": 160.0, "minHeight": 96.0, "maxWidth": null, "maxHeight": null, "ratio": false}})
         );
         let reopened_scene = scene::describe(&reopened, "boundary");
         let boundary_node = reopened_scene["nodes"]
@@ -5499,7 +5599,7 @@ Handles orders",
         let visibility = scene::visibility(&diagram);
         assert_eq!(
             visibility["b"],
-            json!({"hidden": true, "userHidden": true, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "label": "Beta", "linkPage": null, "linkEditable": false, "textEditable": false, "textStyle": {}, "componentId": null, "componentName": null, "componentOverrides": {}, "componentEditable": false, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": false})
+            json!({"hidden": true, "userHidden": true, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "label": "Beta", "linkPage": null, "linkEditable": false, "textEditable": false, "textStyle": {}, "semanticRole": null, "componentId": null, "componentName": null, "componentOverrides": {}, "componentEditable": false, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": false})
         );
         assert_eq!(visibility["c"]["z"], json!(7));
         assert_eq!(visibility["c"]["parent"], json!("inner"));
