@@ -246,6 +246,8 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
         node["portsEditable"] = json!(ports_editable(n));
         node["linkPage"] = json!(n.link_page);
         node["linkEditable"] = json!(link_editable(n));
+        node["textEditable"] = json!(notes::editable(n));
+        node["textStyle"] = json!(n.text_style);
         if node.get("asset").is_some()
             || (diagram.board != Board::Architecture
                 && n.hidden
@@ -349,6 +351,8 @@ pub fn visibility(diagram: &Diagram) -> Value {
             "parent": n.parent_id,
             "linkPage": n.link_page,
             "linkEditable": link_editable(n),
+            "textEditable": notes::editable(n),
+            "textStyle": n.text_style,
         });
         if kind(n) == "Boundary" {
             info["childCount"] = json!(state.boundary_descendant_count(n.id.as_str()));

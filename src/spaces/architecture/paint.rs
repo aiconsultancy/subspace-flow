@@ -2,7 +2,10 @@ use super::{formats::*, notes, stencils::Library};
 use crate::flow_space::flow_tokens;
 use crate::sketch;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use gpui_flow::{DetailLevel, FlowNode, FlowState, FrameBackground, FrameReflow, FrameTitleStyle};
+use gpui_flow::{
+    DetailLevel, FlowNode, FlowState, FrameBackground, FrameReflow, FrameTitleStyle, RichSpan,
+    TextAlign,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{Colorize as _, Icon, h_flex, tooltip::Tooltip, v_flex},
@@ -302,6 +305,99 @@ pub(crate) fn boundary_child_count(nodes: &[FlowNode], boundary_id: &str) -> usi
         .count()
 }
 #[allow(clippy::too_many_arguments)]
+fn render_rich_line(
+    spans: &[RichSpan],
+    base_font: &'static str,
+    font_size: f32,
+    line_height: f32,
+    base_weight: FontWeight,
+    base_bold: bool,
+    base_italic: bool,
+    ink: Hsla,
+    dark_bg: bool,
+    align: TextAlign,
+    z: f32,
+) -> AnyElement {
+    let code_bg = if dark_bg {
+        rgba(0xffffff26u32)
+    } else {
+        rgba(0x0f172a18u32)
+    };
+    let row = h_flex()
+        .w_full()
+        .h(px(line_height))
+        .items_center()
+        .min_w_0()
+        .overflow_hidden()
+        .when(matches!(align, TextAlign::Left), |el| el.justify_start())
+        .when(matches!(align, TextAlign::Center), |el| el.justify_center())
+        .when(matches!(align, TextAlign::Right), |el| el.justify_end());
+    if spans.is_empty() {
+        return row.into_any_element();
+    }
+    if spans.len() == 1 && !spans[0].style.code {
+        let span = &spans[0];
+        return row
+            .child(
+                div()
+                    .min_w_0()
+                    .max_w_full()
+                    .when(matches!(align, TextAlign::Left), |el| el.flex_1())
+                    .truncate()
+                    .font_family(base_font)
+                    .text_size(px(font_size))
+                    .line_height(px(line_height))
+                    .font_weight(if span.style.bold || base_bold {
+                        FontWeight::BOLD
+                    } else {
+                        base_weight
+                    })
+                    .when(span.style.italic || base_italic, |el| el.italic())
+                    .text_color(ink)
+                    .child(span.text.clone()),
+            )
+            .into_any_element();
+    }
+    row.children(spans.iter().map(|span| {
+        if span.style.code {
+            div()
+                .px(px(3.5 * z))
+                .py(px(0.5 * z))
+                .mx(px(1. * z))
+                .rounded(px(3.5 * z))
+                .bg(code_bg)
+                .font_family("JetBrains Mono")
+                .text_size(px(font_size * 0.88))
+                .line_height(px((line_height - 2. * z).max(font_size)))
+                .font_weight(if span.style.bold || base_bold {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(ink)
+                .whitespace_nowrap()
+                .child(span.text.clone())
+                .into_any_element()
+        } else {
+            div()
+                .font_family(base_font)
+                .text_size(px(font_size))
+                .line_height(px(line_height))
+                .font_weight(if span.style.bold || base_bold {
+                    FontWeight::BOLD
+                } else {
+                    base_weight
+                })
+                .when(span.style.italic || base_italic, |el| el.italic())
+                .text_color(ink)
+                .whitespace_nowrap()
+                .child(span.text.clone())
+                .into_any_element()
+        }
+    }))
+    .into_any_element()
+}
+#[allow(clippy::too_many_arguments)]
 pub fn node(
     n: &FlowNode,
     lib: &Library,
@@ -328,37 +424,67 @@ pub fn node(
     if k == "text" {
         let overview = detail == DetailLevel::System;
         let z = if overview { zoom.max(0.55) } else { zoom };
-        let height = px(notes::leading(n) * z);
-        let lines = notes::lines(n);
+        let font = notes::font_family(n);
+        let font_size = notes::size(n) * z;
+        let line_height = notes::leading(n) * z;
+        let height = px(line_height);
+        let rich = notes::rich_lines(n);
         let shown = if overview {
-            let mut first = lines.first().copied().unwrap_or("").to_owned();
-            if lines.len() > 1 && !first.ends_with('…') {
-                first.push('…');
+            let mut first = rich.first().cloned().unwrap_or_default();
+            if rich.len() > 1 {
+                if let Some(last) = first.last_mut() {
+                    if !last.text.ends_with('…') {
+                        last.text.push('…');
+                    }
+                } else {
+                    first.push(RichSpan {
+                        text: "…".into(),
+                        style: Default::default(),
+                    });
+                }
             }
             vec![first]
         } else {
-            lines.into_iter().map(str::to_owned).collect()
+            rich
         };
+        let ink: Hsla = n.fill_color.map_or(t.fg_strong, |c| rgb(c).into());
+        let base_weight = if font == "Kalam" {
+            FontWeight::NORMAL
+        } else {
+            FontWeight::SEMIBOLD
+        };
+        let dark_bg = t.bg.l < 0.5;
+        let align = n.text_style.align;
         return v_flex()
             .size_full()
             .relative()
-            .items_center()
+            .px(px(8. * z))
             .justify_center()
-            .text_size(px(notes::size(n) * z))
+            .when(matches!(align, TextAlign::Left), |el| el.items_start())
+            .when(matches!(align, TextAlign::Center), |el| el.items_center())
+            .when(matches!(align, TextAlign::Right), |el| el.items_end())
+            .text_size(px(font_size))
             .line_height(height)
-            .font_family(if n.sketch { "Kalam" } else { "Inter" })
-            .font_weight(if n.sketch {
-                FontWeight::NORMAL
-            } else {
-                FontWeight::SEMIBOLD
-            })
-            .text_color(n.fill_color.map_or(t.fg_strong, |c| rgb(c).into()))
-            .children(shown.into_iter().map(|line| {
+            .font_family(font)
+            .text_color(ink)
+            .children(shown.iter().map(|spans| {
                 div()
                     .h(height)
+                    .w_full()
                     .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .child(line)
+                    .child(render_rich_line(
+                        spans,
+                        font,
+                        font_size,
+                        line_height,
+                        base_weight,
+                        n.text_style.bold,
+                        n.text_style.italic,
+                        ink,
+                        dark_bg,
+                        align,
+                        z,
+                    ))
             }))
             .when_some(corner_badges(n, t, 1.), |el, badges| el.child(badges))
             .when_some(corner_link_badge(n, links, detail, t, 1.), |el, badge| {
@@ -375,6 +501,7 @@ pub fn node(
         label
     };
     let boosted = system && !stencil;
+    let display_spans = gpui_flow::parse_rich_line(&display);
     let text = div()
         .text_size(px(if boosted {
             if n.sketch { 19. * z } else { 15. * z }
@@ -402,6 +529,15 @@ pub fn node(
     if k == "Boundary" {
         let (w, h) = n.dimensions();
         let fs = n.frame_style;
+        let boundary_font = notes::font_family(n);
+        let boundary_spans = gpui_flow::parse_rich_line(n.label.lines().next().unwrap_or(""));
+        let boundary_kalam = boundary_font == "Kalam";
+        let boundary_weight = if boundary_kalam {
+            FontWeight::NORMAL
+        } else {
+            FontWeight::SEMIBOLD
+        };
+        let boundary_dark = t.bg.l < 0.5;
         let stroke = n
             .stroke_color
             .unwrap_or_else(|| crate::flow_space::hsla_to_u32(t.line));
@@ -423,67 +559,73 @@ pub fn node(
                     if child_count == 1 { "item" } else { "items" }
                 )
             };
-            let top = h_flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .w_full()
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap_1p5()
-                        .min_w_0()
-                        .flex_1()
-                        .when_some(n.stroke_color, |row, color| {
-                            row.child(div().bg(rgb(color)).size(px(10. * z)).rounded_sm())
-                        })
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(13. * z))
-                                .line_height(px(17. * z))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.fg_strong)
-                                .child(n.label.lines().next().unwrap_or("").to_owned()),
-                        ),
-                )
-                .when(n.pinned, |row| row.child(pin_pill(t, z)))
-                .when(n.locked, |row| row.child(lock_pill(t, z)))
-                .when_some(state, |row, state| {
-                    let node_id = n.id.to_string();
-                    row.child(
-                        div()
-                            .id(format!("boundary-toggle-{}", n.id))
-                            .role(Role::Button)
-                            .aria_label("Expand boundary")
-                            .focusable()
-                            .tab_stop(true)
-                            .size(px(22.))
-                            .flex_shrink_0()
-                            .rounded_md()
-                            .flex()
+            let top =
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        h_flex()
                             .items_center()
-                            .justify_center()
-                            .bg(t.button_on)
-                            .border_1()
-                            .border_color(t.accent)
-                            .cursor_pointer()
-                            .child(
-                                Icon::new(IconName::ChevronRight)
-                                    .size(px(12.))
-                                    .text_color(active_ink),
-                            )
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(move |_, _, cx| {
-                                state.update(cx, |s, cx| {
-                                    s.toggle_boundary_collapse(&node_id);
-                                    cx.notify();
-                                });
-                                cx.stop_propagation();
-                            }),
+                            .gap_1p5()
+                            .min_w_0()
+                            .flex_1()
+                            .when_some(n.stroke_color, |row, color| {
+                                row.child(div().bg(rgb(color)).size(px(10. * z)).rounded_sm())
+                            })
+                            .child(div().min_w_0().flex_1().overflow_hidden().child(
+                                render_rich_line(
+                                    &boundary_spans,
+                                    boundary_font,
+                                    13. * z,
+                                    17. * z,
+                                    boundary_weight,
+                                    n.text_style.bold,
+                                    n.text_style.italic,
+                                    t.fg_strong,
+                                    boundary_dark,
+                                    TextAlign::Left,
+                                    z,
+                                ),
+                            )),
                     )
-                });
+                    .when(n.pinned, |row| row.child(pin_pill(t, z)))
+                    .when(n.locked, |row| row.child(lock_pill(t, z)))
+                    .when_some(state, |row, state| {
+                        let node_id = n.id.to_string();
+                        row.child(
+                            div()
+                                .id(format!("boundary-toggle-{}", n.id))
+                                .role(Role::Button)
+                                .aria_label("Expand boundary")
+                                .focusable()
+                                .tab_stop(true)
+                                .size(px(22.))
+                                .flex_shrink_0()
+                                .rounded_md()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(t.button_on)
+                                .border_1()
+                                .border_color(t.accent)
+                                .cursor_pointer()
+                                .child(
+                                    Icon::new(IconName::ChevronRight)
+                                        .size(px(12.))
+                                        .text_color(active_ink),
+                                )
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(move |_, _, cx| {
+                                    state.update(cx, |s, cx| {
+                                        s.toggle_boundary_collapse(&node_id);
+                                        cx.notify();
+                                    });
+                                    cx.stop_propagation();
+                                }),
+                        )
+                    });
             let summary = h_flex()
                 .items_center()
                 .gap_1p5()
@@ -604,6 +746,18 @@ pub fn node(
                     .flex_shrink_0()
                     .child(label)
             });
+        let boundary_boost = if system {
+            if boundary_kalam { 19. / 17. } else { 15. / 13. }
+        } else {
+            1.
+        };
+        let boundary_line_boost = if system {
+            if boundary_kalam { 24. / 22. } else { 19. / 17. }
+        } else {
+            1.
+        };
+        let boundary_font_px = (if boundary_kalam { 17. } else { 13. }) * boundary_boost * z;
+        let boundary_line_px = (if boundary_kalam { 22. } else { 17. }) * boundary_line_boost * z;
         let title_core = h_flex()
             .items_center()
             .gap_2()
@@ -611,7 +765,25 @@ pub fn node(
             .when_some(n.stroke_color, |row, c| {
                 row.child(div().bg(rgb(c)).size(px(10. * z)).rounded_sm())
             })
-            .child(text)
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(render_rich_line(
+                        &boundary_spans,
+                        boundary_font,
+                        boundary_font_px,
+                        boundary_line_px,
+                        boundary_weight,
+                        n.text_style.bold,
+                        n.text_style.italic,
+                        t.fg_strong,
+                        boundary_dark,
+                        TextAlign::Left,
+                        z,
+                    )),
+            )
             .when_some(reflow_tag, |row, tag| row.child(tag))
             .when(system && child_count > 0, |row| {
                 row.child(
@@ -785,34 +957,104 @@ pub fn node(
             .into_any_element();
     }
     let fill = n.fill_color.unwrap_or_else(|| color(k));
-    let ink = rgb(gpui_flow::readable_ink(fill));
+    let ink_hex = gpui_flow::readable_ink(fill);
+    let ink: Hsla = rgb(ink_hex).into();
+    let dark_bg = ink_hex == 0xffffff;
+    let resolved_font = notes::font_family(n);
+    let kalam = resolved_font == "Kalam";
+    let style_scale = n.text_style.size.scale();
+    let boost = if boosted {
+        if kalam { 19. / 17. } else { 15. / 13. }
+    } else {
+        1.
+    };
+    let line_boost = if boosted {
+        if kalam { 24. / 22. } else { 19. / 17. }
+    } else {
+        1.
+    };
+    let font_px = (if kalam { 17. } else { 13. }) * style_scale * boost * z;
+    let line_px = (if kalam { 22. } else { 17. }) * style_scale * line_boost * z;
+    let font_px = if !boosted && !kalam && n.stroke_color.is_some() {
+        font_px.max(10.5)
+    } else {
+        font_px
+    };
+    let weight = if kalam {
+        FontWeight::NORMAL
+    } else {
+        FontWeight::SEMIBOLD
+    };
+    let align = n.text_style.align;
+    let title_spans = display_spans;
     let mut body = v_flex()
         .relative()
         .w_full()
         .px(px(14. * z))
-        .text_center()
+        .when(matches!(align, TextAlign::Left), |el| el.items_start())
+        .when(matches!(align, TextAlign::Center), |el| el.items_center())
+        .when(matches!(align, TextAlign::Right), |el| el.items_end())
         .text_color(ink)
-        .child(text);
+        .child(render_rich_line(
+            &title_spans,
+            resolved_font,
+            font_px,
+            line_px,
+            weight,
+            n.text_style.bold,
+            n.text_style.italic,
+            ink,
+            dark_bg,
+            align,
+            z,
+        ));
     if !simple(k) {
         if detail != DetailLevel::System {
-            body = body.child(
-                div()
-                    .text_size(px(10. * z))
-                    .line_height(px(14. * z))
-                    .truncate()
-                    .child(caption(n)),
-            );
+            let tech = n.label.lines().nth(1).unwrap_or("");
+            let sub_spans = if tech.is_empty() {
+                vec![RichSpan {
+                    text: title(k).to_owned(),
+                    style: Default::default(),
+                }]
+            } else {
+                let mut spans = vec![RichSpan {
+                    text: format!("{} · ", title(k)),
+                    style: Default::default(),
+                }];
+                spans.extend(gpui_flow::parse_rich_line(tech));
+                spans
+            };
+            body = body.child(render_rich_line(
+                &sub_spans,
+                resolved_font,
+                10. * z * style_scale,
+                14. * z * style_scale,
+                FontWeight::NORMAL,
+                n.text_style.bold,
+                n.text_style.italic,
+                ink,
+                dark_bg,
+                align,
+                z,
+            ));
         }
         if detail == DetailLevel::Detail
             && let Some(description) = n.label.lines().nth(2)
         {
-            body = body.child(
-                div()
-                    .text_size(px(10. * z))
-                    .line_height(px(13. * z))
-                    .truncate()
-                    .child(description.to_owned()),
-            );
+            let desc_spans = gpui_flow::parse_rich_line(description);
+            body = body.child(render_rich_line(
+                &desc_spans,
+                resolved_font,
+                10. * z * style_scale,
+                13. * z * style_scale,
+                FontWeight::NORMAL,
+                n.text_style.bold,
+                n.text_style.italic,
+                ink,
+                dark_bg,
+                align,
+                z,
+            ));
         }
     }
     if visual(k) == "person" {
@@ -844,6 +1086,95 @@ fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+#[allow(clippy::too_many_arguments)]
+fn rich_svg_line(
+    spans: &[RichSpan],
+    x: f32,
+    y: f32,
+    anchor: &str,
+    font_family: &str,
+    font_size: f32,
+    base_weight: u16,
+    base_bold: bool,
+    base_italic: bool,
+    fill_hex: u32,
+    dark_bg: bool,
+    extra_attrs: &str,
+    measure_node: &FlowNode,
+) -> String {
+    let weight = if base_bold { 700 } else { base_weight };
+    let italic = if base_italic {
+        r#" font-style="italic""#
+    } else {
+        ""
+    };
+    let extra = if extra_attrs.is_empty() {
+        String::new()
+    } else {
+        format!(" {extra_attrs}")
+    };
+    let open = format!(
+        r##"<text x="{x:.1}" y="{y:.1}" text-anchor="{anchor}" font-family="{font_family}" font-size="{font_size:.1}" font-weight="{weight}"{italic} fill="#{fill_hex:06x}"{extra}>"##
+    );
+    if spans.is_empty() {
+        return format!("{open}</text>");
+    }
+    if spans.len() == 1 && !spans[0].style.bold && !spans[0].style.italic && !spans[0].style.code {
+        return format!("{open}{}</text>", escape(&spans[0].text));
+    }
+    let widths: Vec<f32> = spans
+        .iter()
+        .map(|span| notes::span_width(measure_node, span, font_size))
+        .collect();
+    let total_width: f32 = widths.iter().sum();
+    let start_x = match anchor {
+        "middle" => x - total_width / 2.,
+        "end" => x - total_width,
+        _ => x,
+    };
+    let code_size = font_size * 0.90;
+    let pill_fill = if dark_bg { "#ffffff" } else { "#0f172a" };
+    let pill_opacity = if dark_bg { "0.15" } else { "0.09" };
+    let mut pills = String::new();
+    let mut body = String::new();
+    let mut cursor = 0.;
+    let mut pending_dx = 0.;
+    for (i, span) in spans.iter().enumerate() {
+        let width = widths[i];
+        let mut dx = pending_dx;
+        pending_dx = 0.;
+        if span.style.code {
+            let pill_x = start_x + cursor;
+            let pill_y = y - code_size * 0.95;
+            let pill_h = code_size * 1.25;
+            pills.push_str(&format!(
+                r##"<rect x="{pill_x:.1}" y="{pill_y:.1}" width="{width:.1}" height="{pill_h:.1}" rx="3" fill="{pill_fill}" fill-opacity="{pill_opacity}"/>"##
+            ));
+            dx += 4.;
+            pending_dx = 4.;
+        }
+        let mut attrs = String::new();
+        if dx > 0. {
+            attrs.push_str(&format!(r#" dx="{dx:.1}""#));
+        }
+        if span.style.bold && !base_bold {
+            attrs.push_str(r#" font-weight="700""#);
+        }
+        if span.style.italic && !base_italic {
+            attrs.push_str(r#" font-style="italic""#);
+        }
+        if span.style.code {
+            attrs.push_str(r#" font-family="JetBrains Mono, ui-monospace, monospace""#);
+            attrs.push_str(&format!(r#" font-size="{code_size:.1}""#));
+        }
+        body.push_str(&format!(r#"<tspan{attrs}>{}</tspan>"#, escape(&span.text)));
+        cursor += width;
+    }
+    if pending_dx > 0. {
+        body.push_str(&format!(r#"<tspan dx="{pending_dx:.1}"></tspan>"#));
+    }
+    format!("{pills}{open}{body}</text>")
 }
 fn lock_svg(x: f32, y: f32) -> String {
     format!(
@@ -917,8 +1248,13 @@ fn frame_outline_svg(w: f32, h: f32, stroke: u32, dashed: bool) -> String {
     )
 }
 fn svg_title_width(n: &FlowNode, text: &str) -> f32 {
-    let scale = if n.sketch { 17.0 / 22.0 } else { 1.0 };
-    notes::width(n, text) * scale
+    let spans = gpui_flow::parse_rich_line(text);
+    let font_size = if notes::font_family(n) == "Kalam" {
+        17.0
+    } else {
+        13.0
+    };
+    notes::rich_line_width(n, &spans, font_size)
 }
 pub fn svg(state: &FlowState, lib: &Library) -> Result<String, String> {
     svg_with_pages(state, lib, &HashMap::new())
@@ -1009,8 +1345,31 @@ pub(crate) fn fragment_with_pages(
         } else {
             String::new()
         };
+        let collapsed_title = if !gpui_flow::has_rich_markup(&n.label) && n.text_style.is_default()
+        {
+            format!(
+                r##"<text x="{title_x}" y="30" text-anchor="start" font-size="13" font-weight="600" fill="#182230" data-detail="system">{text}</text>"##
+            )
+        } else {
+            let spans = gpui_flow::parse_rich_line(n.label.lines().next().unwrap_or(""));
+            rich_svg_line(
+                &spans,
+                title_x as f32,
+                30.0,
+                "start",
+                notes::svg_font_family(n.text_style.font, n.sketch),
+                13.0,
+                600,
+                n.text_style.bold,
+                n.text_style.italic,
+                0x182230,
+                false,
+                r#"data-detail="system""#,
+                n,
+            )
+        };
         format!(
-            r##"<rect x="0.5" y="0.5" width="{card_w}" height="{card_h}" rx="10" fill="#ffffff" stroke="#{stroke:06x}" stroke-width="1.5"/><rect x="0.5" y="0.5" width="{card_w}" height="{card_h}" rx="10" fill="#{stroke:06x}" fill-opacity="0.06"/>{fill_wash}<rect x="1" y="1" width="4" height="{bar_h}" rx="2" fill="#{stroke:06x}"/>{dot}<text x="{title_x}" y="30" text-anchor="start" font-size="13" font-weight="600" fill="#182230" data-detail="system">{text}</text><text x="14" y="58" text-anchor="start" font-size="11" fill="#526479" data-detail="service">{summary}</text>"##
+            r##"<rect x="0.5" y="0.5" width="{card_w}" height="{card_h}" rx="10" fill="#ffffff" stroke="#{stroke:06x}" stroke-width="1.5"/><rect x="0.5" y="0.5" width="{card_w}" height="{card_h}" rx="10" fill="#{stroke:06x}" fill-opacity="0.06"/>{fill_wash}<rect x="1" y="1" width="4" height="{bar_h}" rx="2" fill="#{stroke:06x}"/>{dot}{collapsed_title}<text x="14" y="58" text-anchor="start" font-size="11" fill="#526479" data-detail="service">{summary}</text>"##
         )
     } else if k == "Boundary" {
         let fs = n.frame_style;
@@ -1047,6 +1406,14 @@ pub(crate) fn fragment_with_pages(
         };
         let label_raw = n.label.lines().next().unwrap_or("");
         let title_w = svg_title_width(n, label_raw);
+        let boundary_spans = gpui_flow::parse_rich_line(label_raw);
+        let boundary_svg_font = notes::svg_font_family(n.text_style.font, n.sketch);
+        let boundary_font_size = if notes::font_family(n) == "Kalam" {
+            17.0
+        } else {
+            13.0
+        };
+        let plain_boundary = !gpui_flow::has_rich_markup(&n.label) && n.text_style.is_default();
         let reflow_svg = |x: f32, center_y: f32| -> String {
             if fs.reflow == FrameReflow::None || fs.title == FrameTitleStyle::Hidden {
                 return String::new();
@@ -1073,10 +1440,32 @@ pub(crate) fn fragment_with_pages(
                 let title_x = if n.stroke_color.is_some() { 29.0 } else { 12.0 };
                 let badge = badge_dot(12.0);
                 let tag = reflow_svg(title_x + title_w + 8.0, 17.0);
-                format!(
-                    r#"{badge}<text x="{}" y="22" text-anchor="start" data-detail="system">{text}</text>{tag}"#,
-                    title_x as i32
-                )
+                let title_svg = if plain_boundary {
+                    format!(
+                        r#"{badge}<text x="{}" y="22" text-anchor="start" data-detail="system">{text}</text>"#,
+                        title_x as i32
+                    )
+                } else {
+                    format!(
+                        r#"{badge}{}"#,
+                        rich_svg_line(
+                            &boundary_spans,
+                            title_x,
+                            22.0,
+                            "start",
+                            boundary_svg_font,
+                            boundary_font_size,
+                            600,
+                            n.text_style.bold,
+                            n.text_style.italic,
+                            0x182230,
+                            false,
+                            r#"data-detail="system""#,
+                            n,
+                        )
+                    )
+                };
+                format!("{title_svg}{tag}")
             }
             FrameTitleStyle::Banner => {
                 let band_fill = match n.stroke_color.or(n.fill_color) {
@@ -1100,10 +1489,32 @@ pub(crate) fn fragment_with_pages(
                 let title_x = if n.stroke_color.is_some() { 29.0 } else { 12.0 };
                 let badge = badge_dot(12.0);
                 let tag = reflow_svg(title_x + title_w + 8.0, 18.0);
-                format!(
-                    r#"{band_fill}{divider}{badge}<text x="{}" y="23" text-anchor="start" data-detail="system">{text}</text>{tag}"#,
-                    title_x as i32
-                )
+                let title_svg = if plain_boundary {
+                    format!(
+                        r#"{badge}<text x="{}" y="23" text-anchor="start" data-detail="system">{text}</text>"#,
+                        title_x as i32
+                    )
+                } else {
+                    format!(
+                        r#"{badge}{}"#,
+                        rich_svg_line(
+                            &boundary_spans,
+                            title_x,
+                            23.0,
+                            "start",
+                            boundary_svg_font,
+                            boundary_font_size,
+                            600,
+                            n.text_style.bold,
+                            n.text_style.italic,
+                            0x182230,
+                            false,
+                            r#"data-detail="system""#,
+                            n,
+                        )
+                    )
+                };
+                format!("{band_fill}{divider}{title_svg}{tag}")
             }
             FrameTitleStyle::Pill => {
                 let has_dot = n.stroke_color.is_some();
@@ -1124,9 +1535,30 @@ pub(crate) fn fragment_with_pages(
                     String::new()
                 };
                 let tag = reflow_svg(text_x + title_w + tag_gap, 18.0);
+                let title_x = text_x + title_w / 2.0;
+                let text_svg = if plain_boundary {
+                    format!(
+                        r##"<text x="{title_x:.1}" y="22" text-anchor="middle" data-detail="system">{text}</text>"##
+                    )
+                } else {
+                    rich_svg_line(
+                        &boundary_spans,
+                        title_x,
+                        22.0,
+                        "middle",
+                        boundary_svg_font,
+                        boundary_font_size,
+                        600,
+                        n.text_style.bold,
+                        n.text_style.italic,
+                        0x182230,
+                        false,
+                        r#"data-detail="system""#,
+                        n,
+                    )
+                };
                 format!(
-                    r##"<rect x="10" y="6" width="{pill_w:.1}" height="24" rx="12" fill="#ffffff" stroke="#{stroke:06x}" stroke-width="1.2"/>{dot}<text x="{:.1}" y="22" text-anchor="middle" data-detail="system">{text}</text>{tag}"##,
-                    text_x + title_w / 2.0
+                    r##"<rect x="10" y="6" width="{pill_w:.1}" height="24" rx="12" fill="#ffffff" stroke="#{stroke:06x}" stroke-width="1.2"/>{dot}{text_svg}{tag}"##
                 )
             }
             FrameTitleStyle::Hidden => String::new(),
@@ -1134,17 +1566,59 @@ pub(crate) fn fragment_with_pages(
         format!("{bg}{frame}{title}")
     } else if k == "text" {
         let ink = n.fill_color.unwrap_or(0x263752);
-        let lines = notes::lines(n);
         let lead = notes::leading(n);
         let size = notes::size(n);
-        let first = (h - (lines.len() - 1) as f32 * lead) / 2. + size * 0.32;
-        lines.into_iter().enumerate().map(|(i, line)| {
-            let y = first + i as f32 * lead;
-            let width = notes::width(n, line);
-            let line = escape(line);
-            let tier = if i == 0 { "system" } else { "service" };
-            format!(r##"<text x="{cx}" y="{y}" font-size="{size}" fill="#{ink:06x}" xml:space="preserve" textLength="{width}" lengthAdjust="spacingAndGlyphs" data-detail="{tier}">{line}</text>"##)
-        }).collect::<String>()
+        let plain_note = !gpui_flow::has_rich_markup(&n.label) && n.text_style.is_default();
+        if plain_note {
+            let lines = notes::lines(n);
+            let first = (h - (lines.len() - 1) as f32 * lead) / 2. + size * 0.32;
+            lines.into_iter().enumerate().map(|(i, line)| {
+                let y = first + i as f32 * lead;
+                let width = notes::width(n, line);
+                let line = escape(line);
+                let tier = if i == 0 { "system" } else { "service" };
+                format!(r##"<text x="{cx}" y="{y}" font-size="{size}" fill="#{ink:06x}" xml:space="preserve" textLength="{width}" lengthAdjust="spacingAndGlyphs" data-detail="{tier}">{line}</text>"##)
+            }).collect::<String>()
+        } else {
+            let rows = notes::rich_lines(n);
+            let first = (h - rows.len().saturating_sub(1) as f32 * lead) / 2. + size * 0.32;
+            let align = n.text_style.align;
+            let (anchor, x) = match align {
+                TextAlign::Left => ("start", 8.),
+                TextAlign::Center => ("middle", cx),
+                TextAlign::Right => ("end", w - 8.),
+            };
+            let svg_font = notes::svg_font_family(n.text_style.font, n.sketch);
+            let base_weight = if notes::font_family(n) == "Kalam" {
+                400
+            } else {
+                600
+            };
+            let dark_bg = ink == 0xffffff;
+            rows.iter()
+                .enumerate()
+                .map(|(i, spans)| {
+                    let y = first + i as f32 * lead;
+                    let tier = if i == 0 { "system" } else { "service" };
+                    let extra = format!(r#"xml:space="preserve" data-detail="{tier}""#);
+                    rich_svg_line(
+                        spans,
+                        x,
+                        y,
+                        anchor,
+                        svg_font,
+                        size,
+                        base_weight,
+                        n.text_style.bold,
+                        n.text_style.italic,
+                        ink,
+                        dark_bg,
+                        &extra,
+                        n,
+                    )
+                })
+                .collect::<String>()
+        }
     } else if simple(k) {
         let fill = n.fill_color.unwrap_or_else(|| color(k));
         let ink = gpui_flow::readable_ink(fill);
@@ -1158,11 +1632,36 @@ pub(crate) fn fragment_with_pages(
             size,
             n.shape_style,
         );
+        let label_raw = n.label.lines().next().unwrap_or("");
+        let spans = gpui_flow::parse_rich_line(label_raw);
+        let font = notes::font_family(n);
+        let font_size = (if font == "Kalam" { 17. } else { 13. }) * n.text_style.size.scale();
+        let svg_font = notes::svg_font_family(n.text_style.font, n.sketch);
+        let base_weight = if font == "Kalam" { 400 } else { 600 };
+        let (anchor, tx) = match n.text_style.align {
+            TextAlign::Left => ("start", 12.),
+            TextAlign::Center => ("middle", cx),
+            TextAlign::Right => ("end", w - 12.),
+        };
+        let title_svg = rich_svg_line(
+            &spans,
+            tx,
+            h / 2. + 4.,
+            anchor,
+            svg_font,
+            font_size,
+            base_weight,
+            n.text_style.bold,
+            n.text_style.italic,
+            ink,
+            ink == 0xffffff,
+            r#"data-detail="system""#,
+            n,
+        );
         format!(
-            r##"<g transform="scale({} {})">{outline}</g><text x="{cx}" y="{}" fill="#{ink:06x}" data-detail="system">{text}</text>"##,
+            r##"<g transform="scale({} {})">{outline}</g>{title_svg}"##,
             w / size.0,
             h / size.1,
-            h / 2. + 4.
         )
     } else if let Some(s) = lib.get(k) {
         format!(
@@ -1173,10 +1672,13 @@ pub(crate) fn fragment_with_pages(
         )
     } else {
         let fill = n.fill_color.unwrap_or_else(|| color(k));
+        let raw_title = n.label.lines().next().unwrap_or("");
+        let raw_tech = n.label.lines().nth(1).unwrap_or("");
+        let raw_desc = n.label.lines().nth(2).unwrap_or("");
         let sub = escape(&caption(n));
-        let description = n.label.lines().nth(2).map(escape).unwrap_or_default();
+        let description = escape(raw_desc);
         let person = k.starts_with("Person");
-        let has_desc = !description.is_empty();
+        let has_desc = !raw_desc.is_empty();
         let sys_cy = if person { 59 } else { 49 };
         let svc_cy = if person { 52 } else { 41 };
         let svc_sub_y = svc_cy + 14;
@@ -1184,15 +1686,108 @@ pub(crate) fn fragment_with_pages(
         let det_sub_y = det_cy + 14;
         let det_desc_y = det_cy + 27;
         let ink = gpui_flow::readable_ink(fill);
-        let desc = if has_desc {
+        let plain_c4 = !gpui_flow::has_rich_markup(&n.label) && n.text_style.is_default();
+        let font = notes::font_family(n);
+        let style_scale = n.text_style.size.scale();
+        let title_size = (if font == "Kalam" { 17. } else { 13. }) * style_scale;
+        let svg_font = notes::svg_font_family(n.text_style.font, n.sketch);
+        let base_weight = if font == "Kalam" { 400 } else { 600 };
+        let dark_bg = ink == 0xffffff;
+        let (anchor, tx) = match n.text_style.align {
+            TextAlign::Left => ("start", 12.),
+            TextAlign::Center => ("middle", 88.),
+            TextAlign::Right => ("end", 164.),
+        };
+        let title_svg = if plain_c4 {
             format!(
-                r##"<text x="88" y="{det_desc_y}" font-size="10" data-detail="detail">{description}</text>"##
+                r##"<text x="88" y="{det_cy}" data-detail="system" data-y-system="{sys_cy}" data-y-service="{svc_cy}" data-y-detail="{det_cy}">{text}</text>"##
             )
+        } else {
+            let spans = gpui_flow::parse_rich_line(raw_title);
+            let extra = format!(
+                r#"data-detail="system" data-y-system="{sys_cy}" data-y-service="{svc_cy}" data-y-detail="{det_cy}""#
+            );
+            rich_svg_line(
+                &spans,
+                tx,
+                det_cy as f32,
+                anchor,
+                svg_font,
+                title_size,
+                base_weight,
+                n.text_style.bold,
+                n.text_style.italic,
+                ink,
+                dark_bg,
+                &extra,
+                n,
+            )
+        };
+        let sub_svg = if plain_c4 {
+            format!(
+                r##"<text x="88" y="{det_sub_y}" font-size="10" data-detail="service" data-y-service="{svc_sub_y}" data-y-detail="{det_sub_y}">{sub}</text>"##
+            )
+        } else {
+            let spans = if raw_tech.is_empty() {
+                vec![RichSpan {
+                    text: title(k).to_owned(),
+                    style: Default::default(),
+                }]
+            } else {
+                let mut spans = vec![RichSpan {
+                    text: format!("{} · ", title(k)),
+                    style: Default::default(),
+                }];
+                spans.extend(gpui_flow::parse_rich_line(raw_tech));
+                spans
+            };
+            let extra = format!(
+                r#"data-detail="service" data-y-service="{svc_sub_y}" data-y-detail="{det_sub_y}""#
+            );
+            rich_svg_line(
+                &spans,
+                tx,
+                det_sub_y as f32,
+                anchor,
+                svg_font,
+                10. * style_scale,
+                400,
+                n.text_style.bold,
+                n.text_style.italic,
+                ink,
+                dark_bg,
+                &extra,
+                n,
+            )
+        };
+        let desc_svg = if has_desc {
+            if plain_c4 {
+                format!(
+                    r##"<text x="88" y="{det_desc_y}" font-size="10" data-detail="detail">{description}</text>"##
+                )
+            } else {
+                let spans = gpui_flow::parse_rich_line(raw_desc);
+                rich_svg_line(
+                    &spans,
+                    tx,
+                    det_desc_y as f32,
+                    anchor,
+                    svg_font,
+                    10. * style_scale,
+                    400,
+                    n.text_style.bold,
+                    n.text_style.italic,
+                    ink,
+                    dark_bg,
+                    r#"data-detail="detail""#,
+                    n,
+                )
+            }
         } else {
             String::new()
         };
         format!(
-            r##"<g transform="scale({} {})" fill="#{ink:06x}">{}<text x="88" y="{det_cy}" data-detail="system" data-y-system="{sys_cy}" data-y-service="{svc_cy}" data-y-detail="{det_cy}">{text}</text><text x="88" y="{det_sub_y}" font-size="10" data-detail="service" data-y-service="{svc_sub_y}" data-y-detail="{det_sub_y}">{sub}</text>{desc}</g>"##,
+            r##"<g transform="scale({} {})" fill="#{ink:06x}">{}{title_svg}{sub_svg}{desc_svg}</g>"##,
             w / 176.,
             h / 88.,
             silhouette(
@@ -1333,7 +1928,8 @@ mod tests {
     };
     use crate::spaces::architecture::{formats::card, stencils::Library};
     use gpui_flow::{
-        FlowNode, FlowState, FrameBackground, FrameReflow, FrameStyle, FrameTitleStyle,
+        FlowNode, FlowState, FrameBackground, FrameReflow, FrameStyle, FrameTitleStyle, TextAlign,
+        TextFont, TextSize, TextStyle,
     };
     use std::collections::HashMap;
 
@@ -1570,5 +2166,105 @@ mod tests {
         assert!(exported.contains("Details &amp; rules"));
         let plain = svg(&state, &lib).unwrap();
         assert!(plain.contains(r#"data-link-page="page-2""#));
+    }
+
+    #[test]
+    fn rich_labels_render_emphasis_code_pills_and_typography_in_svg() {
+        let lib = Library::new();
+        let rich = card(
+            "step",
+            "Calls **Payments** via `POST /orders` (*async*)",
+            "rectangle",
+        );
+        let svg = fragment(&rich, &lib);
+        assert!(svg.contains("<tspan"));
+        assert!(svg.contains(r#"font-weight="700">Payments</tspan>"#));
+        assert!(svg.contains(r#"font-style="italic">async</tspan>"#));
+        assert!(svg.contains(r#"rx="3""#));
+        assert!(svg.contains(r#"font-family="JetBrains Mono, ui-monospace, monospace""#));
+        assert!(svg.contains("POST /orders</tspan>"));
+        assert!(!svg.contains("**"));
+        assert!(svg.contains(r#"data-detail="system""#));
+
+        let mut mono = card("note", "Plain label", "text").size(180., 44.);
+        mono.text_style = TextStyle {
+            font: TextFont::Mono,
+            size: TextSize::Large,
+            align: TextAlign::Left,
+            bold: true,
+            italic: true,
+        };
+        let mono_svg = fragment(&mono, &lib);
+        assert!(mono_svg.contains(r#"text-anchor="start""#));
+        assert!(mono_svg.contains(r#"x="8.0""#));
+        assert!(mono_svg.contains(r#"font-family="JetBrains Mono, ui-monospace, monospace""#));
+        assert!(mono_svg.contains(r#"font-weight="700""#));
+        assert!(mono_svg.contains(r#"font-style="italic""#));
+        assert!(mono_svg.contains(&format!(
+            r#"font-size="{:.1}""#,
+            13.0 * TextSize::Large.scale()
+        )));
+
+        let mut right = card("note", "Right aligned", "text").size(180., 44.);
+        right.text_style.align = TextAlign::Right;
+        let right_svg = fragment(&right, &lib);
+        assert!(right_svg.contains(r#"text-anchor="end""#));
+        assert!(right_svg.contains(r#"x="172.0""#));
+
+        let mut hand = card("step", "Hand label", "rectangle");
+        hand.text_style.font = TextFont::Hand;
+        hand.text_style.align = TextAlign::Left;
+        let hand_svg = fragment(&hand, &lib);
+        assert!(hand_svg.contains(r#"font-family="Kalam, Chalkboard SE, cursive""#));
+        assert!(hand_svg.contains(r#"text-anchor="start""#));
+        assert!(hand_svg.contains(r#"x="12.0""#));
+        assert!(hand_svg.contains(r#"font-size="17.0""#));
+
+        let mut sans = card("step", "Sans label", "rectangle");
+        sans.text_style.font = TextFont::Sans;
+        sans.text_style.align = TextAlign::Right;
+        let sans_svg = fragment(&sans, &lib);
+        assert!(sans_svg.contains(r#"font-family="Inter, system-ui, sans-serif""#));
+        assert!(sans_svg.contains(r#"text-anchor="end""#));
+        assert!(sans_svg.contains(r#"x="164.0""#));
+
+        for size in [
+            TextSize::Small,
+            TextSize::Medium,
+            TextSize::Large,
+            TextSize::XLarge,
+        ] {
+            let mut node = card("step", "Sized", "rectangle");
+            node.text_style.size = size;
+            let svg = fragment(&node, &lib);
+            assert!(
+                svg.contains(&format!(r#"font-size="{:.1}""#, 13.0 * size.scale())),
+                "missing scaled size for {:?}",
+                size
+            );
+        }
+
+        let c4 = card(
+            "api",
+            "**Orders** API\nRust\nHandles `POST /orders`",
+            "Container",
+        );
+        let c4_svg = fragment(&c4, &lib);
+        assert!(c4_svg.contains("font-weight=\"700\">Orders</tspan>"));
+        assert!(c4_svg.contains("Handles "));
+        assert!(c4_svg.contains("POST /orders</tspan>"));
+        assert!(c4_svg.contains(r#"data-detail="system""#));
+        assert!(c4_svg.contains(r#"data-detail="detail""#));
+        assert!(c4_svg.contains(r#"data-y-system="49""#));
+
+        let frame = card("frame", "**Storefront**", "Boundary");
+        let frame_svg = fragment(&frame, &lib);
+        assert!(frame_svg.contains("font-weight=\"700\">Storefront</tspan>"));
+        assert!(frame_svg.contains(r#"data-detail="system""#));
+
+        let plain = card("step", "Receive", "rectangle");
+        let plain_svg = fragment(&plain, &lib);
+        assert!(plain_svg.contains(r#"data-detail="system">Receive</text>"#));
+        assert!(!plain_svg.contains("<tspan"));
     }
 }

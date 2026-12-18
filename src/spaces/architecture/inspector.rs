@@ -121,6 +121,17 @@ impl Architecture {
                 (!line.is_empty()).then(|| line.to_owned())
             })
             .unwrap_or_default();
+        let text_nodes: Vec<SharedString> = selected_nodes
+            .iter()
+            .filter(|n| notes::editable(n))
+            .map(|n| n.id.clone())
+            .collect();
+        let text_picker = edges == 0 && nodes > 0 && text_nodes.len() == nodes;
+        let text_styles: Vec<gpui_flow::TextStyle> = if text_picker {
+            selected_nodes.iter().map(|n| n.text_style).collect()
+        } else {
+            Vec::new()
+        };
         let frame_target = if nodes == 1 && edges == 0 && !locked_selection {
             selected_nodes.first().and_then(|n| {
                 (kind(n) == "Boundary"
@@ -223,6 +234,12 @@ impl Architecture {
                     &t,
                 ))
                 .child(Textarea::new(&self.label).h(px(80.)).small())
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(t.muted)
+                        .child("Supports **bold**, *italic*, `code`"),
+                )
                 .child(Self::button(
                     "set-label",
                     "Apply label",
@@ -268,6 +285,8 @@ impl Architecture {
                     },
                 ));
         } else if count > 0 {
+            let typography =
+                text_picker.then(|| Self::typography_controls(&text_nodes, &text_styles, cx));
             let paintable = self
                 .core
                 .state
@@ -276,15 +295,21 @@ impl Architecture {
                 .iter()
                 .any(|n| n.selected && !kind(n).starts_with("icon:"));
             if let Some((frame_id, frame_style, frame_fill, frame_stroke)) = frame_target.clone() {
-                panel = panel
-                    .child(sidebar_heading("Color", true, &t))
-                    .child(Self::frame_colour_controls(
+                panel = panel.child(sidebar_heading("Color", true, &t)).child(
+                    Self::frame_colour_controls(
                         frame_id.clone(),
                         frame_style,
                         frame_fill,
                         frame_stroke,
                         cx,
-                    ))
+                    ),
+                );
+                if let Some(section) = typography {
+                    panel = panel
+                        .child(sidebar_heading("Typography", true, &t))
+                        .child(section);
+                }
+                panel = panel
                     .child(sidebar_heading("Frame", true, &t))
                     .child(Self::frame_option_controls(frame_id, frame_style, cx));
             } else if paintable || edges > 0 {
@@ -333,6 +358,11 @@ impl Architecture {
                         }),
                     ),
                 );
+                if let Some(section) = typography {
+                    panel = panel
+                        .child(sidebar_heading("Typography", true, &t))
+                        .child(section);
+                }
             }
             if link_picker {
                 panel = panel.child(sidebar_heading("Link to page", true, &t));
@@ -950,6 +980,107 @@ impl Architecture {
                     )),
             )
             .into_any_element()
+    }
+
+    fn typography_controls(
+        ids: &[SharedString],
+        styles: &[gpui_flow::TextStyle],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = flow_tokens(cx);
+        let caption =
+            |name: &'static str| div().text_size(px(10.0)).text_color(t.muted).child(name);
+        let mut panel = v_flex().gap_1();
+        let mut font = h_flex().gap_1().flex_wrap();
+        for value in [
+            gpui_flow::TextFont::Auto,
+            gpui_flow::TextFont::Sans,
+            gpui_flow::TextFont::Hand,
+            gpui_flow::TextFont::Mono,
+        ] {
+            let node_ids = ids.to_vec();
+            let label = value.label();
+            let active = styles.iter().all(|style| style.font == value);
+            font = font.child(Self::chip(
+                format!("inspector-text-font-{}", label.to_lowercase()),
+                label,
+                frame_chip_width(label),
+                active,
+                cx,
+                move |s, _, cx| {
+                    s.apply_text_style_change(node_ids.clone(), TextStyleChange::Font(value), cx);
+                },
+            ));
+        }
+        panel = panel.child(caption("Font")).child(font);
+        let mut size = h_flex().gap_1().flex_wrap();
+        for (value, id) in [
+            (gpui_flow::TextSize::Small, "small"),
+            (gpui_flow::TextSize::Medium, "medium"),
+            (gpui_flow::TextSize::Large, "large"),
+            (gpui_flow::TextSize::XLarge, "xlarge"),
+        ] {
+            let node_ids = ids.to_vec();
+            let label = value.short_label();
+            let active = styles.iter().all(|style| style.size == value);
+            size = size.child(Self::chip(
+                format!("inspector-text-size-{id}"),
+                label,
+                frame_chip_width(label),
+                active,
+                cx,
+                move |s, _, cx| {
+                    s.apply_text_style_change(node_ids.clone(), TextStyleChange::Size(value), cx);
+                },
+            ));
+        }
+        panel = panel.child(caption("Size")).child(size);
+        let mut align_row = h_flex().gap_1().flex_wrap();
+        for value in [
+            gpui_flow::TextAlign::Left,
+            gpui_flow::TextAlign::Center,
+            gpui_flow::TextAlign::Right,
+        ] {
+            let node_ids = ids.to_vec();
+            let label = value.label();
+            let active = styles.iter().all(|style| style.align == value);
+            align_row = align_row.child(Self::chip(
+                format!("inspector-text-align-{}", label.to_lowercase()),
+                label,
+                frame_chip_width(label),
+                active,
+                cx,
+                move |s, _, cx| {
+                    s.apply_text_style_change(node_ids.clone(), TextStyleChange::Align(value), cx);
+                },
+            ));
+        }
+        let bold_active = styles.iter().all(|style| style.bold);
+        let italic_active = styles.iter().all(|style| style.italic);
+        let bold_ids = ids.to_vec();
+        align_row = align_row.child(Self::chip(
+            "inspector-text-bold".into(),
+            "B",
+            frame_chip_width("B"),
+            bold_active,
+            cx,
+            move |s, _, cx| {
+                s.apply_text_style_change(bold_ids.clone(), TextStyleChange::ToggleBold, cx);
+            },
+        ));
+        let italic_ids = ids.to_vec();
+        align_row = align_row.child(Self::chip(
+            "inspector-text-italic".into(),
+            "I",
+            frame_chip_width("I"),
+            italic_active,
+            cx,
+            move |s, _, cx| {
+                s.apply_text_style_change(italic_ids.clone(), TextStyleChange::ToggleItalic, cx);
+            },
+        ));
+        panel = panel.child(caption("Align & style")).child(align_row);
+        panel.into_any_element()
     }
 
     fn frame_colour_controls(

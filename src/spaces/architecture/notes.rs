@@ -1,4 +1,5 @@
 use super::{FlowNode, kind};
+use gpui_flow::{RichSpan, SpanStyle, TextFont};
 use std::sync::LazyLock;
 use ttf_parser::Face;
 use unicode_segmentation::UnicodeSegmentation;
@@ -13,24 +14,218 @@ static KALAM: LazyLock<Face> = LazyLock::new(|| {
 static INTER: LazyLock<Face> = LazyLock::new(|| {
     Face::parse(include_bytes!("../../../../subspace/main/subspace-desktop/products/subspace/assets/fonts/Inter-SemiBold.ttf"),0).unwrap()
 });
+static JETBRAINS_MONO: LazyLock<Face> = LazyLock::new(|| {
+    Face::parse(
+        include_bytes!("../../../../subspace/main/subspace-desktop/products/subspace/assets/fonts/JetBrainsMono-Regular.ttf"),
+        0,
+    )
+    .unwrap()
+});
 
-pub(super) fn size(n: &FlowNode) -> f32 {
-    if n.sketch { 22. } else { 13. }
-}
-pub(super) fn leading(n: &FlowNode) -> f32 {
-    if n.sketch { 28. } else { 18. }
+fn face(n: &FlowNode) -> &Face<'_> {
+    match font_family(n) {
+        "Kalam" => &KALAM,
+        "JetBrains Mono" => &JETBRAINS_MONO,
+        _ => &INTER,
+    }
 }
 
-pub(super) fn width(n: &FlowNode, text: &str) -> f32 {
-    let face = if n.sketch { &*KALAM } else { &*INTER };
-    let scale = size(n) / f32::from(face.units_per_em());
+fn measure(face: &Face, text: &str, font_size: f32) -> f32 {
+    let scale = font_size / f32::from(face.units_per_em());
     text.chars()
         .map(|c| {
             face.glyph_index(c)
                 .and_then(|g| face.glyph_hor_advance(g))
-                .map_or(size(n), |a| f32::from(a) * scale)
+                .map_or(font_size, |a| f32::from(a) * scale)
         })
         .sum()
+}
+
+pub(super) fn font_family(n: &FlowNode) -> &'static str {
+    match n.text_style.font {
+        TextFont::Auto => {
+            if n.sketch {
+                "Kalam"
+            } else {
+                "Inter"
+            }
+        }
+        TextFont::Sans => "Inter",
+        TextFont::Hand => "Kalam",
+        TextFont::Mono => "JetBrains Mono",
+    }
+}
+
+pub(super) fn svg_font_family(font: TextFont, sketch: bool) -> &'static str {
+    match font {
+        TextFont::Auto => {
+            if sketch {
+                "Kalam, Chalkboard SE, cursive"
+            } else {
+                "Inter, system-ui, sans-serif"
+            }
+        }
+        TextFont::Sans => "Inter, system-ui, sans-serif",
+        TextFont::Hand => "Kalam, Chalkboard SE, cursive",
+        TextFont::Mono => "JetBrains Mono, ui-monospace, monospace",
+    }
+}
+
+pub(super) fn size(n: &FlowNode) -> f32 {
+    let base = if font_family(n) == "Kalam" { 22. } else { 13. };
+    base * n.text_style.size.scale()
+}
+pub(super) fn leading(n: &FlowNode) -> f32 {
+    let base = if font_family(n) == "Kalam" { 28. } else { 18. };
+    base * n.text_style.size.scale()
+}
+
+pub(super) fn width(n: &FlowNode, text: &str) -> f32 {
+    measure(face(n), text, size(n))
+}
+
+pub(super) fn span_width(n: &FlowNode, span: &RichSpan, font_size: f32) -> f32 {
+    if span.style.code {
+        measure(&JETBRAINS_MONO, &span.text, font_size * 0.90) + 8.0
+    } else {
+        let width = measure(face(n), &span.text, font_size);
+        if span.style.bold || n.text_style.bold {
+            width * 1.04
+        } else {
+            width
+        }
+    }
+}
+
+pub(super) fn rich_line_width(n: &FlowNode, spans: &[RichSpan], font_size: f32) -> f32 {
+    spans
+        .iter()
+        .map(|span| span_width(n, span, font_size))
+        .sum()
+}
+
+fn slice_spans(
+    full: &str,
+    segments: &[(usize, usize, SpanStyle)],
+    start: usize,
+    end: usize,
+) -> Vec<RichSpan> {
+    let mut out: Vec<RichSpan> = Vec::new();
+    if start >= end {
+        return out;
+    }
+    for &(segment_start, segment_end, style) in segments {
+        let from = start.max(segment_start);
+        let to = end.min(segment_end);
+        if from >= to {
+            continue;
+        }
+        let text = &full[from..to];
+        if text.is_empty() {
+            continue;
+        }
+        if let Some(last) = out.last_mut()
+            && last.style == style
+        {
+            last.text.push_str(text);
+        } else {
+            out.push(RichSpan {
+                text: text.to_owned(),
+                style,
+            });
+        }
+    }
+    out
+}
+
+fn trim_end_spans(spans: &mut Vec<RichSpan>) {
+    while let Some(last) = spans.last_mut() {
+        let trimmed = last.text.trim_end().len();
+        if trimmed == last.text.len() {
+            break;
+        }
+        last.text.truncate(trimmed);
+        if last.text.is_empty() {
+            spans.pop();
+        } else {
+            break;
+        }
+    }
+}
+
+fn slice_width(
+    n: &FlowNode,
+    full: &str,
+    segments: &[(usize, usize, SpanStyle)],
+    start: usize,
+    end: usize,
+    font_size: f32,
+) -> f32 {
+    if start >= end {
+        return 0.;
+    }
+    rich_line_width(n, &slice_spans(full, segments, start, end), font_size)
+}
+
+pub(super) fn rich_lines(n: &FlowNode) -> Vec<Vec<RichSpan>> {
+    let limit = (n.dimensions().0 - 16.).max(1.);
+    let font_size = size(n);
+    let mut lines = Vec::new();
+    for paragraph in n.label.split('\n') {
+        let paragraph = paragraph.trim_end_matches('\r');
+        let parsed = gpui_flow::parse_rich_line(paragraph);
+        let mut full = String::new();
+        let mut segments: Vec<(usize, usize, SpanStyle)> = Vec::new();
+        for span in &parsed {
+            let start = full.len();
+            full.push_str(&span.text);
+            let end = full.len();
+            if end > start {
+                if let Some(last) = segments.last_mut()
+                    && last.2 == span.style
+                    && last.1 == start
+                {
+                    last.1 = end;
+                } else {
+                    segments.push((start, end, span.style));
+                }
+            }
+        }
+        if full.is_empty() {
+            lines.push(Vec::new());
+            continue;
+        }
+        let push_line = |lines: &mut Vec<Vec<RichSpan>>, range: (usize, usize), trim: bool| {
+            let mut row = slice_spans(&full, &segments, range.0, range.1);
+            if trim {
+                trim_end_spans(&mut row);
+            }
+            lines.push(row);
+        };
+        let mut start = 0;
+        for (at, word) in full.split_word_bound_indices() {
+            let word_end = at + word.len();
+            let candidate = slice_width(n, &full, &segments, start, word_end, font_size);
+            let word_advance = slice_width(n, &full, &segments, at, word_end, font_size);
+            if candidate > limit && at > start && !word.trim().is_empty() {
+                push_line(&mut lines, (start, at), true);
+                start = at;
+            }
+            if word_advance <= limit || word.trim().is_empty() {
+                continue;
+            }
+            for (offset, cluster) in word.grapheme_indices(true) {
+                let end = at + offset + cluster.len();
+                let candidate = slice_width(n, &full, &segments, start, end, font_size);
+                if candidate > limit && at + offset > start {
+                    push_line(&mut lines, (start, at + offset), false);
+                    start = at + offset;
+                }
+            }
+        }
+        push_line(&mut lines, (start, full.len()), true);
+    }
+    lines
 }
 
 // Wrap in world coordinates so zoom and the host's installed fonts cannot
@@ -69,7 +264,7 @@ pub(super) fn lines(n: &FlowNode) -> Vec<&str> {
 }
 
 pub(crate) fn grow(n: &mut FlowNode) {
-    let required = lines(n).len() as f32 * leading(n) + 12.;
+    let required = rich_lines(n).len() as f32 * leading(n) + 12.;
     if required > n.dimensions().1 {
         n.height = Some(required);
     }
@@ -106,7 +301,8 @@ pub(crate) fn fit(n: &mut FlowNode) {
     }
     if !n.label.contains('\n') {
         let current = n.dimensions().0;
-        let desired = (width(n, &n.label).ceil() + 16.).min(420.);
+        let spans = gpui_flow::parse_rich_line(&n.label);
+        let desired = (rich_line_width(n, &spans, size(n)).ceil() + 16.).min(420.);
         if desired > current {
             n.position.x -= (desired - current) / 2.;
             n.width = Some(desired);

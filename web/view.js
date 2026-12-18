@@ -153,6 +153,7 @@ function syncFocusChrome() {
 }
 function setFocus(on) {
   if (!graph || focus.on === on) return;
+  textStyling = false;
   if (on) {
     if (presentState.active) stopPresentation();
     if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
@@ -183,6 +184,7 @@ function setRevealed(on) {
   showGrips();
 }
 let copied,
+  copiedTextStyle = null,
   brushing = false;
 let editor, selectedEdge, picking, plainLines, linesVariants, linesRaw;
 let tool = "select";
@@ -406,6 +408,7 @@ let generation = 0,
 let previewWaiters = [];
 const pendingReflowFrames = new Map();
 let frameStyling = false,
+  textStyling = false,
   frameChannel = "fill",
   frameControlsId = null,
   nextFrameId = 1;
@@ -428,6 +431,240 @@ const rgb = (n) => `#${n.toString(16).padStart(6, "0")}`;
 const isStroke = (kind) =>
   kind === "pencil" || kind === "arrow" || kind === "line";
 const isLinkTool = (t) => t === "arrow" || t === "line";
+const TEXT_FONTS = ["auto", "sans", "hand", "mono"];
+const TEXT_SIZES = ["small", "medium", "large", "xlarge"];
+const TEXT_ALIGNS = ["left", "center", "right"];
+const DEFAULT_TEXT_STYLE = {
+  font: "auto",
+  size: "medium",
+  align: "center",
+  bold: false,
+  italic: false,
+};
+function defaultTextStyle() {
+  return { ...DEFAULT_TEXT_STYLE };
+}
+function normalizeTextStyle(raw) {
+  const value = raw && typeof raw === "object" ? raw : {};
+  return {
+    font: TEXT_FONTS.includes(value.font) ? value.font : "auto",
+    size: TEXT_SIZES.includes(value.size) ? value.size : "medium",
+    align: TEXT_ALIGNS.includes(value.align) ? value.align : "center",
+    bold: Boolean(value.bold),
+    italic: Boolean(value.italic),
+  };
+}
+function cloneTextStyle(raw) {
+  return normalizeTextStyle(raw);
+}
+function sameTextStyle(a, b) {
+  const left = normalizeTextStyle(a);
+  const right = normalizeTextStyle(b);
+  return (
+    left.font === right.font &&
+    left.size === right.size &&
+    left.align === right.align &&
+    left.bold === right.bold &&
+    left.italic === right.italic
+  );
+}
+function serializeTextStyle(raw) {
+  const style = normalizeTextStyle(raw);
+  const out = {};
+  if (style.font !== "auto") out.font = style.font;
+  if (style.size !== "medium") out.size = style.size;
+  if (style.align !== "center") out.align = style.align;
+  if (style.bold) out.bold = true;
+  if (style.italic) out.italic = true;
+  return out;
+}
+function defaultTextEditable(node) {
+  if (!node) return false;
+  const kind = String(node.kind ?? "");
+  if (node.locked || node.hidden || node.userHidden) return false;
+  if (isStroke(kind) || kind.startsWith("icon:") || node.asset) return false;
+  return true;
+}
+function textFontFamily(font) {
+  return (
+    {
+      auto: "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+      sans: "Inter, 'Helvetica Neue', Arial, sans-serif",
+      hand: "'Bradley Hand', 'Segoe Print', 'Comic Sans MS', cursive",
+      mono: "'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace",
+    }[font] ??
+    "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+  );
+}
+function textFontSize(size) {
+  return { small: 13, medium: 16, large: 20, xlarge: 26 }[size] ?? 16;
+}
+const RICH_MAX_DEPTH = 16;
+function richStartsContent(input, index) {
+  if (index >= input.length) return false;
+  return !/[\t\n\f\r ]/.test(input[index]);
+}
+function richPrecededByDots(input, index) {
+  return index >= 2 && input.slice(index - 2, index) === "..";
+}
+function findRichClosing(input, from, marker, italic) {
+  let index = from;
+  while (index < input.length) {
+    const ch = input[index];
+    if (ch === "\\") {
+      const next = input[index + 1];
+      if (next === "*" || next === "`" || next === "\\") {
+        index += 2;
+        continue;
+      }
+    } else if (ch === "`") {
+      const nextTick = input.indexOf("`", index + 1);
+      if (nextTick > index + 1) {
+        index = nextTick + 1;
+        continue;
+      }
+      index += 1;
+      continue;
+    }
+    if (input.startsWith(marker, index)) {
+      const precededByNonSpace =
+        index > 0 && !/[\t\n\f\r ]/.test(input[index - 1]);
+      if (italic) {
+        const nextStar = input[index + 1] === "*";
+        const prevStar = index > 0 && input[index - 1] === "*";
+        const prevDots = index >= 2 && input.slice(index - 2, index) === "..";
+        if (precededByNonSpace && !nextStar && !prevStar && !prevDots)
+          return index;
+      } else if (precededByNonSpace) {
+        return index;
+      }
+    }
+    index += 1;
+  }
+  return null;
+}
+function pushRichSpan(out, text, style) {
+  if (!text) return;
+  const last = out[out.length - 1];
+  if (
+    last &&
+    last.style.bold === style.bold &&
+    last.style.italic === style.italic &&
+    last.style.code === style.code
+  ) {
+    last.text += text;
+    return;
+  }
+  out.push({ text, style: { ...style } });
+}
+function parseRichInto(input, base, depth, out) {
+  if (!input) return;
+  if (depth >= RICH_MAX_DEPTH) {
+    pushRichSpan(out, input, base);
+    return;
+  }
+  let index = 0;
+  while (index < input.length) {
+    const ch = input[index];
+    if (ch === "\\") {
+      const next = input[index + 1];
+      if (next === "*" || next === "`" || next === "\\") {
+        pushRichSpan(out, next, base);
+        index += 2;
+        continue;
+      }
+      pushRichSpan(out, "\\", base);
+      index += 1;
+      continue;
+    }
+    if (ch === "`") {
+      const relative = input.indexOf("`", index + 1) - (index + 1);
+      if (relative > 0) {
+        const end = index + 1 + relative;
+        pushRichSpan(out, input.slice(index + 1, end), { ...base, code: true });
+        index = end + 1;
+        continue;
+      }
+      pushRichSpan(out, "`", base);
+      index += 1;
+      continue;
+    }
+    if (ch === "*") {
+      if (input.startsWith("***", index)) {
+        if (richStartsContent(input, index + 3)) {
+          const end = findRichClosing(input, index + 3, "***", false);
+          if (end != null) {
+            parseRichInto(
+              input.slice(index + 3, end),
+              { ...base, bold: true, italic: true },
+              depth + 1,
+              out,
+            );
+            index = end + 3;
+            continue;
+          }
+        }
+        pushRichSpan(out, "***", base);
+        index += 3;
+        continue;
+      }
+      if (input.startsWith("**", index)) {
+        if (richStartsContent(input, index + 2)) {
+          const end = findRichClosing(input, index + 2, "**", false);
+          if (end != null) {
+            parseRichInto(
+              input.slice(index + 2, end),
+              { ...base, bold: true },
+              depth + 1,
+              out,
+            );
+            index = end + 2;
+            continue;
+          }
+        }
+        pushRichSpan(out, "**", base);
+        index += 2;
+        continue;
+      }
+      if (
+        !richPrecededByDots(input, index) &&
+        richStartsContent(input, index + 1)
+      ) {
+        const end = findRichClosing(input, index + 1, "*", true);
+        if (end != null) {
+          parseRichInto(
+            input.slice(index + 1, end),
+            { ...base, italic: true },
+            depth + 1,
+            out,
+          );
+          index = end + 1;
+          continue;
+        }
+      }
+      pushRichSpan(out, "*", base);
+      index += 1;
+      continue;
+    }
+    pushRichSpan(out, ch, base);
+    index += 1;
+  }
+}
+function parseRichLine(line) {
+  const spans = [];
+  parseRichInto(line, { bold: false, italic: false, code: false }, 0, spans);
+  return spans;
+}
+function stripRichMarkup(text) {
+  return String(text ?? "")
+    .split("\n")
+    .map((line) =>
+      parseRichLine(line)
+        .map((span) => span.text)
+        .join(""),
+    )
+    .join("\n");
+}
 const strokeLabels = {
   pencil: "Pencil stroke",
   arrow: "Loose arrow",
@@ -1630,6 +1867,7 @@ function startPresentation(frameIndex = 0) {
     renderSearchResults();
   }
   clearEdge();
+  textStyling = false;
   select(null);
   if (layersState.isolatedId) clearLayerIsolation();
   cancelCamera();
@@ -2084,6 +2322,12 @@ function normalizeNode(n) {
   n.linkPage =
     typeof n.linkPage === "string" && n.linkPage.length ? n.linkPage : null;
   n.linkEditable = Boolean(n.linkEditable);
+  n.textStyle = normalizeTextStyle(n.textStyle ?? n.text_style);
+  if (Object.hasOwn(n, "textEditable"))
+    n.textEditable = Boolean(n.textEditable);
+  else if (Object.hasOwn(n, "text_editable"))
+    n.textEditable = Boolean(n.text_editable);
+  else n.textEditable = defaultTextEditable(n);
   if (n.kind === "Boundary")
     n.frame = { ...defaultFrameStyle(), ...cloneFrame(n.frame) };
   return n;
@@ -3668,6 +3912,13 @@ function stripLinkPageArtifacts(svgText) {
   }
 }
 
+function appendSymbolText(el, text) {
+  if (!el || !text) return;
+  const tspan = document.createElementNS(SVG_NS, "tspan");
+  tspan.textContent = text;
+  el.append(tspan);
+}
+
 function buildSymbolVariants(svgText, node) {
   svgText = stripLinkPageArtifacts(svgText);
   const uri = image(svgText);
@@ -3709,14 +3960,14 @@ function buildSymbolVariants(svgText, node) {
         ),
       );
       const count = boundaryChildCount(node.id);
-      if (count > 0) header.textContent = `${header.textContent} · ${count}`;
+      if (count > 0) appendSymbolText(header, ` · ${count}`);
     }
   } else if (node.kind === "text") {
     if (doc.querySelector('[data-detail="service"]')) {
       for (const line of systemRoot.querySelectorAll(
         '[data-detail="system"]',
       )) {
-        if (!line.textContent.endsWith("…")) line.textContent += "…";
+        if (!line.textContent.endsWith("…")) appendSymbolText(line, "…");
       }
     }
   } else {
@@ -4018,6 +4269,14 @@ function applyVisibility(result) {
       node.appearance = info.appearance ?? node.appearance;
     if (Object.hasOwn(info, "handles"))
       node.handles = cloneHandles(info.handles);
+    if (Object.hasOwn(info, "textEditable"))
+      node.textEditable = Boolean(info.textEditable);
+    else if (Object.hasOwn(info, "text_editable"))
+      node.textEditable = Boolean(info.text_editable);
+    if (Object.hasOwn(info, "textStyle"))
+      node.textStyle = normalizeTextStyle(info.textStyle);
+    else if (Object.hasOwn(info, "text_style"))
+      node.textStyle = normalizeTextStyle(info.text_style);
     if (Object.hasOwn(info, "portsEditable"))
       node.portsEditable = Boolean(info.portsEditable);
     if (Object.hasOwn(info, "linkPage"))
@@ -4218,6 +4477,8 @@ function snapshot(nodes) {
     label: n.label,
     appearance: n.appearance,
     resolved: n.resolved,
+    textStyle: cloneTextStyle(n.textStyle),
+    textEditable: Boolean(n.textEditable),
     collapsed: Boolean(n.collapsed),
     hidden: Boolean(n.hidden),
     userHidden: Boolean(n.userHidden),
@@ -4276,6 +4537,8 @@ function baselinePreview() {
       ...(item.frame ? { frame: cloneFrame(item.frame) } : {}),
       handles: cloneHandles(item.handles),
       portsEditable: Boolean(item.portsEditable),
+      textEditable: Boolean(item.textEditable),
+      textStyle: cloneTextStyle(item.textStyle),
       linkPage: item.linkPage ?? null,
       linkEditable: Boolean(item.linkEditable),
     };
@@ -4661,7 +4924,10 @@ function selectedPortsNode() {
 
 function updatePortsToggle(node = selectedPortsNode()) {
   if (!portsToggle) return;
-  const show = Boolean(node) && !$("format").hidden;
+  const show =
+    Boolean(node) &&
+    !$("format").hidden &&
+    !$("format").classList.contains("text-mode");
   portsToggle.hidden = !show;
   if (!show) {
     portsToggle.setAttribute("aria-expanded", "false");
@@ -4804,7 +5070,11 @@ function syncPortsPopover() {
   if (!portsPopover) return;
   const node = selectedPortsNode();
   const available =
-    Boolean(node) && !$("format").hidden && tool === "select" && !editor;
+    Boolean(node) &&
+    !$("format").hidden &&
+    tool === "select" &&
+    !editor &&
+    !$("format").classList.contains("text-mode");
   if (!available) {
     if (portsPopoverOpen || !portsPopover.hidden) {
       portsPopoverOpen = false;
@@ -5243,7 +5513,8 @@ function updateLinkPageToggle(node = selectedLinkNode()) {
     tool === "select" &&
     !editor &&
     !node.locked &&
-    !node.hidden;
+    !node.hidden &&
+    !$("format").classList.contains("text-mode");
   linkPageToggle.hidden = !show;
   if (!show) {
     linkPageToggle.setAttribute("aria-expanded", "false");
@@ -5333,7 +5604,11 @@ function syncLinkPagePopover() {
   if (!linkPagePopover) return;
   const node = selectedLinkNode();
   const available =
-    Boolean(node) && !$("format").hidden && tool === "select" && !editor;
+    Boolean(node) &&
+    !$("format").hidden &&
+    tool === "select" &&
+    !editor &&
+    !$("format").classList.contains("text-mode");
   if (!available) {
     if (linkPagePopoverOpen || !linkPagePopover.hidden) {
       linkPagePopoverOpen = false;
@@ -5951,6 +6226,7 @@ function changes() {
     sizes = Object.create(null),
     labels = Object.create(null),
     styles = Object.create(null),
+    text_styles = Object.create(null),
     user_hidden = Object.create(null),
     lockedEdits = Object.create(null),
     pinnedEdits = Object.create(null),
@@ -5968,6 +6244,7 @@ function changes() {
     height,
     label,
     appearance,
+    textStyle,
     userHidden,
     locked,
     pinned,
@@ -5996,6 +6273,8 @@ function changes() {
       JSON.stringify(appearance) !== JSON.stringify(n.appearance)
     )
       styles[n.id] = n.appearance;
+    if (!sameTextStyle(n.textStyle, textStyle))
+      text_styles[n.id] = serializeTextStyle(n.textStyle);
     if (Boolean(n.userHidden) !== Boolean(userHidden))
       user_hidden[n.id] = Boolean(n.userHidden);
     if (Boolean(n.locked) !== Boolean(locked))
@@ -6011,7 +6290,11 @@ function changes() {
     if ((n.linkPage ?? null) !== (linkPage ?? null))
       link_pages[n.id] = n.linkPage ?? null;
   }
-  for (const n of added) if (n.linkPage) link_pages[n.id] = n.linkPage;
+  for (const n of added) {
+    if (n.linkPage) link_pages[n.id] = n.linkPage;
+    if (!sameTextStyle(n.textStyle, defaultTextStyle()))
+      text_styles[n.id] = serializeTextStyle(n.textStyle);
+  }
   const add_nodes = Array.from(added, nodeDraft);
   const removed = new Set(savedEdges.keys());
   const add_edges = [];
@@ -6160,6 +6443,7 @@ function changes() {
     ...(Object.keys(parents).length ? { parents } : {}),
     ...(Object.keys(frames).length ? { frames } : {}),
     ...(Object.keys(link_pages).length ? { link_pages } : {}),
+    ...(Object.keys(text_styles).length ? { text_styles } : {}),
     positions,
     kinds,
     sizes,
@@ -6311,6 +6595,7 @@ function dirty(edits) {
     Object.keys(edits.source_cardinalities ?? {}).length > 0 ||
     Object.keys(edits.target_cardinalities ?? {}).length > 0 ||
     Object.keys(edits.ports ?? {}).length > 0 ||
+    Boolean(edits.text_styles && Object.keys(edits.text_styles).length) ||
     !trunksEqual(expandedTrunks, savedExpandedTrunks) ||
     !constraintsEqual(layoutConstraints, savedLayoutConstraints)
   );
@@ -7010,6 +7295,8 @@ function shapeDraft(box, kind = tool) {
     sketch: template.appearance.sketch,
     draggable: true,
     editableLabel: true,
+    textEditable: true,
+    textStyle: defaultTextStyle(),
   };
 }
 
@@ -8470,6 +8757,8 @@ function newNote(point) {
     sketch: graph.nodes[0]?.sketch ?? true,
     draggable: true,
     editableLabel: true,
+    textEditable: true,
+    textStyle: defaultTextStyle(),
   };
   mount(n);
   editLabel(n, true);
@@ -8499,6 +8788,7 @@ function editLabel(n, draft = false, initialStep = false) {
     box: button.getBoundingClientRect(),
     name: note ? "Note text" : "Shape label",
     placeholder: draft ? "Type a note" : initialStep ? "Name this step" : "",
+    textStyle: n.textStyle ?? defaultTextStyle(),
     finish(text, focus) {
       button.classList.remove("editing");
       if (draft && !text?.trim()) {
@@ -8527,12 +8817,32 @@ function editLabel(n, draft = false, initialStep = false) {
   });
 }
 
-function openEditor({ note = false, value, box, name, placeholder, finish }) {
+function openEditor({
+  note = false,
+  value,
+  box,
+  name,
+  placeholder,
+  textStyle = null,
+  finish,
+}) {
   const field = document.createElement(note ? "textarea" : "input");
   field.id = "label-editor";
   field.placeholder = placeholder;
   field.setAttribute("aria-label", name);
   field.value = value;
+  if (textStyle != null) {
+    const style = normalizeTextStyle(textStyle);
+    field.classList.add("editor");
+    field.style.fontFamily = textFontFamily(style.font);
+    field.style.fontSize = `${textFontSize(style.size)}px`;
+    field.style.textAlign = style.align;
+    field.style.fontWeight = style.bold ? "700" : "500";
+    field.style.fontStyle = style.italic ? "italic" : "normal";
+    const hint = "Supports **bold**, *italic*, `code`";
+    field.title = hint;
+    if (!field.placeholder) field.placeholder = hint;
+  }
   const width = Math.min(
     canvas.clientWidth - 16,
     Math.max(210, Math.min(box.width, 480)),
@@ -8601,8 +8911,16 @@ function orderedSelectedNodes() {
     .filter((n) => n && !n.hidden && !isStroke(n.kind));
 }
 
+function selectionKey() {
+  return [...selection]
+    .map((n) => n.id)
+    .sort()
+    .join("\u0000");
+}
+
 function select(node, toggle = false) {
   clearEdge();
+  const previousSelection = selectionKey();
   if (!toggle) {
     selection.clear();
     selectionOrder = [];
@@ -8613,16 +8931,23 @@ function select(node, toggle = false) {
     (graph?.board === "architecture" ||
       node.kind === "Boundary" ||
       node.appearance ||
+      node.textEditable ||
       node.locked ||
       (node.resize && !toggle))
   ) {
     if (toggle && graph?.board !== "architecture")
       for (const n of selection)
-        if (!n.appearance && n.kind !== "Boundary" && !n.locked)
+        if (
+          !n.appearance &&
+          !n.textEditable &&
+          n.kind !== "Boundary" &&
+          !n.locked
+        )
           selection.delete(n);
     if (selection.has(node)) selection.delete(node);
     else selection.add(node);
   }
+  if (previousSelection !== selectionKey()) textStyling = false;
   if (node) {
     layersState.selectedId = selection.has(node)
       ? node.id
@@ -8643,11 +8968,20 @@ function select(node, toggle = false) {
 function copyStyle(sticky) {
   if (saving || drag || selection.size !== 1 || ![...selection][0].appearance)
     return;
-  if ([...selection][0].locked) {
+  const [source] = [...selection];
+  if (source.locked) {
     status("Layer is locked — unlock in Layers to edit");
     return;
   }
-  copied = [...selection][0].resolved;
+  copiedTextStyle =
+    source.textEditable || source.textStyle || source.appearance?.text
+      ? normalizeTextStyle(source.textStyle ?? source.appearance?.text)
+      : null;
+  const base = { ...source.resolved };
+  delete base.text;
+  copied = copiedTextStyle
+    ? { ...base, text: serializeTextStyle(copiedTextStyle) }
+    : base;
   brushing = sticky;
   controls(sticky ? "" : "Style copied. Select shapes to paste.");
 }
@@ -8655,20 +8989,35 @@ function copyStyle(sticky) {
 function paint(nodes) {
   if (saving || drag || !copied || conflict) return;
   const list = [...nodes];
+  const hasCopiedText = copiedTextStyle != null;
   const group = snapshot(
-    list.filter(
-      (n) =>
-        n.appearance &&
-        !n.locked &&
-        JSON.stringify(n.resolved) !== JSON.stringify(copied),
-    ),
+    list.filter((n) => {
+      if (n.locked) return false;
+      const appearanceChanged =
+        Boolean(n.appearance) &&
+        JSON.stringify(n.resolved) !== JSON.stringify(copied);
+      const textChanged =
+        hasCopiedText &&
+        Boolean(n.textEditable) &&
+        !sameTextStyle(n.textStyle, copiedTextStyle);
+      return appearanceChanged || textChanged;
+    }),
   );
   if (!group.length) {
     if (list.some((n) => n.locked))
       status("Layer is locked — unlock in Layers to edit");
     return;
   }
-  for (const { n } of group) n.appearance = n.resolved = copied;
+  for (const { n } of group) {
+    const applyText = hasCopiedText && Boolean(n.textEditable);
+    if (n.appearance) {
+      const target = { ...copied };
+      if (applyText) target.text = serializeTextStyle(copiedTextStyle);
+      else delete target.text;
+      n.appearance = n.resolved = target;
+    }
+    if (applyText) n.textStyle = cloneTextStyle(copiedTextStyle);
+  }
   record(group);
   preview();
 }
@@ -8920,11 +9269,163 @@ function setFrameColour(value) {
 }
 
 const styleToggle = $("style-toggle");
+const textToggle = $("text-toggle");
 let styling = false;
 styleToggle.onclick = () => {
   styling = !styling;
+  if (styling) {
+    textStyling = false;
+    frameStyling = false;
+  }
   showStyle();
 };
+textToggle.onclick = () => {
+  textStyling = !textStyling;
+  if (textStyling) {
+    styling = false;
+    frameStyling = false;
+  }
+  showStyle();
+  showGrips();
+};
+
+function syncTextControls() {
+  const controlsEl = $("text-controls");
+  if (!controlsEl) return;
+  const [n] = selection;
+  const active =
+    selection.size === 1 &&
+    Boolean(n) &&
+    !n.locked &&
+    !n.hidden &&
+    Boolean(n.textEditable);
+  const style = normalizeTextStyle(active ? n.textStyle : defaultTextStyle());
+  const locked = saving || conflict || !active;
+  for (const [attr, key] of [
+    ["data-text-font", "font"],
+    ["data-text-size", "size"],
+    ["data-text-align", "align"],
+  ]) {
+    for (const button of controlsEl.querySelectorAll(`[${attr}] button`)) {
+      button.setAttribute(
+        "aria-pressed",
+        String(button.dataset.value === style[key]),
+      );
+      button.disabled = locked;
+    }
+  }
+  for (const [id, key] of [
+    ["text-bold", "bold"],
+    ["text-italic", "italic"],
+  ]) {
+    const button = $(id);
+    if (!button) continue;
+    button.setAttribute("aria-pressed", String(style[key]));
+    button.disabled = locked;
+  }
+}
+
+function applyTextStylePatch(node, patch, options = {}) {
+  if (
+    !node ||
+    node.locked ||
+    node.hidden ||
+    !node.textEditable ||
+    conflict ||
+    saving ||
+    drag ||
+    editor
+  )
+    return false;
+  const before = normalizeTextStyle(node.textStyle);
+  const after = normalizeTextStyle({ ...before, ...patch });
+  if (sameTextStyle(before, after)) {
+    syncTextControls();
+    return false;
+  }
+  undo.push({
+    textStyles: [
+      {
+        node,
+        before: cloneTextStyle(before),
+        after: cloneTextStyle(after),
+      },
+    ],
+  });
+  redo.length = 0;
+  node.textStyle = cloneTextStyle(after);
+  controls(options.message || undefined);
+  syncTextControls();
+  preview();
+  return true;
+}
+
+function selectedTextEditableNodes() {
+  return [...selection].filter(
+    (n) =>
+      n &&
+      !n.locked &&
+      !n.hidden &&
+      Boolean(n.textEditable) &&
+      !isStroke(n.kind),
+  );
+}
+
+function toggleTextEmphasis(key) {
+  if (saving || conflict || drag || editor) return false;
+  const nodes = selectedTextEditableNodes();
+  if (!nodes.length) return false;
+  const next = !nodes.every((n) => normalizeTextStyle(n.textStyle)[key]);
+  const edits = [];
+  for (const node of nodes) {
+    const before = normalizeTextStyle(node.textStyle);
+    if (before[key] === next) continue;
+    edits.push({
+      node,
+      before: cloneTextStyle(before),
+      after: cloneTextStyle({ ...before, [key]: next }),
+    });
+  }
+  if (!edits.length) return false;
+  for (const edit of edits) edit.node.textStyle = cloneTextStyle(edit.after);
+  undo.push({ textStyles: edits });
+  redo.length = 0;
+  controls();
+  syncTextControls();
+  preview();
+  return true;
+}
+
+for (const [attr, key] of [
+  ["data-text-font", "font"],
+  ["data-text-size", "size"],
+  ["data-text-align", "align"],
+]) {
+  for (const button of document.querySelectorAll(
+    `#text-controls [${attr}] button`,
+  )) {
+    button.onclick = () => {
+      const [n] = selection;
+      if (selection.size !== 1 || !n) return;
+      applyTextStylePatch(n, { [key]: button.dataset.value });
+    };
+  }
+}
+$("text-bold").onclick = () => {
+  const [n] = selection;
+  if (selection.size !== 1 || !n) return;
+  applyTextStylePatch(n, {
+    bold: !normalizeTextStyle(n.textStyle).bold,
+  });
+};
+$("text-italic").onclick = () => {
+  const [n] = selection;
+  if (selection.size !== 1 || !n) return;
+  applyTextStylePatch(n, {
+    italic: !normalizeTextStyle(n.textStyle).italic,
+  });
+};
+
 const presetLabels = {
   stroke_width: (v) => (v == null ? "Width Auto" : `Width ${v} px`),
   opacity: (v) => `Opacity ${v}%`,
@@ -8932,73 +9433,116 @@ const presetLabels = {
 };
 function showStyle() {
   const [n] = selection;
+  const format = $("format");
   const row = $("colours");
-  const formatVisible = !$("format").hidden;
+  const presets = $("presets");
+  const frameControls = $("frame-controls");
+  const copy = $("copy");
+  const paste = $("paste");
+  const brush = $("brush");
+  const formatVisible = !format.hidden;
   const single = formatVisible && selection.size === 1 ? n : null;
   const frameMode = Boolean(single && single.kind === "Boundary");
   const shapeMode = Boolean(single && !frameMode && single.appearance);
+  const textEligible =
+    formatVisible &&
+    Boolean(single) &&
+    !single.locked &&
+    !single.hidden &&
+    Boolean(single.textEditable);
+  if (!textEligible || brushing) textStyling = false;
+  if (textStyling) {
+    styling = false;
+    frameStyling = false;
+  }
+  const textMode = Boolean(textStyling && textEligible);
   const portsEligible =
     formatVisible &&
     Boolean(single) &&
     !single.locked &&
     !single.hidden &&
-    Boolean(single.portsEditable);
-  const portsOnly = formatVisible && !frameMode && !shapeMode && portsEligible;
+    Boolean(single.portsEditable) &&
+    !textMode;
+  const portsOnly =
+    formatVisible && !frameMode && !shapeMode && portsEligible && !textMode;
   const linkEligible =
     graph?.board === "architecture" &&
     formatVisible &&
     Boolean(single) &&
     !single.locked &&
     !single.hidden &&
-    Boolean(single.linkEditable);
+    Boolean(single.linkEditable) &&
+    !textMode;
   const linkOnly =
-    formatVisible && !frameMode && !shapeMode && !portsEligible && linkEligible;
-  $("format").classList.toggle("frame-mode", frameMode);
-  $("format").classList.toggle("ports-only", portsOnly);
-  $("format").classList.toggle("link-only", linkOnly);
-  $("frame-controls").hidden = !frameMode;
+    formatVisible &&
+    !frameMode &&
+    !shapeMode &&
+    !portsEligible &&
+    linkEligible &&
+    !textMode;
+  format.classList.toggle("frame-mode", frameMode);
+  format.classList.toggle("text-mode", textMode);
+  format.classList.toggle("ports-only", portsOnly);
+  format.classList.toggle("link-only", linkOnly);
+
+  textToggle.hidden = !textEligible || brushing;
+  textToggle.setAttribute("aria-expanded", String(textMode));
+  textToggle.disabled = saving || conflict;
+  $("text-controls").hidden = !textMode;
+  if (textMode) syncTextControls();
+
   if (frameMode) {
     portsToggle.hidden = true;
     portsToggle.setAttribute("aria-expanded", "false");
     styleToggle.hidden = true;
     row.hidden = true;
-    $("presets").hidden = true;
-    $("copy").hidden = true;
-    $("paste").hidden = true;
-    $("brush").hidden = true;
+    presets.hidden = true;
+    copy.hidden = true;
+    paste.hidden = true;
+    brush.hidden = true;
+    frameControls.hidden = textMode;
     syncFrameControls();
     return;
   }
   if (portsOnly) {
     styleToggle.hidden = true;
     row.hidden = true;
-    $("presets").hidden = true;
-    $("copy").hidden = true;
-    $("paste").hidden = true;
-    $("brush").hidden = true;
+    presets.hidden = true;
+    copy.hidden = true;
+    paste.hidden = true;
+    brush.hidden = true;
+    frameControls.hidden = true;
     syncFrameControls();
-    updatePortsToggle(n);
+    updatePortsToggle(single);
     return;
   }
   if (linkOnly) {
     styleToggle.hidden = true;
     row.hidden = true;
-    $("presets").hidden = true;
-    $("copy").hidden = true;
-    $("paste").hidden = true;
-    $("brush").hidden = true;
+    presets.hidden = true;
+    copy.hidden = true;
+    paste.hidden = true;
+    brush.hidden = true;
+    frameControls.hidden = true;
     syncFrameControls();
     updatePortsToggle(null);
     return;
   }
-  $("copy").hidden = false;
-  $("paste").hidden = false;
-  $("brush").hidden = false;
+  const copyEligible =
+    formatVisible &&
+    !textMode &&
+    [...selection].some((item) => Boolean(item?.appearance));
+  copy.hidden = !copyEligible;
+  paste.hidden = !copyEligible;
+  brush.hidden = !copyEligible;
+  frameControls.hidden = true;
   syncFrameControls();
-  updatePortsToggle(portsEligible ? single : null);
-  styleToggle.hidden = $("format").hidden || selection.size !== 1 || brushing;
-  row.hidden = styleToggle.hidden || styling;
-  $("presets").hidden = styleToggle.hidden || !styling;
+  updatePortsToggle(textMode ? null : portsEligible ? single : null);
+  styleToggle.hidden =
+    !shapeMode || format.hidden || selection.size !== 1 || brushing || textMode;
+  row.hidden = styleToggle.hidden || styling || textMode;
+  presets.hidden = styleToggle.hidden || !styling || textMode;
+  if (textMode) return;
   if (styleToggle.hidden) return;
   styleToggle.textContent = styling ? "Colours" : "Style";
   styleToggle.title = styling
@@ -9066,6 +9610,10 @@ $("reset-colour").onclick = () => setColour(null);
 $("frame-mode-toggle").onclick = () => {
   if ($("frame-controls").hidden) return;
   frameStyling = !frameStyling;
+  if (frameStyling) {
+    textStyling = false;
+    styling = false;
+  }
   syncFrameControls();
   showGrips();
   renderMinimap();
@@ -9318,7 +9866,7 @@ function searchKindInfo(kind) {
 
 function nodeTitle(node) {
   if (!node) return "";
-  const lines = String(node.label ?? "")
+  const lines = stripRichMarkup(String(node.label ?? ""))
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
@@ -9437,7 +9985,7 @@ function runSearchQuery(raw) {
     const kind = node.kind || "System";
     const info = searchKindInfo(kind);
     const badge = info.badge || kind;
-    const lines = String(node.label ?? "")
+    const lines = stripRichMarkup(String(node.label ?? ""))
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter(Boolean);
@@ -9528,11 +10076,11 @@ function runSearchQuery(raw) {
     const targetTitle = targetNode
       ? nodeTitle(targetNode)
       : String(edge.target ?? "");
-    const label = String(edge.label ?? "").trim();
+    const label = stripRichMarkup(String(edge.label ?? "")).trim();
     const extraLabels = (edge.extra_labels ?? [])
       .map((item) => ({
         id: item.id,
-        text: String(item.text ?? "").trim(),
+        text: stripRichMarkup(String(item.text ?? "")).trim(),
         extra: true,
       }))
       .filter((item) => item.text);
@@ -10302,13 +10850,20 @@ function controls(message) {
     !selectedShape.locked &&
     !selectedShape.hidden &&
     Boolean(selectedShape.linkEditable);
+  const textSelected =
+    selection.size === 1 &&
+    Boolean(selectedShape) &&
+    !selectedShape.locked &&
+    !selectedShape.hidden &&
+    Boolean(selectedShape.textEditable);
   $("format").hidden =
     !!editor ||
     !!drag?.probe ||
     (!selectedShape?.appearance &&
       !frameSelected &&
       !portsSelected &&
-      !linkSelected) ||
+      !linkSelected &&
+      !textSelected) ||
     lockedSelected ||
     tool !== "select";
   showStyle();
@@ -10327,8 +10882,16 @@ function controls(message) {
   ))
     button.disabled = saving || conflict;
   $("copy").disabled = $("brush").disabled =
-    saving || selection.size !== 1 || lockedSelected;
-  $("paste").disabled = saving || !copied || conflict || lockedSelected;
+    saving ||
+    selection.size !== 1 ||
+    lockedSelected ||
+    !selectedShape?.appearance;
+  $("paste").disabled =
+    saving ||
+    !copied ||
+    conflict ||
+    lockedSelected ||
+    !selectedShape?.appearance;
   $("brush").setAttribute("aria-pressed", String(brushing));
   $("brush").textContent = brushing ? "Done" : "Brush";
   canvas.classList.toggle("painting", brushing);
@@ -10557,7 +11120,7 @@ function groupFor(id) {
 function record(group) {
   if (
     group.some(
-      ({ n, kind, x, y, width, height, appearance, label, frame }) =>
+      ({ n, kind, x, y, width, height, appearance, label, frame, textStyle }) =>
         n.kind !== kind ||
         n.width !== width ||
         n.height !== height ||
@@ -10565,6 +11128,7 @@ function record(group) {
         n.y !== y ||
         n.appearance !== appearance ||
         n.label !== label ||
+        !sameTextStyle(n.textStyle, textStyle) ||
         (frame != null && !sameFrame(n.frame, frame)),
     )
   ) {
@@ -10646,6 +11210,24 @@ function restore(from, to) {
         if (collapseStatus === message) collapseStatus = null;
       });
     } else preview();
+    syncSearchAfterChange();
+    return;
+  }
+  if (Array.isArray(group.textStyles)) {
+    clearEdge();
+    const goingBack = from === undo;
+    for (const edit of group.textStyles) {
+      const node =
+        graph.nodes.find((item) => item.id === edit.node?.id) ?? edit.node;
+      if (node)
+        node.textStyle = cloneTextStyle(goingBack ? edit.before : edit.after);
+    }
+    to.push(group);
+    controls();
+    syncTextControls();
+    showGrips();
+    renderMinimap();
+    preview();
     syncSearchAfterChange();
     return;
   }
@@ -10876,6 +11458,7 @@ function restore(from, to) {
       height,
       wrap,
       frame,
+      textStyle,
     } of group)
       Object.assign(n, {
         kind,
@@ -10885,6 +11468,7 @@ function restore(from, to) {
         width,
         height,
         wrap,
+        ...(textStyle ? { textStyle: cloneTextStyle(textStyle) } : {}),
         ...(frame ? { frame: cloneFrame(frame) } : {}),
       });
     move(group, 0, 0);
@@ -12064,6 +12648,13 @@ document.onkeydown = (e) => {
       setPortsPopover(false, true);
       return;
     }
+    if (textStyling) {
+      e.preventDefault();
+      textStyling = false;
+      showStyle();
+      showGrips();
+      return;
+    }
     if (cancelCamera()) return;
     if (tool !== "select") chooseTool("select");
     else if (brushing) brushing = false;
@@ -12212,6 +12803,25 @@ document.onkeydown = (e) => {
   if (e.metaKey || e.ctrlKey) {
     if (paperOpen && e.key !== "Meta" && e.key !== "Control")
       setPaperMenu(false);
+    const inChrome = Boolean(
+      e.target.closest?.(
+        "input, textarea, [contenteditable], [role='menu'], [role='dialog'], #present-menu, #views-menu, #pages-menu, #paper-menu, #layout-menu, #ports-popover, #link-page-popover, #search-bar, #layers-panel, #slash-palette, #presenter-bar",
+      ),
+    );
+    if (
+      !e.altKey &&
+      !e.shiftKey &&
+      (e.key.toLowerCase() === "b" || e.key.toLowerCase() === "i") &&
+      !presentState.active &&
+      !editor &&
+      !typing &&
+      !inChrome
+    ) {
+      e.preventDefault();
+      if (!e.repeat)
+        toggleTextEmphasis(e.key.toLowerCase() === "b" ? "bold" : "italic");
+      return;
+    }
     if (e.key.toLowerCase() === "f") {
       e.preventDefault();
       if (!e.repeat) openSearch();
@@ -12720,6 +13330,7 @@ function mountScene(data, opts = {}) {
   conflict = false;
   tool = "select";
   styling = false;
+  textStyling = false;
   channel = "fill";
   frameStyling = false;
   frameChannel = "fill";

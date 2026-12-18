@@ -80,6 +80,7 @@ pub struct Architecture {
     paint_channel: palette::Channel,
     show_style: bool,
     show_frame: bool,
+    show_text: bool,
     copied_style: Option<brush::Appearance>,
     branch: Option<branches::Branch>,
     pen: Vec<FlowPoint>,
@@ -332,8 +333,17 @@ fn place(s: &mut FlowState, mut n: FlowNode) {
     s.nodes.push(n);
     s.rebuild_lookup();
 }
+#[derive(Clone, Copy)]
+pub(super) enum TextStyleChange {
+    Font(gpui_flow::TextFont),
+    Size(gpui_flow::TextSize),
+    Align(gpui_flow::TextAlign),
+    ToggleBold,
+    ToggleItalic,
+}
 impl Architecture {
     fn set_focus(&mut self, on: bool, w: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.show_text = false;
         if on {
             self.stop_presentation_mode(None, cx);
             self.present_open = false;
@@ -398,6 +408,74 @@ impl Architecture {
         }
         cx.notify();
     }
+    pub(super) fn apply_text_style_change(
+        &mut self,
+        ids: Vec<SharedString>,
+        change: TextStyleChange,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(cx, |st| {
+            let current: Vec<(SharedString, gpui_flow::TextStyle)> = ids
+                .iter()
+                .filter_map(|id| {
+                    st.nodes
+                        .iter()
+                        .find(|n| n.id == *id)
+                        .filter(|n| notes::editable(n))
+                        .map(|n| (n.id.clone(), n.text_style))
+                })
+                .collect();
+            if current.is_empty() {
+                return;
+            }
+            let all_bold = current.iter().all(|(_, style)| style.bold);
+            let all_italic = current.iter().all(|(_, style)| style.italic);
+            let updates: Vec<(SharedString, gpui_flow::TextStyle)> = current
+                .into_iter()
+                .filter_map(|(id, style)| {
+                    let mut next = style;
+                    match change {
+                        TextStyleChange::Font(font) => next.font = font,
+                        TextStyleChange::Size(size) => next.size = size,
+                        TextStyleChange::Align(align) => next.align = align,
+                        TextStyleChange::ToggleBold => next.bold = !all_bold,
+                        TextStyleChange::ToggleItalic => next.italic = !all_italic,
+                    }
+                    (next != style).then_some((id, next))
+                })
+                .collect();
+            if updates.is_empty() {
+                return;
+            }
+            st.push_undo();
+            for (id, style) in updates {
+                if let Some(node) = st.nodes.iter_mut().find(|n| n.id == id) {
+                    node.text_style = style;
+                    if kind(node) == "text" {
+                        notes::fit(node);
+                    }
+                }
+            }
+        });
+    }
+    pub(super) fn toggle_text_emphasis(
+        &mut self,
+        bold: bool,
+        italic: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(cx, |st| {
+            if st.toggle_selected_text_emphasis(bold, italic) {
+                for node in st
+                    .nodes
+                    .iter_mut()
+                    .filter(|n| n.selected && kind(n) == "text")
+                {
+                    notes::fit(node);
+                }
+            }
+        });
+    }
     fn commit_port_input(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let text = self.port_input.read(cx).value().trim().to_owned();
         let renaming = self.port_renaming.clone();
@@ -440,6 +518,9 @@ impl Architecture {
     ) {
         self.discard_layout_preview(cx);
         self.stop_presentation_mode(None, cx);
+        self.show_style = false;
+        self.show_frame = false;
+        self.show_text = false;
         self.present_open = false;
         self.editing_slide_id = None;
         if !self.core.state.read(cx).interactive {
@@ -1313,6 +1394,7 @@ impl Render for Architecture {
             self.paint_channel = palette::Channel::Fill;
             self.show_style = false;
             self.show_frame = false;
+            self.show_text = false;
             self.target = selected;
             let text = self
                 .target
@@ -1750,6 +1832,28 @@ impl Render for Architecture {
                         cx.stop_propagation();
                     }
                     _ => {}
+                }
+                return;
+            }
+            if !this.presenting
+                && this.editing.is_none()
+                && this.slash.is_none()
+                && !this.find_open
+                && !this.pages_open
+                && !this.present_open
+                && key.modifiers.platform
+                && !key.modifiers.alt
+                && !key.modifiers.control
+                && !key.modifiers.shift
+                && (key.key.eq_ignore_ascii_case("b") || key.key.eq_ignore_ascii_case("i"))
+            {
+                cx.stop_propagation();
+                if !event.is_held {
+                    if key.key.eq_ignore_ascii_case("b") {
+                        this.toggle_text_emphasis(true, false, cx);
+                    } else {
+                        this.toggle_text_emphasis(false, true, cx);
+                    }
                 }
                 return;
             }
@@ -2590,6 +2694,7 @@ impl Dashboard for Architecture {
             paint_channel: palette::Channel::Fill,
             show_style: false,
             show_frame: false,
+            show_text: false,
             copied_style: None,
             branch: None,
             inline,
@@ -2806,6 +2911,7 @@ impl Dashboard for Architecture {
                 KeyHelp::new("H / Hold Space", "Pan the canvas"),
                 KeyHelp::new("Shift / Option", "Resize proportionally / bypass snapping"),
                 KeyHelp::new("Enter / F2", "Edit selected label on canvas"),
+                KeyHelp::new("⌘B / ⌘I", "Bold / italic label"),
                 KeyHelp::new("Shape key, Enter", "Place a shape and type its label"),
                 KeyHelp::new("⌘S / ⇧⌘S", "Save drawing / Save As"),
                 KeyHelp::new("/", "Open slash palette at pointer"),

@@ -395,6 +395,104 @@
       >
         Style
       </button>
+      <button
+        type="button"
+        id="text-toggle"
+        hidden
+        aria-controls="text-controls"
+        aria-expanded="false"
+        title="Typography and alignment"
+      >
+        Text
+      </button>
+      <div id="text-controls" hidden role="group" aria-label="Typography">
+        <div class="text-group" data-text-font>
+          <span class="text-label">Font</span>
+          <span class="text-seg" role="group" aria-label="Font family">
+            <button type="button" data-value="auto" aria-pressed="true">
+              Auto
+            </button>
+            <button type="button" data-value="sans" aria-pressed="false">
+              Sans
+            </button>
+            <button type="button" data-value="hand" aria-pressed="false">
+              Hand
+            </button>
+            <button type="button" data-value="mono" aria-pressed="false">
+              Mono
+            </button>
+          </span>
+        </div>
+        <div class="text-group" data-text-size>
+          <span class="text-label">Size</span>
+          <span class="text-seg" role="group" aria-label="Text size">
+            <button type="button" data-value="small" aria-pressed="false">
+              S
+            </button>
+            <button type="button" data-value="medium" aria-pressed="true">
+              M
+            </button>
+            <button type="button" data-value="large" aria-pressed="false">
+              L
+            </button>
+            <button type="button" data-value="xlarge" aria-pressed="false">
+              XL
+            </button>
+          </span>
+        </div>
+        <div class="text-group" data-text-align>
+          <span class="text-label">Align</span>
+          <span class="text-seg" role="group" aria-label="Text alignment">
+            <button
+              type="button"
+              data-value="left"
+              aria-pressed="false"
+              title="Align left"
+              aria-label="Align left"
+            >
+              L
+            </button>
+            <button
+              type="button"
+              data-value="center"
+              aria-pressed="true"
+              title="Align center"
+              aria-label="Align center"
+            >
+              C
+            </button>
+            <button
+              type="button"
+              data-value="right"
+              aria-pressed="false"
+              title="Align right"
+              aria-label="Align right"
+            >
+              R
+            </button>
+          </span>
+        </div>
+        <div class="text-group" data-text-emphasis>
+          <button
+            type="button"
+            id="text-bold"
+            aria-pressed="false"
+            title="Bold (⌘B)"
+            aria-label="Bold"
+          >
+            B
+          </button>
+          <button
+            type="button"
+            id="text-italic"
+            aria-pressed="false"
+            title="Italic (⌘I)"
+            aria-label="Italic"
+          >
+            I
+          </button>
+        </div>
+      </div>
       <button id="copy" title="Copy style (⌥⌘C)">Copy style</button>
       <button id="paste" title="Paste style (⌥⌘V)">Paste style</button>
       <button id="brush" aria-pressed="false">Brush</button>

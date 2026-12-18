@@ -62,6 +62,18 @@ fn frame_options_width() -> f32 {
     groups + 3.0 + 6.0 * 4.0
 }
 
+fn typography_options_width() -> f32 {
+    let fonts = ["Auto", "Sans", "Hand", "Mono"];
+    let sizes = ["S", "M", "L", "XL"];
+    let styles = ["L", "C", "R", "B", "I"];
+    frame_group_width("Font", &fonts)
+        + frame_group_width("Size", &sizes)
+        + frame_group_width("Align", &styles)
+        + 18.0
+}
+
+const TEXT_TOGGLE_WIDTH: f32 = 58.0;
+
 pub(super) fn source_node(state: &FlowState) -> Option<&FlowNode> {
     selected_shape(state).filter(|n| n.parent_id.is_none())
 }
@@ -584,7 +596,9 @@ impl Architecture {
                             .text_center()
                             .text_xs()
                             .text_color(t.muted)
-                            .child("Enter to save · Shift+Enter for a new line"),
+                            .child(
+                                "Enter to save · Shift+Enter new line · **bold** *italic* `code`",
+                            ),
                     )
                 })
                 .when(!note, |el| el.child(Input::new(&self.inline)))
@@ -626,6 +640,7 @@ impl Architecture {
             Some(n.fill_color.unwrap_or_else(|| paint::color(kind(n))))
         };
         let id = n.id.clone();
+        let text_style = n.text_style;
         let locked = !multiple && n.locked;
         let (left, top, right, bottom) = state.visible_nodes_bounds(true)?;
         let (x, y) = state.viewport.flow_to_screen(FlowPoint::new(left, top));
@@ -695,24 +710,36 @@ impl Architecture {
         }
         let extend = source_node(state).is_some();
         let shape = !multiple && editable && formats::simple(kind(n)) && kind(n) != "text";
+        let text_editable = !multiple && notes::editable(n);
+        let text_panel = text_editable && self.show_text;
         let frame_panel = !multiple && frame;
-        let frame_options = frame_panel && self.show_frame;
-        let show_next = extend && cw >= 630.;
-        let show_label = !multiple && editable && (!shape || cw >= 550.) && !frame_options;
-        let width = if shape {
-            460. + if show_label { 66. } else { 0. } + if show_next { 76. } else { 0. }
+        let frame_options = frame_panel && self.show_frame && !text_panel;
+        let show_next = extend && cw >= 630. && !text_panel;
+        let show_label =
+            !multiple && editable && (!shape || cw >= 550.) && !frame_options && !text_panel;
+        let extra_text_toggle = if text_editable && !text_panel {
+            TEXT_TOGGLE_WIDTH + 4.
+        } else {
+            0.
+        };
+        let width = if text_panel {
+            8. + TEXT_TOGGLE_WIDTH + 4. + typography_options_width() + 4. + 1. + 4. + 32. + 4. + 32.
+        } else if shape {
+            460. + if show_label { 66. } else { 0. }
+                + if show_next { 76. } else { 0. }
+                + extra_text_toggle
         } else if multiple {
             354.
         } else if frame_panel {
-            if frame_options {
+            (if frame_options {
                 156. + frame_options_width()
             } else {
                 640.
-            }
+            }) + extra_text_toggle
         } else if extend {
-            350.
+            350. + extra_text_toggle
         } else if editable {
-            264.
+            264. + extra_text_toggle
         } else {
             198.
         };
@@ -781,7 +808,7 @@ impl Architecture {
                 cx,
             ));
         }
-        if !multiple && frame && !frame_options {
+        if !multiple && frame && !frame_options && !text_panel {
             let boundary_id = id.clone();
             bar = bar.child(tb(
                 "boundary-collapse",
@@ -820,7 +847,10 @@ impl Architecture {
                 cx,
             ));
         }
-        if shape {
+        if text_panel {
+            bar = bar.child(self.text_toggle_button(cx));
+            bar = bar.child(self.text_options(text_style, id.clone(), cx));
+        } else if shape {
             bar = bar.child(Self::button(
                 "shape-style",
                 if self.show_style { "Colours" } else { "Style" },
@@ -828,6 +858,7 @@ impl Architecture {
                 cx,
                 |s, w, cx| {
                     s.show_style = !s.show_style;
+                    s.show_text = false;
                     w.focus(&s.core.flow.focus_handle(cx), cx);
                     cx.notify();
                 },
@@ -844,6 +875,9 @@ impl Architecture {
                 cx,
                 |s, w, cx| s.copy_style(true, w, cx),
             ));
+            if text_editable {
+                bar = bar.child(self.text_toggle_button(cx));
+            }
         } else if frame_panel {
             bar = bar.child(div().w(px(1.)).h(px(18.)).bg(t.line));
             bar = bar.child(Self::button(
@@ -853,6 +887,7 @@ impl Architecture {
                 cx,
                 |s, w, cx| {
                     s.show_frame = !s.show_frame;
+                    s.show_text = false;
                     w.focus(&s.core.flow.focus_handle(cx), cx);
                     cx.notify();
                 },
@@ -862,6 +897,9 @@ impl Architecture {
             } else {
                 self.frame_colours(id.clone(), cx)
             });
+            if text_editable {
+                bar = bar.child(self.text_toggle_button(cx));
+            }
         } else if colors {
             if editable || multiple {
                 bar = bar.child(div().w(px(1.)).h(px(18.)).bg(t.line));
@@ -904,6 +942,11 @@ impl Architecture {
                         })),
                 );
             }
+            if text_editable {
+                bar = bar.child(self.text_toggle_button(cx));
+            }
+        } else if text_editable {
+            bar = bar.child(self.text_toggle_button(cx));
         }
         Some(
             bar.child(div().w(px(1.)).h(px(18.)).bg(t.line))
@@ -938,6 +981,148 @@ impl Architecture {
                 .into_any_element(),
         )
     }
+    fn text_toggle_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        Self::button(
+            "selection-text-toggle",
+            "Text",
+            self.show_text,
+            cx,
+            |s, w, cx| {
+                s.show_text = !s.show_text;
+                s.show_style = false;
+                s.show_frame = false;
+                w.focus(&s.core.flow.focus_handle(cx), cx);
+                cx.notify();
+            },
+        )
+    }
+
+    fn text_options(
+        &self,
+        style: gpui_flow::TextStyle,
+        id: SharedString,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = flow_tokens(cx);
+        let caption = |name: &'static str| {
+            div()
+                .w(px(frame_caption_width(name)))
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_size(px(9.0))
+                .text_color(t.muted)
+                .child(name)
+        };
+        let divider = || div().w(px(1.)).h(px(18.)).flex_shrink_0().bg(t.line);
+        let mut row = h_flex().items_center().gap_1();
+        let mut font = h_flex().items_center().gap(px(3.)).child(caption("Font"));
+        for value in [
+            gpui_flow::TextFont::Auto,
+            gpui_flow::TextFont::Sans,
+            gpui_flow::TextFont::Hand,
+            gpui_flow::TextFont::Mono,
+        ] {
+            let node_id = id.clone();
+            let label = value.label();
+            font = font.child(Self::chip(
+                format!("selection-text-font-{}", label.to_lowercase()),
+                label,
+                frame_chip_width(label),
+                style.font == value,
+                cx,
+                move |s, w, cx| {
+                    s.apply_text_style_change(
+                        vec![node_id.clone()],
+                        TextStyleChange::Font(value),
+                        cx,
+                    );
+                    w.focus(&s.core.flow.focus_handle(cx), cx);
+                },
+            ));
+        }
+        row = row.child(font).child(divider());
+        let mut size = h_flex().items_center().gap(px(3.)).child(caption("Size"));
+        for (value, suffix) in [
+            (gpui_flow::TextSize::Small, "small"),
+            (gpui_flow::TextSize::Medium, "medium"),
+            (gpui_flow::TextSize::Large, "large"),
+            (gpui_flow::TextSize::XLarge, "xlarge"),
+        ] {
+            let node_id = id.clone();
+            let label = value.short_label();
+            size = size.child(Self::chip(
+                format!("selection-text-size-{suffix}"),
+                label,
+                frame_chip_width(label),
+                style.size == value,
+                cx,
+                move |s, w, cx| {
+                    s.apply_text_style_change(
+                        vec![node_id.clone()],
+                        TextStyleChange::Size(value),
+                        cx,
+                    );
+                    w.focus(&s.core.flow.focus_handle(cx), cx);
+                },
+            ));
+        }
+        row = row.child(size).child(divider());
+        let mut style_row = h_flex().items_center().gap(px(3.)).child(caption("Align"));
+        for (value, label) in [
+            (gpui_flow::TextAlign::Left, "L"),
+            (gpui_flow::TextAlign::Center, "C"),
+            (gpui_flow::TextAlign::Right, "R"),
+        ] {
+            let node_id = id.clone();
+            let suffix = value.label().to_lowercase();
+            style_row = style_row.child(Self::chip(
+                format!("selection-text-align-{suffix}"),
+                label,
+                frame_chip_width(label),
+                style.align == value,
+                cx,
+                move |s, w, cx| {
+                    s.apply_text_style_change(
+                        vec![node_id.clone()],
+                        TextStyleChange::Align(value),
+                        cx,
+                    );
+                    w.focus(&s.core.flow.focus_handle(cx), cx);
+                },
+            ));
+        }
+        let bold_id = id.clone();
+        style_row = style_row.child(Self::chip(
+            "selection-text-bold".into(),
+            "B",
+            frame_chip_width("B"),
+            style.bold,
+            cx,
+            move |s, w, cx| {
+                s.apply_text_style_change(vec![bold_id.clone()], TextStyleChange::ToggleBold, cx);
+                w.focus(&s.core.flow.focus_handle(cx), cx);
+            },
+        ));
+        let italic_id = id.clone();
+        style_row = style_row.child(Self::chip(
+            "selection-text-italic".into(),
+            "I",
+            frame_chip_width("I"),
+            style.italic,
+            cx,
+            move |s, w, cx| {
+                s.apply_text_style_change(
+                    vec![italic_id.clone()],
+                    TextStyleChange::ToggleItalic,
+                    cx,
+                );
+                w.focus(&s.core.flow.focus_handle(cx), cx);
+            },
+        ));
+        row = row.child(style_row);
+        row.into_any_element()
+    }
+
     fn frame_colours(&self, id: SharedString, cx: &mut Context<Self>) -> AnyElement {
         let t = flow_tokens(cx);
         let active = self.paint_channel;
