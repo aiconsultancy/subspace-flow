@@ -1,5 +1,5 @@
 use super::*;
-use gpui_flow::EdgeType;
+use gpui_flow::{EdgeType, HandlePosition, HandleType};
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder as _;
 
@@ -12,6 +12,66 @@ impl Architecture {
         let edges = state.edges.iter().filter(|e| e.selected).count();
         let count = nodes + edges;
         let locked_selection = selected_nodes.iter().any(|n| n.locked);
+        let first_edge_cardinality = state
+            .edges
+            .iter()
+            .find(|e| e.selected)
+            .map(|e| (e.source_cardinality.clone(), e.target_cardinality.clone()))
+            .unwrap_or((None, None));
+        let selected_edge = if edges == 1 {
+            state.edges.iter().find(|e| e.selected).cloned()
+        } else {
+            None
+        };
+        let edge_ports = selected_edge.as_ref().and_then(|edge| {
+            let source_ports: Vec<SharedString> = state
+                .nodes
+                .iter()
+                .find(|n| n.id == edge.source)
+                .map(|node| {
+                    node.handles
+                        .iter()
+                        .filter(|h| h.handle_type == HandleType::Source)
+                        .filter_map(|h| h.id.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let target_ports: Vec<SharedString> = state
+                .nodes
+                .iter()
+                .find(|n| n.id == edge.target)
+                .map(|node| {
+                    node.handles
+                        .iter()
+                        .filter(|h| h.handle_type == HandleType::Target)
+                        .filter_map(|h| h.id.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            (!source_ports.is_empty()
+                || !target_ports.is_empty()
+                || edge.source_handle.is_some()
+                || edge.target_handle.is_some())
+            .then(|| (edge.clone(), source_ports, target_ports))
+        });
+        let node_ports = if nodes == 1 && edges == 0 && !locked_selection {
+            selected_nodes.first().and_then(|node| {
+                (kind(node) != "Boundary"
+                    && node.stroke_points.is_empty()
+                    && !kind(node).starts_with("icon:"))
+                .then(|| {
+                    let ports = node
+                        .handles
+                        .iter()
+                        .filter_map(|h| h.id.clone().map(|id| (h.handle_type, id, h.position)))
+                        .collect::<Vec<_>>();
+                    (node.id.clone(), ports)
+                })
+            })
+        } else {
+            None
+        };
+        let port_chip_width = |label: &str| (label.chars().count() as f32 * 5.2 + 16.0).max(30.0);
         let all_locked =
             nodes > 0 && edges == 0 && locked_selection && selected_nodes.iter().all(|n| n.locked);
         let has_pin_targets = selected_nodes
@@ -239,6 +299,214 @@ impl Architecture {
                     ),
                 );
             }
+            if let Some((node_id, ports)) = node_ports.clone() {
+                panel = panel.child(sidebar_heading("Ports", true, &t));
+                for (handle_role, id, handle_position) in ports {
+                    let role_label = if handle_role == HandleType::Source {
+                        "Out"
+                    } else {
+                        "In"
+                    };
+                    let side_label = match handle_position {
+                        HandlePosition::Left => "L",
+                        HandlePosition::Top => "T",
+                        HandlePosition::Right => "R",
+                        HandlePosition::Bottom => "B",
+                    };
+                    let next_position = match handle_position {
+                        HandlePosition::Left => HandlePosition::Top,
+                        HandlePosition::Top => HandlePosition::Right,
+                        HandlePosition::Right => HandlePosition::Bottom,
+                        HandlePosition::Bottom => HandlePosition::Left,
+                    };
+                    let renaming_this =
+                        self.port_renaming
+                            .as_ref()
+                            .is_some_and(|(node, role, old_id)| {
+                                node == &node_id && *role == handle_role && old_id == &id
+                            });
+                    let move_node = node_id.clone();
+                    let move_id = id.clone();
+                    let rename_node = node_id.clone();
+                    let rename_id = id.clone();
+                    let remove_node = node_id.clone();
+                    let remove_id = id.clone();
+                    panel = panel.child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .w(px(24.))
+                                    .flex_shrink_0()
+                                    .text_size(px(9.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.muted)
+                                    .child(role_label),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(t.fg)
+                                    .child(id.clone()),
+                            )
+                            .child(Self::chip(
+                                format!("inspector-port-move-{node_id}-{role_label}-{id}"),
+                                side_label,
+                                22.,
+                                false,
+                                cx,
+                                move |s, _, cx| {
+                                    let node_id = move_node.clone();
+                                    let id = move_id.clone();
+                                    s.edit(cx, |st| {
+                                        st.move_node_port(
+                                            &node_id,
+                                            handle_role,
+                                            id.as_str(),
+                                            next_position,
+                                        );
+                                    });
+                                },
+                            ))
+                            .child(Self::chip(
+                                format!("inspector-port-rename-{node_id}-{role_label}-{id}"),
+                                "✎",
+                                22.,
+                                renaming_this,
+                                cx,
+                                move |s, w, cx| {
+                                    let node_id = rename_node.clone();
+                                    let id = rename_id.clone();
+                                    s.port_input
+                                        .update(cx, |input, cx| input.set_value(id.clone(), w, cx));
+                                    s.port_renaming = Some((node_id, handle_role, id));
+                                    w.focus(&s.port_input.focus_handle(cx), cx);
+                                    cx.notify();
+                                },
+                            ))
+                            .child(Self::chip(
+                                format!("inspector-port-remove-{node_id}-{role_label}-{id}"),
+                                "×",
+                                22.,
+                                false,
+                                cx,
+                                move |s, _, cx| {
+                                    let node_id = remove_node.clone();
+                                    let id = remove_id.clone();
+                                    if s.port_renaming.as_ref().is_some_and(
+                                        |(node, role, old_id)| {
+                                            node == &node_id
+                                                && *role == handle_role
+                                                && old_id == &id
+                                        },
+                                    ) {
+                                        s.port_renaming = None;
+                                    }
+                                    s.edit(cx, |st| {
+                                        st.remove_node_port(&node_id, handle_role, id.as_str());
+                                    });
+                                },
+                            )),
+                    );
+                }
+                let role = self.port_role;
+                let side = self.port_side;
+                panel = panel
+                    .child(div().mt_1().child(Input::new(&self.port_input).small()))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(div().text_size(px(10.0)).text_color(t.muted).child("Role"))
+                            .child(Self::chip(
+                                "inspector-port-role-in".into(),
+                                "In",
+                                30.,
+                                role == HandleType::Target,
+                                cx,
+                                move |s, _, cx| {
+                                    s.port_role = HandleType::Target;
+                                    s.port_side = HandlePosition::Left;
+                                    cx.notify();
+                                },
+                            ))
+                            .child(Self::chip(
+                                "inspector-port-role-out".into(),
+                                "Out",
+                                30.,
+                                role == HandleType::Source,
+                                cx,
+                                move |s, _, cx| {
+                                    s.port_role = HandleType::Source;
+                                    s.port_side = HandlePosition::Right;
+                                    cx.notify();
+                                },
+                            )),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(div().text_size(px(10.0)).text_color(t.muted).child("Side"))
+                            .children(
+                                [
+                                    ("L", HandlePosition::Left),
+                                    ("T", HandlePosition::Top),
+                                    ("R", HandlePosition::Right),
+                                    ("B", HandlePosition::Bottom),
+                                ]
+                                .map(|(label, position)| {
+                                    Self::chip(
+                                        format!("inspector-port-side-{label}"),
+                                        label,
+                                        26.,
+                                        side == position,
+                                        cx,
+                                        move |s, _, cx| {
+                                            s.port_side = position;
+                                            cx.notify();
+                                        },
+                                    )
+                                }),
+                            ),
+                    );
+                if self.port_renaming.is_some() {
+                    panel = panel.child(
+                        h_flex()
+                            .gap_1()
+                            .child(Self::chip(
+                                "inspector-port-save".into(),
+                                "Save",
+                                44.,
+                                true,
+                                cx,
+                                move |s, w, cx| s.commit_port_input(w, cx),
+                            ))
+                            .child(Self::chip(
+                                "inspector-port-cancel".into(),
+                                "Cancel",
+                                50.,
+                                false,
+                                cx,
+                                move |s, w, cx| s.cancel_port_input(w, cx),
+                            )),
+                    );
+                } else {
+                    panel = panel.child(h_flex().gap_1().child(Self::chip(
+                        "inspector-port-add".into(),
+                        "+ Add",
+                        54.,
+                        false,
+                        cx,
+                        move |s, w, cx| s.commit_port_input(w, cx),
+                    )));
+                }
+            }
             if edges > 0 {
                 panel = panel.child(sidebar_heading("Routing", true, &t)).child(
                     h_flex().gap_1().children(
@@ -260,6 +528,178 @@ impl Architecture {
                         }),
                     ),
                 );
+                let mut source_row = h_flex().gap_1().flex_wrap();
+                let mut target_row = h_flex().gap_1().flex_wrap();
+                for (label, value) in [
+                    ("None", None),
+                    ("1", Some("1")),
+                    ("0..1", Some("0..1")),
+                    ("1..*", Some("1..*")),
+                    ("0..*", Some("0..*")),
+                    ("*", Some("*")),
+                ] {
+                    for is_source in [true, false] {
+                        let next: Option<SharedString> = value.map(Into::into);
+                        let active = if is_source {
+                            first_edge_cardinality.0.as_deref() == value
+                        } else {
+                            first_edge_cardinality.1.as_deref() == value
+                        };
+                        let chip = Self::chip(
+                            format!(
+                                "inspector-edge-{}-card-{}",
+                                if is_source { "src" } else { "tgt" },
+                                value.unwrap_or("none")
+                            ),
+                            label,
+                            frame_chip_width(label),
+                            active,
+                            cx,
+                            move |s, _, cx| {
+                                let next = next.clone();
+                                s.edit(cx, |st| {
+                                    let changed = st.edges.iter().any(|e| {
+                                        e.selected
+                                            && !e.hidden
+                                            && e.selectable
+                                            && if is_source {
+                                                e.source_cardinality != next
+                                            } else {
+                                                e.target_cardinality != next
+                                            }
+                                    });
+                                    if !changed {
+                                        return;
+                                    }
+                                    st.push_undo();
+                                    for e in st
+                                        .edges
+                                        .iter_mut()
+                                        .filter(|e| e.selected && !e.hidden && e.selectable)
+                                    {
+                                        if is_source {
+                                            e.source_cardinality = next.clone();
+                                        } else {
+                                            e.target_cardinality = next.clone();
+                                        }
+                                    }
+                                });
+                            },
+                        );
+                        if is_source {
+                            source_row = source_row.child(chip);
+                        } else {
+                            target_row = target_row.child(chip);
+                        }
+                    }
+                }
+                panel = panel
+                    .child(sidebar_heading("Cardinality", true, &t))
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(t.muted)
+                            .child("Source"),
+                    )
+                    .child(source_row)
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(t.muted)
+                            .child("Target"),
+                    )
+                    .child(target_row);
+                if let Some((edge, source_ports, target_ports)) = edge_ports.as_ref() {
+                    panel = panel.child(sidebar_heading("Ports", true, &t));
+                    let edge_id = edge.id.clone();
+                    let target_handle = edge.target_handle.clone();
+                    let mut row = h_flex().gap_1().flex_wrap().child(Self::chip(
+                        "inspector-edge-source-port-auto".into(),
+                        "Auto",
+                        36.,
+                        edge.source_handle.is_none(),
+                        cx,
+                        move |s, _, cx| {
+                            let edge_id = edge_id.clone();
+                            let target_handle = target_handle.clone();
+                            s.edit(cx, |st| {
+                                st.set_edge_handles(&edge_id, None, target_handle);
+                            });
+                        },
+                    ));
+                    for port in source_ports {
+                        let edge_id = edge.id.clone();
+                        let target_handle = edge.target_handle.clone();
+                        let port_value = port.clone();
+                        row = row.child(Self::chip(
+                            format!("inspector-edge-source-port-{port}"),
+                            port.clone(),
+                            port_chip_width(port),
+                            edge.source_handle.as_ref() == Some(port),
+                            cx,
+                            move |s, _, cx| {
+                                let edge_id = edge_id.clone();
+                                let target_handle = target_handle.clone();
+                                let port_value = port_value.clone();
+                                s.edit(cx, |st| {
+                                    st.set_edge_handles(&edge_id, Some(port_value), target_handle);
+                                });
+                            },
+                        ));
+                    }
+                    panel = panel
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(t.muted)
+                                .child("Source port"),
+                        )
+                        .child(row);
+                    let edge_id = edge.id.clone();
+                    let source_handle = edge.source_handle.clone();
+                    let mut row = h_flex().gap_1().flex_wrap().child(Self::chip(
+                        "inspector-edge-target-port-auto".into(),
+                        "Auto",
+                        36.,
+                        edge.target_handle.is_none(),
+                        cx,
+                        move |s, _, cx| {
+                            let edge_id = edge_id.clone();
+                            let source_handle = source_handle.clone();
+                            s.edit(cx, |st| {
+                                st.set_edge_handles(&edge_id, source_handle, None);
+                            });
+                        },
+                    ));
+                    for port in target_ports {
+                        let edge_id = edge.id.clone();
+                        let source_handle = edge.source_handle.clone();
+                        let port_value = port.clone();
+                        row = row.child(Self::chip(
+                            format!("inspector-edge-target-port-{port}"),
+                            port.clone(),
+                            port_chip_width(port),
+                            edge.target_handle.as_ref() == Some(port),
+                            cx,
+                            move |s, _, cx| {
+                                let edge_id = edge_id.clone();
+                                let source_handle = source_handle.clone();
+                                let port_value = port_value.clone();
+                                s.edit(cx, |st| {
+                                    st.set_edge_handles(&edge_id, source_handle, Some(port_value));
+                                });
+                            },
+                        ));
+                    }
+                    panel = panel
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(t.muted)
+                                .child("Target port"),
+                        )
+                        .child(row);
+                }
             }
             if nodes >= 2
                 || (nodes == 1

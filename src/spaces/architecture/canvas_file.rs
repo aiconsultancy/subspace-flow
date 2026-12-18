@@ -775,6 +775,7 @@ impl Architecture {
         self.draft_text = None;
         self.views_open = false;
         self.renaming_bookmark = None;
+        self.port_renaming = None;
         self.clear_find_state(cx);
         self.clear_layers_state(cx);
         self.library.borrow_mut().extend(assets);

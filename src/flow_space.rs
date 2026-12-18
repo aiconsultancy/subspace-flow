@@ -753,6 +753,20 @@ pub(crate) fn end_marker_label(marker: gpui_flow::MarkerType) -> &'static str {
     }
 }
 
+pub(crate) fn source_cardinality_label(value: Option<&str>) -> String {
+    match value {
+        None => "Src: —".to_owned(),
+        Some(value) => format!("Src: {value}"),
+    }
+}
+
+pub(crate) fn target_cardinality_label(value: Option<&str>) -> String {
+    match value {
+        None => "Tgt: —".to_owned(),
+        Some(value) => format!("Tgt: {value}"),
+    }
+}
+
 pub(crate) fn edge_actions(
     edge: &gpui_flow::FlowEdge,
     state: &Entity<FlowState>,
@@ -768,7 +782,7 @@ pub(crate) fn edge_actions(
     let edge_id_del = edge.id.clone();
     let state_del = state.clone();
     let trunk = gpui_flow::edges::trunk_for_edge(state.read(cx), &edge.id);
-    let toggle = |id, label: &'static str, active, edit: fn(&mut gpui_flow::FlowEdge)| {
+    let toggle = |id, label: SharedString, active, edit: fn(&mut gpui_flow::FlowEdge)| {
         let state = state.clone();
         let edge_id = edge.id.clone();
         div()
@@ -780,7 +794,7 @@ pub(crate) fn edge_actions(
             })
             .child(ReleaseActionButton {
                 id,
-                label: label.into(),
+                label,
                 ink: tokens.fg,
                 on_activate: Box::new(move |_, cx| {
                     state.update(cx, |s, cx| {
@@ -818,7 +832,7 @@ pub(crate) fn edge_actions(
         bar.child(toolbar_divider(12., &tokens))
             .child(toggle(
                 "route-straight",
-                "Straight",
+                "Straight".into(),
                 direct && edge.edge_type == EdgeType::Straight,
                 |e| {
                     e.edge_type = EdgeType::Straight;
@@ -827,7 +841,7 @@ pub(crate) fn edge_actions(
             ))
             .child(toggle(
                 "route-elbow",
-                "Elbow",
+                "Elbow".into(),
                 direct
                     && matches!(
                         edge.edge_type,
@@ -840,7 +854,7 @@ pub(crate) fn edge_actions(
             ))
             .child(toggle(
                 "route-curve",
-                "Curve",
+                "Curve".into(),
                 direct
                     && matches!(
                         edge.edge_type,
@@ -852,13 +866,13 @@ pub(crate) fn edge_actions(
                 },
             ))
             .child(toolbar_divider(12., &tokens))
-            .child(toggle("route-dashed", "Dashed", edge.dashed, |e| {
+            .child(toggle("route-dashed", "Dashed".into(), edge.dashed, |e| {
                 e.dashed = !e.dashed;
             }))
             .child(toolbar_divider(12., &tokens))
             .child(toggle(
                 "route-marker-start",
-                start_marker_label(edge.marker_start),
+                start_marker_label(edge.marker_start).into(),
                 edge.marker_start != MarkerType::None,
                 |e| {
                     e.marker_start = next_marker(e.marker_start);
@@ -867,19 +881,46 @@ pub(crate) fn edge_actions(
             .child(toolbar_divider(12., &tokens))
             .child(toggle(
                 "route-marker-end",
-                end_marker_label(edge.marker_end),
+                end_marker_label(edge.marker_end).into(),
                 edge.marker_end != MarkerType::None,
                 |e| {
                     e.marker_end = next_marker(e.marker_end);
                 },
             ))
+            .child(toolbar_divider(12., &tokens))
+            .child(toggle(
+                "edge-src-card",
+                source_cardinality_label(edge.source_cardinality.as_deref()).into(),
+                edge.source_cardinality.is_some(),
+                |e| {
+                    e.source_cardinality =
+                        gpui_flow::next_cardinality(e.source_cardinality.as_deref())
+                            .map(SharedString::from);
+                },
+            ))
+            .child(toggle(
+                "edge-tgt-card",
+                target_cardinality_label(edge.target_cardinality.as_deref()).into(),
+                edge.target_cardinality.is_some(),
+                |e| {
+                    e.target_cardinality =
+                        gpui_flow::next_cardinality(e.target_cardinality.as_deref())
+                            .map(SharedString::from);
+                },
+            ))
     } else {
-        bar.child(toggle("edge-tb-anim", "Animate", edge.animated, |e| {
-            e.animated = !e.animated
-        }))
-        .child(toggle("edge-tb-pulse", "Pulse", edge.particle, |e| {
-            e.particle = !e.particle
-        }))
+        bar.child(toggle(
+            "edge-tb-anim",
+            "Animate".into(),
+            edge.animated,
+            |e| e.animated = !e.animated,
+        ))
+        .child(toggle(
+            "edge-tb-pulse",
+            "Pulse".into(),
+            edge.particle,
+            |e| e.particle = !e.particle,
+        ))
     };
     bar.child(toolbar_divider(12.0, &tokens))
         .child({
@@ -1440,5 +1481,15 @@ mod tests {
         assert_eq!(seen, super::MARKER_CYCLE);
         assert_eq!(current, MarkerType::None);
         assert_eq!(super::next_marker(MarkerType::Diamond), MarkerType::None);
+    }
+
+    #[test]
+    fn cardinality_toolbar_labels_show_unset_and_current_values() {
+        assert_eq!(super::source_cardinality_label(None), "Src: —");
+        assert_eq!(super::source_cardinality_label(Some("1")), "Src: 1");
+        assert_eq!(super::source_cardinality_label(Some("0..*")), "Src: 0..*");
+        assert_eq!(super::target_cardinality_label(None), "Tgt: —");
+        assert_eq!(super::target_cardinality_label(Some("*")), "Tgt: *");
+        assert_eq!(super::target_cardinality_label(Some("0..1")), "Tgt: 0..1");
     }
 }
