@@ -164,6 +164,9 @@ impl Server {
                 {
                     return Ok(error(400, "Invalid tool defaults"));
                 }
+                if layout.has_invalid_stroke_pressures() {
+                    return Ok(error(400, "Invalid stroke pressures"));
+                }
                 if save && layout.generate_presentation == Some(true) {
                     return Ok(error(400, "Generate presentation is a preview-only probe"));
                 }
@@ -2517,6 +2520,8 @@ mod tests {
                 color: Some(0x147565),
                 width: Some(5),
                 recognize: Some(false),
+                taper: None,
+                smoothing: None,
             },
             sticky: Some(true),
             ..Default::default()
@@ -2788,5 +2793,141 @@ mod tests {
         let svg = crate::spaces::architecture::paint::svg(&loaded.state, &Library::new()).unwrap();
         assert!(svg.contains("stroke=\"#147565\""));
         assert!(svg.contains("stroke-width=\"3\""));
+    }
+
+    #[test]
+    fn api_variable_width_pressures_taper_smoothing_erase_and_reject_invalid() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pressure-ink.json");
+        let empty = Drawing::snapshot(&FlowState::new(vec![], vec![]), &Library::new())
+            .encode()
+            .unwrap();
+        std::fs::write(&path, &empty).unwrap();
+        let server = Server {
+            host: "127.0.0.1:7332".into(),
+            board: Board::Architecture,
+            path: path.clone(),
+            history: Default::default(),
+            workspace_defaults_path: None,
+        };
+        let samples = json!([
+            {"x": 20.0, "y": 40.0},
+            {"x": 60.0, "y": 50.0},
+            {"x": 100.0, "y": 40.0}
+        ]);
+        let pressure_values = vec![0.2_f32, 0.8, 0.35];
+        let pressures = serde_json::to_value(&pressure_values).unwrap();
+        let tool_defaults = gpui_flow::ToolDefaults {
+            pencil: gpui_flow::PencilToolDefaults {
+                color: Some(0x147565),
+                width: Some(5),
+                recognize: None,
+                taper: Some(false),
+                smoothing: Some(false),
+            },
+            ..Default::default()
+        };
+        let revision = Diagram::load(Board::Architecture, &path).unwrap().revision;
+        let patch = json!({
+            "revision": revision,
+            "positions": {},
+            "tool_defaults": serde_json::to_value(&tool_defaults).unwrap(),
+            "add_nodes": [{
+                "id": "ink-var",
+                "kind": "pencil",
+                "position": {"x": 12.0, "y": 32.0},
+                "size": [96.0, 26.0],
+                "text": "",
+                "sketch": false,
+                "samples": samples.clone(),
+                "pressures": pressures.clone(),
+                "stroke_color": 0x147565,
+                "stroke_width": 5
+            }]
+        });
+        let (status, saved) = http_call(&server, "PATCH", "/api/diagram", Some(patch));
+        assert_eq!(status, 200, "{saved}");
+        let loaded = Diagram::load(Board::Architecture, &path).unwrap();
+        let node = loaded.state.get_node(&"ink-var".into()).unwrap();
+        assert_eq!(node.stroke_pressures, vec![0.2, 0.8, 0.35]);
+        assert_eq!(node.shape_style.stroke_width, Some(5));
+        assert_eq!(loaded.state.tool_defaults.pencil.taper, Some(false));
+        assert_eq!(loaded.state.tool_defaults.pencil.smoothing, Some(false));
+        let svg = crate::spaces::architecture::paint::svg(&loaded.state, &Library::new()).unwrap();
+        assert!(svg.contains("data-variable-ink=\"1\""), "{svg}");
+        assert!(svg.contains("fill=\"#147565\""), "{svg}");
+
+        let (status, scene) = http_call(&server, "GET", "/api/scene", None);
+        assert_eq!(status, 200, "{scene}");
+        assert_eq!(
+            scene["nodes"][0]["stroke_pressures"],
+            serde_json::to_value(&pressure_values).unwrap()
+        );
+        assert_eq!(scene["resolvedDefaults"]["pencil"]["taper"], json!(false));
+        assert_eq!(
+            scene["resolvedDefaults"]["pencil"]["smoothing"],
+            json!(false)
+        );
+        assert_eq!(scene["taskTray"]["defaults"]["pencilTaper"], json!(true));
+        assert_eq!(scene["taskTray"]["defaults"]["pencilSmooth"], json!(true));
+
+        let disk_before_preview = std::fs::read(&path).unwrap();
+        let revision = loaded.revision.clone();
+        let preview = json!({
+            "revision": revision,
+            "positions": {},
+            "erase": {
+                "samples": [{"x": 60.0, "y": 0.0}, {"x": 60.0, "y": 100.0}],
+                "zoom": 1.0,
+                "whole": false
+            }
+        });
+        let (status, reply) = http_call(&server, "POST", "/api/preview", Some(preview));
+        assert_eq!(status, 200, "{reply}");
+        let pieces = reply["cuts"]["ink-var"].as_array().unwrap();
+        assert_eq!(pieces.len(), 2);
+        for piece in pieces {
+            let points = piece["stroke_points"].as_array().unwrap();
+            let cut_pressures = piece["stroke_pressures"].as_array().unwrap();
+            assert_eq!(points.len(), cut_pressures.len());
+            assert!(!cut_pressures.is_empty());
+            assert!(
+                cut_pressures
+                    .iter()
+                    .all(|p| p.as_f64().is_some_and(|p| (0.0..=1.0).contains(&p)))
+            );
+            assert!(
+                piece["symbol"]
+                    .as_str()
+                    .unwrap()
+                    .contains("data-variable-ink=\"1\"")
+            );
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), disk_before_preview);
+
+        let revision = Diagram::load(Board::Architecture, &path).unwrap().revision;
+        for bad_pressures in [
+            json!([0.2, 0.8]),
+            json!([0.2, 1.5, 0.35]),
+            json!([-0.1, 0.8, 0.35]),
+        ] {
+            let bad = json!({
+                "revision": revision,
+                "positions": {},
+                "add_nodes": [{
+                    "id": "ink-bad",
+                    "kind": "pencil",
+                    "position": {"x": 12.0, "y": 32.0},
+                    "size": [96.0, 26.0],
+                    "text": "",
+                    "sketch": false,
+                    "samples": samples.clone(),
+                    "pressures": bad_pressures
+                }]
+            });
+            let (status, error) = http_call(&server, "PATCH", "/api/diagram", Some(bad));
+            assert_eq!(status, 400, "{error}");
+            assert_eq!(std::fs::read(&path).unwrap(), disk_before_preview);
+        }
     }
 }

@@ -357,6 +357,26 @@ impl Layout {
             || self.erase.is_some()
     }
 
+    pub(crate) fn has_invalid_stroke_pressures(&self) -> bool {
+        self.add_nodes.iter().any(|draft| {
+            if draft.pressures.is_some() && (draft.kind != "pencil" || draft.ink.is_some()) {
+                return true;
+            }
+            if let Some(pressures) = &draft.pressures
+                && let Some(samples) = &draft.samples
+                && (pressures.len() != samples.len()
+                    || pressures
+                        .iter()
+                        .any(|&p| !p.is_finite() || !(0.0..=1.0).contains(&p)))
+            {
+                return true;
+            }
+            draft.ink.as_ref().is_some_and(|saved| {
+                !gpui_flow::is_valid_stroke_pressures(&saved.points, &saved.pressures)
+            })
+        })
+    }
+
     pub(crate) fn edits_component_node(&self, state: &FlowState) -> bool {
         self.labels
             .keys()
@@ -626,6 +646,8 @@ struct NewNode {
     id: String,
     kind: String,
     samples: Option<Vec<FlowPoint>>,
+    #[serde(default)]
+    pub pressures: Option<Vec<f32>>,
     ink: Option<SavedInk>,
     appearance: Option<Appearance>,
     position: FlowPoint,
@@ -653,6 +675,8 @@ struct NewNode {
 #[serde(deny_unknown_fields)]
 struct SavedInk {
     points: Vec<FlowPoint>,
+    #[serde(default)]
+    pub pressures: Vec<f32>,
     stroke: Option<u32>,
     z: i32,
     index: usize,
@@ -2167,6 +2191,9 @@ impl Diagram {
                 }
                 None => None,
             };
+            if draft.pressures.is_some() && draft.kind != "pencil" {
+                return Err("Invalid stroke pressures".into());
+            }
             if ink::is_stroke(&draft.kind) {
                 let samples = match (&draft.samples, &draft.ink) {
                     (Some(samples), None) => samples,
@@ -2201,6 +2228,22 @@ impl Diagram {
                 {
                     return Err("Invalid stroke".into());
                 }
+                if draft.pressures.is_some() && draft.ink.is_some() {
+                    return Err("Invalid stroke pressures".into());
+                }
+                if let Some(pressures) = &draft.pressures
+                    && (pressures.len() != samples.len()
+                        || pressures
+                            .iter()
+                            .any(|&p| !p.is_finite() || !(0.0..=1.0).contains(&p)))
+                {
+                    return Err("Invalid stroke pressures".into());
+                }
+                if let Some(saved) = &draft.ink
+                    && !gpui_flow::is_valid_stroke_pressures(&saved.points, &saved.pressures)
+                {
+                    return Err("Invalid stroke pressures".into());
+                }
                 if let Some(saved) = &draft.ink {
                     let mut node = ink::normalized(
                         &draft.id,
@@ -2214,13 +2257,27 @@ impl Diagram {
                     if let Some(width) = draft.stroke_width {
                         node.shape_style.stroke_width = Some(width);
                     }
+                    node.stroke_pressures = saved
+                        .pressures
+                        .iter()
+                        .copied()
+                        .map(gpui_flow::clamp_stroke_pressure)
+                        .collect();
                     node.z_index = saved.z;
                     node.selected = saved.selected;
                     restored.push((saved.index, node));
                 } else {
-                    let mut node = ink::stroke(&draft.id, &draft.kind, samples)
-                        .size(w, h)
-                        .sketch(draft.sketch);
+                    let mut node = match &draft.pressures {
+                        Some(pressures) => ink::stroke_with_pressures(
+                            &draft.id,
+                            &draft.kind,
+                            samples,
+                            pressures.clone(),
+                        ),
+                        None => ink::stroke(&draft.id, &draft.kind, samples),
+                    }
+                    .size(w, h)
+                    .sketch(draft.sketch);
                     node.position = draft.position;
                     node.stroke_color = draft.stroke_color;
                     if let Some(width) = draft.stroke_width {
@@ -5350,6 +5407,8 @@ mod tests {
                 color: Some(0x147565),
                 width: Some(5),
                 recognize: Some(false),
+                taper: Some(false),
+                smoothing: Some(true),
             },
             eraser: gpui_flow::EraserToolDefaults { whole: Some(true) },
             note: gpui_flow::NoteToolDefaults {
@@ -9522,5 +9581,156 @@ Handles orders",
             }]
         }));
         assert!(diagram.apply_layout(shape_with_stroke).is_err());
+    }
+
+    #[test]
+    fn variable_width_ink_new_node_pressures_split_and_restore() {
+        let point = FlowPoint::new;
+        let mut diagram = diagram_with(vec![], vec![]);
+        let samples = [point(20., 40.), point(60., 50.), point(100., 40.)];
+        let pressures = vec![0.2_f32, 0.8, 0.35];
+        let pencil_batch = |id: &str, samples: Value, pressures: Value| {
+            layout_edit(json!({
+                "add_nodes": [{
+                    "id": id,
+                    "kind": "pencil",
+                    "position": {"x": 12.0, "y": 32.0},
+                    "size": [96.0, 26.0],
+                    "text": "",
+                    "sketch": false,
+                    "samples": samples,
+                    "pressures": pressures,
+                    "stroke_color": 0x147565,
+                    "stroke_width": 5
+                }]
+            }))
+        };
+        diagram
+            .apply_layout(pencil_batch("ink-var", json!(samples), json!(pressures)))
+            .unwrap();
+        let original = diagram.state.nodes[0].clone();
+        assert_eq!(original.stroke_pressures, pressures);
+        assert_eq!(original.shape_style.stroke_width, Some(5));
+        let svg = paint::svg(&diagram.state, &Library::new()).unwrap();
+        assert!(svg.contains("data-variable-ink=\"1\""), "{svg}");
+        assert!(svg.contains("fill=\"#147565\""), "{svg}");
+
+        let baseline = diagram.state.nodes.clone();
+        for bad in [
+            json!([0.2, 0.8]),
+            json!([0.2, 1.5, 0.3]),
+            json!([-0.1, 0.5, 0.3]),
+        ] {
+            assert!(
+                diagram
+                    .apply_layout(pencil_batch("ink-bad", json!(samples), bad))
+                    .is_err()
+            );
+            assert_eq!(diagram.state.nodes, baseline);
+        }
+        let mut nan = pencil_batch("ink-bad", json!(samples), json!([0.2, 0.5, 0.5]));
+        nan.add_nodes[0].pressures = Some(vec![0.2, f32::NAN, 0.5]);
+        assert!(diagram.apply_layout(nan).is_err());
+        assert_eq!(diagram.state.nodes, baseline);
+        assert!(
+            diagram
+                .apply_layout(layout_edit(json!({
+                    "add_nodes": [{
+                        "id": "web-bad",
+                        "kind": "rectangle",
+                        "position": {"x": 0.0, "y": 0.0},
+                        "size": [176.0, 88.0],
+                        "text": "Bad",
+                        "sketch": false,
+                        "pressures": [0.5]
+                    }]
+                })))
+                .is_err()
+        );
+        assert_eq!(diagram.state.nodes, baseline);
+
+        let parts = EraseProbe {
+            samples: vec![point(60., 0.), point(60., 100.)],
+            zoom: 1.,
+            whole: false,
+        }
+        .preview(&diagram.state)
+        .unwrap()
+        .cuts
+        .remove(0)
+        .1;
+        assert_eq!(parts.len(), 2);
+        for part in &parts {
+            assert!(!part.stroke_pressures.is_empty());
+            assert_eq!(part.stroke_pressures.len(), part.stroke_points.len());
+            assert_eq!(part.shape_style.stroke_width, Some(5));
+            assert_eq!(part.stroke_color, Some(0x147565));
+        }
+        let draft = |n: &gpui_flow::FlowNode, index: usize| {
+            json!({
+                "id": n.id,
+                "kind": "pencil",
+                "position": n.position,
+                "size": n.dimensions(),
+                "text": "",
+                "sketch": n.sketch,
+                "stroke_color": n.stroke_color,
+                "stroke_width": n.shape_style.stroke_width,
+                "ink": {
+                    "points": n.stroke_points,
+                    "pressures": n.stroke_pressures,
+                    "stroke": n.stroke_color,
+                    "z": n.z_index,
+                    "index": index,
+                    "selected": false
+                }
+            })
+        };
+        diagram
+            .apply_layout(layout_edit(json!({
+                "remove_nodes": ["ink-var"],
+                "add_nodes": [draft(&parts[0], 0), draft(&parts[1], 1)]
+            })))
+            .unwrap();
+        assert_eq!(diagram.state.nodes.len(), 2);
+        for part in &diagram.state.nodes {
+            assert_eq!(part.stroke_pressures.len(), part.stroke_points.len());
+            assert!(!part.stroke_pressures.is_empty());
+            assert_eq!(part.shape_style.stroke_width, Some(5));
+        }
+
+        diagram
+            .apply_layout(layout_edit(json!({
+                "remove_nodes": [parts[0].id, parts[1].id],
+                "add_nodes": [draft(&original, 0)]
+            })))
+            .unwrap();
+        assert_eq!(diagram.state.nodes.len(), 1);
+        assert_eq!(diagram.state.nodes[0].stroke_pressures, pressures);
+        assert_eq!(diagram.state.nodes[0].shape_style.stroke_width, Some(5));
+
+        let before_invalid_restore = diagram.state.nodes.clone();
+        let mut invalid_restore = layout_edit(json!({
+            "remove_nodes": ["ink-var"],
+            "add_nodes": [{
+                "id": "ink-var",
+                "kind": "pencil",
+                "position": {"x": 12.0, "y": 32.0},
+                "size": [96.0, 26.0],
+                "text": "",
+                "sketch": false,
+                "ink": {
+                    "points": original.stroke_points,
+                    "pressures": [0.5, 1.5],
+                    "stroke": 0x147565,
+                    "z": 0,
+                    "index": 0,
+                    "selected": false
+                }
+            }]
+        }));
+        invalid_restore.add_nodes[0].ink.as_mut().unwrap().pressures = vec![f32::NAN, 0.5, 0.5];
+        assert!(diagram.apply_layout(invalid_restore).is_err());
+        assert_eq!(diagram.state.nodes, before_invalid_restore);
     }
 }

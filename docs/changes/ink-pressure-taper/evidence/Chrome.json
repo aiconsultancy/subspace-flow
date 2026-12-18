@@ -1,0 +1,13 @@
+{
+  "title": "Ink pressure, taper, velocity smoothing and tablet input in Chrome Draw",
+  "panels": [
+    {
+      "image": "Chrome-before.png",
+      "label": "Before (uniform-width SVG polyline stroke; tablet PointerEvent.pressure ignored, no end tapering or smoothing toggles)"
+    },
+    {
+      "image": "Chrome-after.png",
+      "label": "After (real tablet stylus PointerEvent.pressure dynamic stroke with live variable-width tapered ribbon preview, velocity smoothing, and Taper/Smooth controls)"
+    }
+  ]
+}

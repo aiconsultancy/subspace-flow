@@ -269,7 +269,13 @@ const BASELINE_TOOL_DEFAULTS = {
     start_marker: "None",
     end_marker: "None",
   },
-  pencil: { color: null, width: null, recognize: true },
+  pencil: {
+    color: null,
+    width: null,
+    recognize: true,
+    taper: true,
+    smoothing: true,
+  },
   eraser: { whole: false },
   note: { font: "auto", size: "medium" },
   sticky: false,
@@ -348,6 +354,8 @@ function normalizePencilDefaults(raw) {
   const width = normalizeWidth(raw.width);
   if (width !== null) out.width = width;
   if (typeof raw.recognize === "boolean") out.recognize = raw.recognize;
+  if (typeof raw.taper === "boolean") out.taper = raw.taper;
+  if (typeof raw.smoothing === "boolean") out.smoothing = raw.smoothing;
   return Object.keys(out).length ? out : null;
 }
 
@@ -507,6 +515,9 @@ function copyToolToDefaults(defaults, tool, resolved) {
     if (width !== null) entry.width = width;
     if (typeof source.recognize === "boolean")
       entry.recognize = source.recognize;
+    if (typeof source.taper === "boolean") entry.taper = source.taper;
+    if (typeof source.smoothing === "boolean")
+      entry.smoothing = source.smoothing;
     next.pencil = entry;
   } else if (key === "eraser") {
     const entry = {};
@@ -4198,6 +4209,8 @@ function normalizeNode(n) {
   else n.componentEditable = nodeCanBeComponent(n);
   if (n.kind === "Boundary")
     n.frame = { ...defaultFrameStyle(), ...cloneFrame(n.frame) };
+  if (Array.isArray(n.stroke_pressures) && n.stroke_pressures.length)
+    n.stroke_pressures = n.stroke_pressures.map(clampStrokePressure);
   return n;
 }
 
@@ -10031,12 +10044,28 @@ function nodeDraft(n) {
   const appearance = componentDraftAppearance(n);
   const strokeColor = isStroke(n.kind) ? strokeColorValue(n) : null;
   const strokeWidth = isStroke(n.kind) ? strokeWidthValue(n) : null;
+  const strokePressures =
+    Array.isArray(n.stroke_pressures) &&
+    n.stroke_pressures.length === n.stroke_points?.length &&
+    n.stroke_pressures.length > 0
+      ? n.stroke_pressures
+      : null;
+  const samplePressures =
+    n.kind === "pencil" &&
+    Array.isArray(n.samples) &&
+    Array.isArray(n.pressures) &&
+    n.pressures.length === n.samples.length &&
+    n.pressures.length > 0
+      ? n.pressures
+      : null;
   return {
     samples: n.samples,
+    ...(samplePressures ? { pressures: samplePressures } : {}),
     ink:
       isStroke(n.kind) && !n.samples
         ? {
             points: n.stroke_points,
+            ...(strokePressures ? { pressures: strokePressures } : {}),
             stroke: strokeColor,
             z: n.z,
             index: graph.nodes.indexOf(n),
@@ -10422,21 +10451,407 @@ function worldPoint(e) {
   };
 }
 
-function applyPencilPreviewStyle(ink) {
-  const line = ink?.firstChild;
-  if (!line) return;
+let stylusActive = false;
+
+function clampStrokePressure(pressure) {
+  if (pressure == null) return 0.5;
+  const value = Number(pressure);
+  if (!Number.isFinite(value)) return 0.5;
+  return Math.min(1, Math.max(0.05, value));
+}
+
+function strokeRadius(baseWidth, pressure) {
+  const width = Math.max(0.5, Number(baseWidth));
+  const p = clampStrokePressure(pressure);
+  return Math.max(width * (0.28 + 1.12 * p), 0.55) * 0.5;
+}
+
+function processStrokeSamples(
+  rawSamples,
+  { baseWidth = 2.5, taper = true, smoothing = true } = {},
+) {
+  const input = Array.isArray(rawSamples) ? rawSamples : [];
+  const filtered = [];
+  for (const sample of input) {
+    if (!sample || typeof sample !== "object") continue;
+    const x = Number(sample.x);
+    const y = Number(sample.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    filtered.push({
+      x,
+      y,
+      t: sample.t,
+      pressure: sample.pressure == null ? null : sample.pressure,
+    });
+  }
+  if (filtered.length < 2) {
+    return {
+      points: filtered.map((sample) => ({ x: sample.x, y: sample.y })),
+      pressures: filtered.map(() => 0.5),
+    };
+  }
+  const len = filtered.length;
+  const points = filtered.map((sample) => ({ x: sample.x, y: sample.y }));
+  const pressures = [];
+  let prevPressure = 0.5;
+  let prevPoint = null;
+  let prevTime = null;
+  for (let index = 0; index < len; index++) {
+    const sample = filtered[index];
+    let pressure;
+    if (sample.pressure != null) {
+      const target = clampStrokePressure(sample.pressure);
+      pressure =
+        index === 0 ? target : prevPressure + 0.48 * (target - prevPressure);
+    } else if (index === 0) {
+      pressure = 0.58;
+    } else {
+      const time = Number(sample.t);
+      let dtMs = 4;
+      if (prevTime != null) {
+        const delta = time - prevTime;
+        if (Number.isFinite(delta)) dtMs = Math.max(delta, 4);
+      }
+      const dist = prevPoint
+        ? Math.hypot(sample.x - prevPoint.x, sample.y - prevPoint.y)
+        : 0;
+      const velocity = dist / dtMs;
+      const target = Math.min(
+        0.92,
+        Math.max(0.24, 0.9 - Math.min(1, Math.max(0, velocity / 2.2)) * 0.62),
+      );
+      pressure = prevPressure + 0.3 * (target - prevPressure);
+    }
+    pressure = clampStrokePressure(pressure);
+    pressures.push(pressure);
+    prevPressure = pressure;
+    prevPoint = { x: sample.x, y: sample.y };
+    prevTime = Number(sample.t);
+  }
+  if (smoothing && len >= 3) {
+    for (let pass = 0; pass < 2; pass++) {
+      const prev = points.map((point) => ({ x: point.x, y: point.y }));
+      for (let index = 1; index < len - 1; index++) {
+        points[index] = {
+          x:
+            0.22 * prev[index - 1].x +
+            0.56 * prev[index].x +
+            0.22 * prev[index + 1].x,
+          y:
+            0.22 * prev[index - 1].y +
+            0.56 * prev[index].y +
+            0.22 * prev[index + 1].y,
+        };
+      }
+    }
+    const prevPressures = pressures.slice();
+    for (let index = 1; index < len - 1; index++) {
+      pressures[index] = clampStrokePressure(
+        0.2 * prevPressures[index - 1] +
+          0.6 * prevPressures[index] +
+          0.2 * prevPressures[index + 1],
+      );
+    }
+  }
+  if (taper && len >= 2) {
+    const cumulative = new Array(len);
+    cumulative[0] = 0;
+    for (let index = 1; index < len; index++) {
+      const dx = points[index].x - points[index - 1].x;
+      const dy = points[index].y - points[index - 1].y;
+      cumulative[index] = cumulative[index - 1] + Math.hypot(dx, dy);
+    }
+    const totalLen = cumulative[len - 1];
+    if (Number.isFinite(totalLen) && totalLen >= 4) {
+      const taperLen = Math.min(28, Math.max(6, totalLen * 0.16));
+      const smoothstep = (t) => t * t * (3 - 2 * t);
+      for (let index = 0; index < len; index++) {
+        const tStart = Math.min(1, Math.max(0, cumulative[index] / taperLen));
+        const tEnd = Math.min(
+          1,
+          Math.max(0, (totalLen - cumulative[index]) / taperLen),
+        );
+        const factor = Math.min(
+          0.18 + 0.82 * smoothstep(tStart),
+          0.18 + 0.82 * smoothstep(tEnd),
+        );
+        pressures[index] = clampStrokePressure(pressures[index] * factor);
+      }
+    }
+  }
+  for (const point of points) {
+    if (!Number.isFinite(point.x)) point.x = 0;
+    if (!Number.isFinite(point.y)) point.y = 0;
+  }
+  for (let index = 0; index < pressures.length; index++) {
+    pressures[index] = clampStrokePressure(pressures[index]);
+  }
+  return { points, pressures };
+}
+
+function buildVariableInkPath(points, pressures, baseWidth) {
+  if (
+    !Array.isArray(points) ||
+    !Array.isArray(pressures) ||
+    points.length < 2 ||
+    pressures.length !== points.length ||
+    !Number.isFinite(baseWidth) ||
+    baseWidth <= 0
+  )
+    return "";
+  const cleaned = [];
+  for (let index = 0; index < points.length; index++) {
+    const point = points[index];
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y))
+      continue;
+    cleaned.push({
+      x: point.x,
+      y: point.y,
+      pressure: clampStrokePressure(pressures[index]),
+    });
+  }
+  if (!cleaned.length) return "";
+  const firstPoint = { x: cleaned[0].x, y: cleaned[0].y };
+  const unique = [];
+  for (const entry of cleaned) {
+    if (unique.length) {
+      const last = unique[unique.length - 1];
+      const dist = Math.hypot(entry.x - last.x, entry.y - last.y);
+      if (dist < 0.05) {
+        last.x = entry.x;
+        last.y = entry.y;
+        last.pressure = Math.max(last.pressure, entry.pressure);
+        continue;
+      }
+    }
+    unique.push({ ...entry });
+  }
+  const fmt = (value) => value.toFixed(2);
+  if (unique.length < 2) {
+    let maxPressure = 0.05;
+    for (const item of unique)
+      maxPressure = Math.max(maxPressure, item.pressure);
+    const radius = strokeRadius(baseWidth, maxPressure);
+    if (!Number.isFinite(radius) || radius <= 0) return "";
+    const rawFirst = points[0];
+    const center =
+      rawFirst && Number.isFinite(rawFirst.x) && Number.isFinite(rawFirst.y)
+        ? { x: rawFirst.x, y: rawFirst.y }
+        : firstPoint;
+    const leftX = center.x - radius;
+    const rightX = center.x + radius;
+    return `M ${fmt(leftX)} ${fmt(center.y)} A ${fmt(radius)} ${fmt(radius)} 0 1 0 ${fmt(rightX)} ${fmt(center.y)} A ${fmt(radius)} ${fmt(radius)} 0 1 0 ${fmt(leftX)} ${fmt(center.y)} Z`;
+  }
+  const count = unique.length;
+  const positions = unique.map((item) => ({ x: item.x, y: item.y }));
+  const radii = unique.map((item) => strokeRadius(baseWidth, item.pressure));
+  if (radii.some((radius) => !Number.isFinite(radius) || radius <= 0))
+    return "";
+  const segments = [];
+  for (let index = 0; index < count - 1; index++) {
+    const dx = positions[index + 1].x - positions[index].x;
+    const dy = positions[index + 1].y - positions[index].y;
+    const length = Math.hypot(dx, dy);
+    if (!Number.isFinite(length) || length <= 1.1920929e-7) return "";
+    segments.push({ x: dx / length, y: dy / length });
+  }
+  const tangents = [];
+  for (let index = 0; index < count; index++) {
+    if (index === 0) tangents.push(segments[0]);
+    else if (index === count - 1) tangents.push(segments[count - 2]);
+    else {
+      const a = segments[index - 1];
+      const b = segments[index];
+      const sx = a.x + b.x;
+      const sy = a.y + b.y;
+      const sumLen = Math.hypot(sx, sy);
+      tangents.push(
+        sumLen > 1e-3 ? { x: sx / sumLen, y: sy / sumLen } : { x: b.x, y: b.y },
+      );
+    }
+  }
+  const left = [];
+  const right = [];
+  for (let index = 0; index < count; index++) {
+    const point = positions[index];
+    const radius = radii[index];
+    const tangent = tangents[index];
+    const nx = -tangent.y;
+    const ny = tangent.x;
+    left.push({
+      x: point.x + nx * radius,
+      y: point.y + ny * radius,
+    });
+    right.push({
+      x: point.x - nx * radius,
+      y: point.y - ny * radius,
+    });
+  }
+  const endPoint = positions[count - 1];
+  const endTangent = tangents[count - 1];
+  const endRadius = radii[count - 1];
+  const endTip = {
+    x: endPoint.x + endTangent.x * endRadius,
+    y: endPoint.y + endTangent.y * endRadius,
+  };
+  const endLeftCorner = {
+    x: left[count - 1].x + endTangent.x * endRadius,
+    y: left[count - 1].y + endTangent.y * endRadius,
+  };
+  const endRightCorner = {
+    x: right[count - 1].x + endTangent.x * endRadius,
+    y: right[count - 1].y + endTangent.y * endRadius,
+  };
+  const startPoint = positions[0];
+  const startTangent = tangents[0];
+  const startRadius = radii[0];
+  const startTip = {
+    x: startPoint.x - startTangent.x * startRadius,
+    y: startPoint.y - startTangent.y * startRadius,
+  };
+  const startRightCorner = {
+    x: right[0].x - startTangent.x * startRadius,
+    y: right[0].y - startTangent.y * startRadius,
+  };
+  const startLeftCorner = {
+    x: left[0].x - startTangent.x * startRadius,
+    y: left[0].y - startTangent.y * startRadius,
+  };
+  const finite = (point) =>
+    Number.isFinite(point.x) && Number.isFinite(point.y);
+  if (
+    !left
+      .concat(right)
+      .concat([
+        endTip,
+        endLeftCorner,
+        endRightCorner,
+        startTip,
+        startRightCorner,
+        startLeftCorner,
+      ])
+      .every(finite)
+  )
+    return "";
+  const parts = [];
+  parts.push(`M ${fmt(left[0].x)} ${fmt(left[0].y)}`);
+  const pushQuadChain = (chain) => {
+    const lastIndex = chain.length - 1;
+    if (lastIndex <= 0) return;
+    for (let index = 1; index < lastIndex; index++) {
+      const point = chain[index];
+      const next = chain[index + 1];
+      parts.push(
+        `Q ${fmt(point.x)} ${fmt(point.y)} ${fmt(point.x * 0.5 + next.x * 0.5)} ${fmt(point.y * 0.5 + next.y * 0.5)}`,
+      );
+    }
+    const last = chain[lastIndex];
+    parts.push(`Q ${fmt(last.x)} ${fmt(last.y)} ${fmt(last.x)} ${fmt(last.y)}`);
+  };
+  pushQuadChain(left);
+  parts.push(
+    `Q ${fmt(endLeftCorner.x)} ${fmt(endLeftCorner.y)} ${fmt(endTip.x)} ${fmt(endTip.y)}`,
+  );
+  parts.push(
+    `Q ${fmt(endRightCorner.x)} ${fmt(endRightCorner.y)} ${fmt(right[count - 1].x)} ${fmt(right[count - 1].y)}`,
+  );
+  pushQuadChain(right.slice().reverse());
+  parts.push(
+    `Q ${fmt(startRightCorner.x)} ${fmt(startRightCorner.y)} ${fmt(startTip.x)} ${fmt(startTip.y)}`,
+  );
+  parts.push(
+    `Q ${fmt(startLeftCorner.x)} ${fmt(startLeftCorner.y)} ${fmt(left[0].x)} ${fmt(left[0].y)}`,
+  );
+  return parts.join(" ") + " Z";
+}
+
+function defaultPencilWidth() {
+  switch (normalizeVisualStyle(graph?.style)) {
+    case "marker":
+      return 3.4;
+    case "notebook":
+      return 2;
+    case "blueprint":
+      return 2;
+    case "architectural":
+      return 1.5;
+    case "comic":
+      return 3;
+    default:
+      return 2.5;
+  }
+}
+
+function defaultPencilColor() {
+  switch (normalizeVisualStyle(graph?.style)) {
+    case "blueprint":
+      return 0xe6f4ff;
+    case "notebook":
+      return 0x24488a;
+    case "comic":
+      return 0x111827;
+    case "architectural":
+      return 0x24292f;
+    default:
+      return 0x273449;
+  }
+}
+
+function resolvedPencilPaint() {
   const { pencil } = resolveToolDefaults(
     workspaceToolDefaults,
     docToolDefaults,
   );
+  return {
+    pencil,
+    color: pencil.color ?? defaultPencilColor(),
+    width: pencil.width ?? defaultPencilWidth(),
+  };
+}
+
+function updatePencilPreview() {
+  const { ink, rawSamples } = drag ?? {};
+  if (!ink || !Array.isArray(rawSamples)) return;
+  const path = ink.firstChild;
+  if (!path) return;
+  const paint = resolvedPencilPaint();
+  const { points, pressures } = processStrokeSamples(rawSamples, {
+    baseWidth: paint.width,
+    taper: paint.pencil.taper,
+    smoothing: paint.pencil.smoothing,
+  });
+  const d = buildVariableInkPath(points, pressures, paint.width);
+  path.setAttribute("fill", rgb(paint.color));
+  path.setAttribute("data-variable-ink", "1");
+  if (d) path.setAttribute("d", d);
+  else path.removeAttribute("d");
+}
+
+function applyPencilPreviewStyle(ink) {
+  const line = ink?.firstChild;
+  if (!line) return;
+  const paint = resolvedPencilPaint();
+  if (String(line.tagName ?? "").toLowerCase() === "path") {
+    line.setAttribute("fill", rgb(paint.color));
+    line.setAttribute("data-variable-ink", "1");
+    return;
+  }
+  const { pencil } = paint;
   if (pencil.color != null) line.setAttribute("stroke", rgb(pencil.color));
   if (pencil.width != null)
     line.setAttribute("stroke-width", String(pencil.width));
 }
 
-function strokeLayer() {
+function strokeLayer(variable = false) {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
+  if (variable) {
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("fill", rgb(resolvedPencilPaint().color));
+    path.setAttribute("data-variable-ink", "1");
+    svg.append(path);
+    return svg;
+  }
   const line = document.createElementNS(ns, "polyline");
   line.setAttribute("fill", "none");
   line.setAttribute("stroke", "#273449");
@@ -10449,17 +10864,43 @@ function strokeLayer() {
 
 function sampleInk(e, final = false) {
   const { samples, ink } = drag;
+  if (!Array.isArray(drag.rawSamples)) drag.rawSamples = [];
   if (samples.length >= graph.pencil.maxPoints - (final ? 0 : 1)) return;
   const last = samples.at(-1),
     p = worldPoint(e);
-  if (last && Math.hypot(last.x - p.x, last.y - p.y) <= (final ? 0 : 1)) return;
+  const isPen = e.pointerType === "pen";
+  if (isPen) {
+    stylusActive = true;
+    if (canvas) canvas.dataset.stylus = "pen";
+  }
+  const minStep = final ? 0 : isPen ? 0.6 : 1;
+  if (last && Math.hypot(last.x - p.x, last.y - p.y) <= minStep) return;
+  let pressure = null;
+  if (!drag.eraser) {
+    const hasRealPressure =
+      isPen ||
+      (e.pointerType === "touch" &&
+        Number.isFinite(e.pressure) &&
+        e.pressure > 0 &&
+        e.pressure !== 0.5);
+    if (hasRealPressure && Number.isFinite(e.pressure))
+      pressure = clampStrokePressure(e.pressure);
+  }
   samples.push(p);
-  const point = ink.createSVGPoint();
-  Object.assign(point, p);
-  ink.firstChild.points.appendItem(point);
+  drag.rawSamples.push({
+    x: p.x,
+    y: p.y,
+    t: Number.isFinite(e.timeStamp) ? e.timeStamp : performance.now(),
+    pressure,
+  });
   if (drag.eraser) {
+    const point = ink.createSVGPoint();
+    Object.assign(point, p);
+    ink.firstChild.points.appendItem(point);
     drag.eraser.setAttribute("cx", p.x);
     drag.eraser.setAttribute("cy", p.y);
+  } else {
+    updatePencilPreview();
   }
 }
 
@@ -10575,6 +11016,7 @@ function showSweep({ cuts, links, highlight }) {
           ...part,
           id: i ? `ink-${crypto.randomUUID()}` : n.id,
           samples: undefined,
+          pressures: undefined,
           selected: false,
           preview: undefined,
         }))
@@ -10661,15 +11103,31 @@ function checkPause(e, final = false) {
 }
 
 function finishInk(stroke, cancel) {
-  const { ink, samples, pause, raw } = stroke;
+  const { ink, rawSamples, pause, raw } = stroke;
   clearPause(stroke);
-  const box = ink.firstChild.getBBox();
   ink.remove();
-  if (
-    cancel ||
-    samples.length < 2 ||
-    (samples.length === 2 && Math.hypot(box.width, box.height) < 2)
-  ) {
+  const paint = resolvedPencilPaint();
+  const { pencil } = paint;
+  const { points, pressures } = processStrokeSamples(rawSamples ?? [], {
+    baseWidth: paint.width,
+    taper: pencil.taper,
+    smoothing: pencil.smoothing,
+  });
+  if (cancel || points.length < 2) {
+    controls();
+    return;
+  }
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const point of points) {
+    minX = Math.min(minX, point.x);
+    minY = Math.min(minY, point.y);
+    maxX = Math.max(maxX, point.x);
+    maxY = Math.max(maxY, point.y);
+  }
+  if (points.length === 2 && Math.hypot(maxX - minX, maxY - minY) < 2) {
     controls();
     return;
   }
@@ -10677,26 +11135,33 @@ function finishInk(stroke, cancel) {
     commitStroke(pause.shape);
     return;
   }
-  const pad = graph.pencil.padding,
-    x = box.x - pad,
-    y = box.y - pad,
-    width = box.width + 2 * pad,
-    height = box.height + 2 * pad;
-  ink.removeAttribute("id");
-  ink.setAttribute("viewBox", `${x} ${y} ${width} ${height}`);
-  const { pencil } = resolveToolDefaults(
-    workspaceToolDefaults,
-    docToolDefaults,
-  );
+  const pad = Math.max(graph.pencil.padding ?? 4, 8),
+    x = minX - pad,
+    y = minY - pad,
+    width = maxX - minX + 2 * pad,
+    height = maxY - minY + 2 * pad;
+  const localPoints = points.map((point) => ({
+    x: point.x - x,
+    y: point.y - y,
+  }));
+  const d = buildVariableInkPath(localPoints, pressures, paint.width);
+  if (!d) {
+    controls();
+    return;
+  }
+  const hex = rgb(paint.color);
+  const symbol = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}"><path d="${d}" fill="${hex}" data-variable-ink="1"/></svg>`;
   const n = {
     id: `ink-${crypto.randomUUID()}`,
     kind: "pencil",
     label: "",
-    samples,
-    stroke_points: samples.map((p) => ({
-      x: (p.x - x) / width,
-      y: (p.y - y) / height,
+    samples: points,
+    pressures,
+    stroke_points: points.map((point) => ({
+      x: (point.x - x) / width,
+      y: (point.y - y) / height,
     })),
+    stroke_pressures: pressures,
     x,
     y,
     width,
@@ -10711,7 +11176,7 @@ function finishInk(stroke, cancel) {
         : graph.shapes.rectangle.appearance.sketch,
     strokeColor: pencil.color,
     strokeWidth: pencil.width,
-    symbol: new XMLSerializer().serializeToString(ink),
+    symbol,
   };
   commitStroke(n);
 }
@@ -16744,6 +17209,31 @@ function renderTaskTray() {
         },
       }),
       traySep(),
+      trayButton({
+        text: "Taper",
+        id: "tray-taper",
+        action: "taper",
+        pressed: current.taper,
+        title: "Taper stroke ends with velocity and pressure",
+        onClick: () => {
+          const next = !current.taper;
+          if (next === current.taper) return;
+          patchDocToolDefaults("pencil", { taper: next });
+        },
+      }),
+      trayButton({
+        text: "Smooth",
+        id: "tray-smooth",
+        action: "smooth",
+        pressed: current.smoothing,
+        title: "Smooth hand tremor along pencil strokes",
+        onClick: () => {
+          const next = !current.smoothing;
+          if (next === current.smoothing) return;
+          patchDocToolDefaults("pencil", { smoothing: next });
+        },
+      }),
+      traySep(),
       trayScopeButton("pencil"),
     );
   } else if (task.kind === "eraser") {
@@ -18380,6 +18870,10 @@ function endArrow() {
 }
 
 canvas.onpointerdown = (e) => {
+  if (e.pointerType === "pen") {
+    stylusActive = true;
+    canvas.dataset.stylus = "pen";
+  }
   if (e.target.closest?.("#radial-menu")) return;
   cancelCamera();
   if (!graph || saving || drag || e.button !== 0) return;
@@ -18575,12 +19069,17 @@ canvas.onpointerdown = (e) => {
   }
   if ((tool === "pencil" || tool === "eraser") && !conflict) {
     e.preventDefault();
-    const ink = strokeLayer();
+    const isEraser = tool === "eraser";
+    if (e.pointerType === "pen") {
+      stylusActive = true;
+      if (canvas) canvas.dataset.stylus = "pen";
+    }
+    const ink = strokeLayer(!isEraser);
     ink.id = "pencil-preview";
     world.append(ink);
     canvas.setPointerCapture(e.pointerId);
-    drag = { id: e.pointerId, ink, samples: [] };
-    if (tool === "eraser") {
+    drag = { id: e.pointerId, ink, samples: [], rawSamples: [] };
+    if (isEraser) {
       drag.eraser = eraserTip(ink);
       drag.whole = Boolean(
         e.shiftKey ||
@@ -18746,6 +19245,10 @@ function resize(e) {
   else preview();
 }
 canvas.onpointermove = (e) => {
+  if (e.pointerType === "pen") {
+    stylusActive = true;
+    canvas.dataset.stylus = "pen";
+  }
   if (drag?.id !== e.pointerId || drag.released) return;
   if (drag.ink) {
     for (const sample of e.getCoalescedEvents?.() ?? []) sampleInk(sample);

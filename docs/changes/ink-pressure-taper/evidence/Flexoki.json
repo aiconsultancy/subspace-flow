@@ -1,0 +1,13 @@
+{
+  "title": "Ink pressure, taper, velocity smoothing and tablet input in Flexoki Light",
+  "panels": [
+    {
+      "image": "Flexoki-before.png",
+      "label": "Before (uniform-width pencil strokes only; no pressure dynamics, end tapering, velocity smoothing, or Taper/Smooth controls)"
+    },
+    {
+      "image": "Flexoki-after.png",
+      "label": "After (variable-width tapered ink outline in Flexoki Light with Force Touch + velocity pressure and persistent Taper/Smooth tray toggles)"
+    }
+  ]
+}

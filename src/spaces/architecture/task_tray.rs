@@ -36,6 +36,8 @@ pub(crate) fn browser_catalog() -> serde_json::Value {
             "lineEndMarker": "None",
             "pencilWidth": null,
             "pencilRecognize": true,
+            "pencilTaper": true,
+            "pencilSmooth": true,
             "eraserWhole": false
         }
     })
@@ -137,15 +139,21 @@ enum TrayTone {
     Danger,
 }
 
-fn tray_pill(
+struct PillOptions {
+    tone: TrayTone,
+    enabled: bool,
+    tip: Option<SharedString>,
+}
+
+fn tray_pill_inner(
     id: impl Into<gpui_kit::ElementId>,
     label: impl Into<SharedString>,
     active: bool,
-    tone: TrayTone,
-    enabled: bool,
+    options: PillOptions,
     cx: &mut Context<Architecture>,
     on_click: impl Fn(&mut Architecture, &mut Window, &mut Context<Architecture>) -> bool + 'static,
 ) -> AnyElement {
+    let PillOptions { tone, enabled, tip } = options;
     let label: SharedString = label.into();
     let t = flow_tokens(cx);
     let ink = super::tools::active_ink(&t);
@@ -167,7 +175,7 @@ fn tray_pill(
     } else {
         t.line
     };
-    div()
+    let pill = div()
         .id(id)
         .role(Role::Button)
         .aria_label(label.clone())
@@ -206,8 +214,59 @@ fn tray_pill(
             }
             cx.notify();
         }))
-        .child(label)
-        .into_any_element()
+        .child(label);
+    if let Some(tip) = tip {
+        pill.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+            .into_any_element()
+    } else {
+        pill.into_any_element()
+    }
+}
+
+fn tray_pill(
+    id: impl Into<gpui_kit::ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    tone: TrayTone,
+    enabled: bool,
+    cx: &mut Context<Architecture>,
+    on_click: impl Fn(&mut Architecture, &mut Window, &mut Context<Architecture>) -> bool + 'static,
+) -> AnyElement {
+    tray_pill_inner(
+        id,
+        label,
+        active,
+        PillOptions {
+            tone,
+            enabled,
+            tip: None,
+        },
+        cx,
+        on_click,
+    )
+}
+
+fn tray_pill_tooltip(
+    id: impl Into<gpui_kit::ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    tone: TrayTone,
+    tooltip: impl Into<SharedString>,
+    cx: &mut Context<Architecture>,
+    on_click: impl Fn(&mut Architecture, &mut Window, &mut Context<Architecture>) -> bool + 'static,
+) -> AnyElement {
+    tray_pill_inner(
+        id,
+        label,
+        active,
+        PillOptions {
+            tone,
+            enabled: true,
+            tip: Some(tooltip.into()),
+        },
+        cx,
+        on_click,
+    )
 }
 
 fn tray_color_swatch(
@@ -766,6 +825,36 @@ impl Architecture {
                         true
                     },
                 ));
+                let next_taper = !pencil.taper;
+                row = row.child(tray_pill_tooltip(
+                    "tray-pen-taper",
+                    "Taper",
+                    pencil.taper,
+                    TrayTone::Normal,
+                    "Taper stroke ends with velocity and pressure",
+                    cx,
+                    move |s, _, cx| {
+                        s.update_doc_tool_defaults(cx, |defaults| {
+                            defaults.pencil.taper = Some(next_taper);
+                        });
+                        true
+                    },
+                ));
+                let next_smooth = !pencil.smoothing;
+                row = row.child(tray_pill_tooltip(
+                    "tray-pen-smooth",
+                    "Smooth",
+                    pencil.smoothing,
+                    TrayTone::Normal,
+                    "Smooth hand tremor along pencil strokes",
+                    cx,
+                    move |s, _, cx| {
+                        s.update_doc_tool_defaults(cx, |defaults| {
+                            defaults.pencil.smoothing = Some(next_smooth);
+                        });
+                        true
+                    },
+                ));
             }
             DrawingTask::Eraser => {
                 row = row
@@ -1212,6 +1301,8 @@ mod tests {
                 color: Some(0x147565),
                 width: Some(5),
                 recognize: None,
+                taper: Some(true),
+                smoothing: Some(false),
             },
             note: gpui_flow::NoteToolDefaults {
                 font: Some(TextFont::Hand),
@@ -1307,6 +1398,8 @@ mod tests {
         assert_eq!(catalog["defaults"]["lineEndMarker"], json!("None"));
         assert_eq!(catalog["defaults"]["pencilWidth"], Value::Null);
         assert_eq!(catalog["defaults"]["pencilRecognize"], json!(true));
+        assert_eq!(catalog["defaults"]["pencilTaper"], json!(true));
+        assert_eq!(catalog["defaults"]["pencilSmooth"], json!(true));
         assert_eq!(catalog["defaults"]["eraserWhole"], json!(false));
     }
 }

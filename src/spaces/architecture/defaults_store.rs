@@ -59,6 +59,8 @@ mod tests {
                 color: Some(0x147565),
                 width: Some(5),
                 recognize: Some(false),
+                taper: Some(false),
+                smoothing: Some(false),
             },
             note: NoteToolDefaults {
                 font: Some(TextFont::Hand),

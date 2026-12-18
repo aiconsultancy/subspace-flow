@@ -408,6 +408,9 @@ pub(crate) fn describe_with_workspace(
         );
         node["componentOverrides"] = json!(n.component_overrides);
         node["componentEditable"] = json!(n.can_be_component());
+        if !n.stroke_pressures.is_empty() {
+            node["stroke_pressures"] = json!(n.stroke_pressures);
+        }
         if node.get("asset").is_some()
             || (diagram.board != Board::Architecture
                 && n.hidden
@@ -488,7 +491,7 @@ pub fn ink_piece(diagram: &Diagram, n: &gpui_flow::FlowNode) -> Value {
     let (width, height) = n.dimensions();
     let doc_style = diagram.state.active_visual_style();
     json!({"x":n.position.x,"y":n.position.y,"width":width,"height":height,
-        "stroke_points":n.stroke_points,"symbol":symbol(n,paint::fragment_with_pages_with_design(n,&diagram.assets,0,0,None,doc_style,&diagram.state.design_system))})
+        "stroke_points":n.stroke_points,"stroke_pressures":n.stroke_pressures,"symbol":symbol(n,paint::fragment_with_pages_with_design(n,&diagram.assets,0,0,None,doc_style,&diagram.state.design_system))})
 }
 
 pub fn symbols(diagram: &Diagram, indices: &[usize]) -> Value {

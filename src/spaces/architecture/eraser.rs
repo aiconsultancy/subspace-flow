@@ -7,9 +7,19 @@ fn between(a: FlowPoint, b: FlowPoint, t: f32) -> FlowPoint {
     FlowPoint::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
 }
 
+fn weighted(n: &FlowNode) -> bool {
+    kind(n) == "pencil"
+        && !n.stroke_pressures.is_empty()
+        && n.stroke_pressures.len() == n.stroke_points.len()
+}
+
+fn sample_at(a: FlowPoint, b: FlowPoint, t: f32, pa: f32, pb: f32) -> (FlowPoint, f32) {
+    (between(a, b, t), pa + (pb - pa) * t)
+}
+
 // Intersect the segment with each brush disk. Input samples alone can be
 // many pixels apart on both a fast pencil stroke and a fast eraser sweep.
-fn cut(n: &FlowNode, brush: &[FlowPoint], radius: f32) -> Option<Vec<Vec<FlowPoint>>> {
+fn cut(n: &FlowNode, brush: &[FlowPoint], radius: f32) -> Option<Vec<Vec<(FlowPoint, f32)>>> {
     let (w, h) = n.dimensions();
     let p = n.position;
     let nearby: Vec<_> = brush
@@ -25,12 +35,18 @@ fn cut(n: &FlowNode, brush: &[FlowPoint], radius: f32) -> Option<Vec<Vec<FlowPoi
         return None;
     }
     let world = |q: FlowPoint| FlowPoint::new(p.x + q.x * w, p.y + q.y * h);
+    let has_pressures = weighted(n);
     let mut parts = Vec::new();
     let mut run = Vec::new();
     let mut hit = false;
     let mut cuts = Vec::new();
-    for pair in n.stroke_points.windows(2) {
+    for (index, pair) in n.stroke_points.windows(2).enumerate() {
         let (a, b) = (world(pair[0]), world(pair[1]));
+        let (pa, pb) = if has_pressures {
+            (n.stroke_pressures[index], n.stroke_pressures[index + 1])
+        } else {
+            (0., 0.)
+        };
         let (dx, dy) = (b.x - a.x, b.y - a.y);
         let len = dx.hypot(dy);
         if len <= f32::EPSILON {
@@ -57,9 +73,9 @@ fn cut(n: &FlowNode, brush: &[FlowPoint], radius: f32) -> Option<Vec<Vec<FlowPoi
             hit = true;
             if lo > start {
                 if run.is_empty() {
-                    run.push(between(a, b, start));
+                    run.push(sample_at(a, b, start, pa, pb));
                 }
-                run.push(between(a, b, lo));
+                run.push(sample_at(a, b, lo, pa, pb));
             }
             if !run.is_empty() {
                 parts.push(std::mem::take(&mut run));
@@ -68,9 +84,9 @@ fn cut(n: &FlowNode, brush: &[FlowPoint], radius: f32) -> Option<Vec<Vec<FlowPoi
         }
         if start < 1. {
             if run.is_empty() {
-                run.push(between(a, b, start));
+                run.push(sample_at(a, b, start, pa, pb));
             }
-            run.push(b);
+            run.push(sample_at(a, b, 1., pa, pb));
         }
     }
     if !run.is_empty() {
@@ -102,17 +118,26 @@ pub(crate) fn pieces(
     radius: f32,
     whole: bool,
 ) -> Option<Vec<FlowNode>> {
+    let has_pressures = weighted(n);
     let parts = cut(n, brush, radius)?;
     let mut pieces = vec![];
     if !whole && kind(n) == "pencil" {
-        for points in parts {
+        for part in parts {
             let id = if pieces.is_empty() {
                 n.id.clone()
             } else {
                 s.unique_id("stroke")
             };
-            let mut piece = ink::stroke(&id, "pencil", &points);
+            let mut piece = if has_pressures {
+                let points: Vec<FlowPoint> = part.iter().map(|(point, _)| *point).collect();
+                let pressures: Vec<f32> = part.iter().map(|(_, pressure)| *pressure).collect();
+                ink::stroke_with_pressures(&id, "pencil", &points, pressures)
+            } else {
+                let points: Vec<FlowPoint> = part.into_iter().map(|(point, _)| point).collect();
+                ink::stroke(&id, "pencil", &points)
+            };
             piece.stroke_color = n.stroke_color;
+            piece.shape_style = n.shape_style;
             piece.sketch = n.sketch;
             piece.parent_id = n.parent_id.clone();
             piece.z_index = n.z_index;
@@ -207,5 +232,46 @@ mod tests {
         erase(&mut state, &path, true);
         assert_eq!(state.nodes.len(), 1);
         assert_eq!(state.nodes[0].id, "box");
+    }
+
+    #[test]
+    fn partial_erase_preserves_variable_pressures_and_style_on_every_piece() {
+        let point = FlowPoint::new;
+        let points: Vec<_> = (0..=10)
+            .map(|index| point(index as f32 * 10., 50.))
+            .collect();
+        let pressures: Vec<_> = (0..=10).map(|index| 0.2 + 0.05 * index as f32).collect();
+        let mut stroke = ink::stroke_with_pressures("pen", "pencil", &points, pressures.clone())
+            .stroke_color(0x778899);
+        stroke.shape_style.stroke_width = Some(5);
+        stroke.sketch = true;
+        let mut state = FlowState::new(vec![stroke], vec![]);
+        let path = [point(55., 0.), point(55., 100.)];
+        erase(&mut state, &path, false);
+        assert_eq!(state.nodes.len(), 2);
+        for piece in &state.nodes {
+            assert!(!piece.stroke_pressures.is_empty());
+            assert_eq!(piece.stroke_pressures.len(), piece.stroke_points.len());
+            assert!(
+                piece
+                    .stroke_pressures
+                    .iter()
+                    .all(|p| p.is_finite() && (0.0..=1.0).contains(p))
+            );
+            assert_eq!(piece.stroke_color, Some(0x778899));
+            assert_eq!(piece.shape_style.stroke_width, Some(5));
+            assert!(piece.sketch);
+            assert!(piece.stroke_points.len() >= 2);
+        }
+        let left_end = *state.nodes[0].stroke_pressures.last().unwrap();
+        let right_start = *state.nodes[1].stroke_pressures.first().unwrap();
+        assert!(
+            left_end < right_start,
+            "split pressures should preserve gradient: {left_end} < {right_start}"
+        );
+        assert!(state.undo());
+        assert_eq!(state.nodes.len(), 1);
+        assert_eq!(state.nodes[0].stroke_pressures, pressures);
+        assert_eq!(state.nodes[0].shape_style.stroke_width, Some(5));
     }
 }
