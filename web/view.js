@@ -29,6 +29,30 @@ const linkPageToggle = $("link-page-toggle"),
   linkPageClose = $("link-page-close"),
   linkPageCreate = $("link-page-create"),
   linkPageOpen = $("link-page-open");
+const componentToggle = $("component-toggle"),
+  componentToggleLabel = $("component-toggle-label"),
+  componentPopover = $("component-popover"),
+  componentPopoverClose = $("component-popover-close"),
+  compMakePane = $("comp-make-pane"),
+  compMakeForm = $("comp-make-form"),
+  compMakeInput = $("comp-make-input"),
+  compMakeBtn = $("comp-make-btn"),
+  compInstPane = $("comp-inst-pane"),
+  compInstName = $("comp-inst-name"),
+  compInstStatus = $("comp-inst-status"),
+  compInstTags = $("comp-inst-tags"),
+  compInstAdd = $("comp-inst-add"),
+  compInstPush = $("comp-inst-push"),
+  compInstReset = $("comp-inst-reset"),
+  compInstDetach = $("comp-inst-detach"),
+  componentsWrap = $("components-wrap"),
+  componentsBtn = $("components-btn"),
+  componentsMenu = $("components-menu"),
+  componentsCount = $("components-count"),
+  componentsMenuBadge = $("components-menu-badge"),
+  componentsMakeSelected = $("components-make-selected"),
+  componentsList = $("components-list"),
+  componentsEmpty = $("components-empty");
 const pagesWrap = $("pages-wrap"),
   pagesBtn = $("pages-btn"),
   pagesMenu = $("pages-menu"),
@@ -164,6 +188,8 @@ function setFocus(on) {
     if (presentOpen) setPresentMenu(false);
     setLinkPagePopover(false);
     setPortsPopover(false);
+    closeComponentPopover();
+    if (componentsOpen) setComponentsMenu(false);
     closeSlash(false);
     setLayersPanel(false);
   }
@@ -398,6 +424,11 @@ let pagesOpen = false;
 let renamingPageId = null;
 let linkPagePopoverOpen = false,
   linkPagePopoverNodeId = null;
+let savedComponents = [];
+let componentsOpen = false;
+let componentPopoverOpen = false;
+let componentPopoverNodeId = null;
+let renamingComponentId = null;
 let pageBusy = false;
 let breadcrumbsSignature = "";
 let zoom = 1,
@@ -1101,6 +1132,9 @@ function setStyleMenu(open, refocus = false) {
     if (presentOpen) setPresentMenu(false);
     if (layersState.open) setLayersPanel(false);
     if (linkPagePopoverOpen) setLinkPagePopover(false);
+    if (portsPopoverOpen) setPortsPopover(false);
+    closeComponentPopover();
+    if (componentsOpen) setComponentsMenu(false);
     closeSlash(false);
   }
   styleOpen = next;
@@ -1148,6 +1182,8 @@ function setPaperMenu(open) {
     if (presentOpen) setPresentMenu(false);
     if (pagesOpen) setPagesMenu(false);
     if (linkPagePopoverOpen) setLinkPagePopover(false);
+    closeComponentPopover();
+    if (componentsOpen) setComponentsMenu(false);
   }
 }
 function syncPaperControls() {
@@ -1203,6 +1239,8 @@ function setViewsMenu(open) {
     if (presentOpen) setPresentMenu(false);
     if (pagesOpen) setPagesMenu(false);
     if (linkPagePopoverOpen) setLinkPagePopover(false);
+    closeComponentPopover();
+    if (componentsOpen) setComponentsMenu(false);
     closeSlash(false);
     renamingBookmarkId = null;
     renderViews();
@@ -1663,6 +1701,8 @@ function setPresentMenu(open, refocus = false) {
     if (layersState.open) setLayersPanel(false);
     if (portsPopoverOpen) setPortsPopover(false);
     if (linkPagePopoverOpen) setLinkPagePopover(false);
+    closeComponentPopover();
+    if (componentsOpen) setComponentsMenu(false);
     closeSlash(false);
   }
   presentOpen = next;
@@ -2241,6 +2281,8 @@ function startPresentation(frameIndex = 0) {
   if (layersState.open) setLayersPanel(false);
   if (portsPopoverOpen) setPortsPopover(false);
   if (linkPagePopoverOpen) setLinkPagePopover(false);
+  closeComponentPopover();
+  if (componentsOpen) setComponentsMenu(false);
   closeSlash(false);
   setPresentMenu(false);
   if (searchState.open || searchState.query) {
@@ -2713,6 +2755,30 @@ function normalizeNode(n) {
   else if (Object.hasOwn(n, "text_editable"))
     n.textEditable = Boolean(n.text_editable);
   else n.textEditable = defaultTextEditable(n);
+  const rawComponentId = Object.hasOwn(n, "componentId")
+    ? n.componentId
+    : n.component_id;
+  n.componentId =
+    typeof rawComponentId === "string" && rawComponentId.length
+      ? rawComponentId
+      : null;
+  const rawComponentName = Object.hasOwn(n, "componentName")
+    ? n.componentName
+    : n.component_name;
+  n.componentName =
+    typeof rawComponentName === "string" && rawComponentName.length
+      ? rawComponentName
+      : null;
+  n.componentOverrides = normalizeComponentOverrides(
+    Object.hasOwn(n, "componentOverrides")
+      ? n.componentOverrides
+      : n.component_overrides,
+  );
+  if (Object.hasOwn(n, "componentEditable"))
+    n.componentEditable = Boolean(n.componentEditable);
+  else if (Object.hasOwn(n, "component_editable"))
+    n.componentEditable = Boolean(n.component_editable);
+  else n.componentEditable = nodeCanBeComponent(n);
   if (n.kind === "Boundary")
     n.frame = { ...defaultFrameStyle(), ...cloneFrame(n.frame) };
   return n;
@@ -3158,6 +3224,9 @@ function setLayersPanel(open, refocus = false) {
     if (presentOpen) setPresentMenu(false);
     if (pagesOpen) setPagesMenu(false);
     if (linkPagePopoverOpen) setLinkPagePopover(false);
+    if (portsPopoverOpen) setPortsPopover(false);
+    closeComponentPopover();
+    if (componentsOpen) setComponentsMenu(false);
     if (slashState) closeSlash(false);
   }
   layersState.open = next;
@@ -4496,6 +4565,9 @@ function drawLines(svg, keepLabels = false) {
 }
 
 function artwork(button, src) {
+  button.classList.remove("card");
+  button.style.background = "";
+  button.style.color = "";
   let img = button.firstChild;
   if (!(img instanceof HTMLImageElement)) {
     img = new Image();
@@ -4629,12 +4701,40 @@ function mount(node) {
 }
 
 function applyVisibility(result) {
-  if (!result?.visibility) return false;
-  for (const [id, info] of Object.entries(result.visibility)) {
+  if (!result) return false;
+  let changed = false;
+  const visibility = result.visibility;
+  const nextComponents = Array.isArray(result.components)
+    ? result.components
+    : Array.isArray(visibility?.components)
+      ? visibility.components
+      : null;
+  if (nextComponents) {
+    graph.components = nextComponents.map(cloneComponentDef);
+    changed = true;
+  }
+  if (Number.isFinite(Number(result.maxComponents))) {
+    const limit = Number(result.maxComponents);
+    if (limit > 0) graph.maxComponents = Math.floor(limit);
+  }
+  if (!visibility) {
+    if (changed) {
+      syncAllComponentOverrides();
+      renderComponentsMenu();
+    }
+    return changed;
+  }
+  for (const [id, info] of Object.entries(visibility)) {
+    if (id === "components") continue;
+    if (!info || typeof info !== "object" || Array.isArray(info)) continue;
     const node = graph.nodes.find((n) => n.id === id);
     if (!node) continue;
-    node.hidden = Boolean(info.hidden);
-    node.collapsed = Boolean(info.collapsed);
+    if (Array.isArray(info)) continue;
+    if (Object.hasOwn(info, "hidden")) node.hidden = Boolean(info.hidden);
+    if (Object.hasOwn(info, "collapsed"))
+      node.collapsed = Boolean(info.collapsed);
+    if (Object.hasOwn(info, "label") && typeof info.label === "string")
+      node.label = info.label;
     if (Object.hasOwn(info, "userHidden"))
       node.userHidden = Boolean(info.userHidden);
     else if (Object.hasOwn(info, "user_hidden"))
@@ -4651,8 +4751,14 @@ function applyVisibility(result) {
         info.resize ?? (node.kind === "Boundary" ? null : node.resize);
     if (Object.hasOwn(info, "frame") && info.frame)
       node.frame = cloneFrame(info.frame);
-    if (Object.hasOwn(info, "appearance"))
-      node.appearance = info.appearance ?? node.appearance;
+    if (Object.hasOwn(info, "appearance")) {
+      if (info.appearance) node.appearance = clonePlain(info.appearance);
+      else delete node.appearance;
+    }
+    if (Object.hasOwn(info, "resolved")) {
+      if (info.resolved) node.resolved = clonePlain(info.resolved);
+      else delete node.resolved;
+    }
     if (Object.hasOwn(info, "handles"))
       node.handles = cloneHandles(info.handles);
     if (Object.hasOwn(info, "textEditable"))
@@ -4672,6 +4778,40 @@ function applyVisibility(result) {
           : null;
     if (Object.hasOwn(info, "linkEditable"))
       node.linkEditable = Boolean(info.linkEditable);
+    if (
+      Object.hasOwn(info, "componentId") ||
+      Object.hasOwn(info, "component_id")
+    )
+      node.componentId =
+        (Object.hasOwn(info, "componentId")
+          ? info.componentId
+          : info.component_id) ?? null;
+    if (
+      Object.hasOwn(info, "componentName") ||
+      Object.hasOwn(info, "component_name")
+    )
+      node.componentName =
+        (Object.hasOwn(info, "componentName")
+          ? info.componentName
+          : info.component_name) ?? null;
+    if (
+      Object.hasOwn(info, "componentOverrides") ||
+      Object.hasOwn(info, "component_overrides")
+    )
+      node.componentOverrides = normalizeComponentOverrides(
+        Object.hasOwn(info, "componentOverrides")
+          ? info.componentOverrides
+          : info.component_overrides,
+      );
+    if (
+      Object.hasOwn(info, "componentEditable") ||
+      Object.hasOwn(info, "component_editable")
+    )
+      node.componentEditable = Boolean(
+        Object.hasOwn(info, "componentEditable")
+          ? info.componentEditable
+          : info.component_editable,
+      );
     if (typeof info.childCount === "number") node.childCount = info.childCount;
     if (typeof info.proxyCount === "number") node.proxyCount = info.proxyCount;
     normalizeNode(node);
@@ -4689,9 +4829,11 @@ function applyVisibility(result) {
       if (node.kind === "Boundary") syncFrameToggle(node, button);
     }
   }
+  syncAllComponentOverrides();
   syncSelectionOrder();
   prunePresentationFrames();
   renderLayers();
+  renderComponentsMenu();
   if (layoutOpen) renderLayoutMenu();
   applySearchHighlight();
   renderPorts();
@@ -4880,6 +5022,8 @@ function snapshot(nodes) {
     portsEditable: Boolean(n.portsEditable),
     linkPage: n.linkPage ?? null,
     linkEditable: Boolean(n.linkEditable),
+    componentId: n.componentId ?? null,
+    componentOverrides: normalizeComponentOverrides(n.componentOverrides),
   }));
 }
 
@@ -5500,6 +5644,8 @@ function setPortsPopover(open, refocus = false) {
     if (layoutOpen || layoutPreview || layoutPending) setLayoutMenu(false);
     if (pagesOpen) setPagesMenu(false);
     if (linkPagePopoverOpen) setLinkPagePopover(false);
+    closeComponentPopover();
+    if (componentsOpen) setComponentsMenu(false);
     closeSlash(false);
     portsPopoverOpen = true;
     portsPopoverNodeId = node.id;
@@ -6034,6 +6180,8 @@ function setLinkPagePopover(open, refocus = false) {
     if (layersState.open) setLayersPanel(false);
     closeSlash(false);
     if (portsPopoverOpen) setPortsPopover(false);
+    closeComponentPopover();
+    if (componentsOpen) setComponentsMenu(false);
     linkPagePopoverOpen = true;
     linkPagePopoverNodeId = node.id;
   } else {
@@ -6389,6 +6537,8 @@ function setPagesMenu(open, refocus = false) {
     closeSlash(false);
     if (portsPopoverOpen) setPortsPopover(false);
     if (linkPagePopoverOpen) setLinkPagePopover(false);
+    closeComponentPopover();
+    if (componentsOpen) setComponentsMenu(false);
   }
   pagesOpen = next;
   pagesMenu.hidden = !pagesOpen;
@@ -6607,9 +6757,1195 @@ function nextMarker(current) {
   return list[(list.indexOf(current) + 1) % list.length];
 }
 
+/* Reusable components */
+const COMPONENT_OVERRIDE_KEYS = [
+  "label",
+  "fill",
+  "stroke",
+  "style",
+  "text",
+  "frame",
+  "size",
+];
+const COMPONENT_NAME_LIMIT = 64;
+
+function componentsSupported() {
+  return Boolean(graph && graph.board === "architecture");
+}
+
+function maxComponents() {
+  const limit = Number(graph?.maxComponents);
+  return Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 64;
+}
+
+function normalizeComponentOverrides(raw) {
+  const value = raw && typeof raw === "object" ? raw : {};
+  const out = {};
+  for (const key of COMPONENT_OVERRIDE_KEYS)
+    if (value[key] === true) out[key] = true;
+  return out;
+}
+
+function overrideKeys(overrides) {
+  const value = normalizeComponentOverrides(overrides);
+  return COMPONENT_OVERRIDE_KEYS.filter((key) => value[key]);
+}
+
+function sameOverrides(a, b) {
+  const left = overrideKeys(a);
+  const right = overrideKeys(b);
+  return (
+    left.length === right.length &&
+    left.every((key, index) => key === right[index])
+  );
+}
+
+function normalizeShapeStyle(raw) {
+  const value = raw && typeof raw === "object" ? raw : {};
+  const width = value.stroke_width ?? value.strokeWidth;
+  const opacity = value.opacity;
+  const radius = value.radius;
+  return {
+    stroke_width:
+      width == null || !Number.isFinite(Number(width)) ? null : Number(width),
+    opacity:
+      opacity == null || !Number.isFinite(Number(opacity))
+        ? 100
+        : Math.max(0, Math.min(100, Number(opacity))),
+    radius:
+      radius == null || !Number.isFinite(Number(radius))
+        ? null
+        : Number(radius),
+  };
+}
+
+function cloneShapeStyle(raw) {
+  return normalizeShapeStyle(raw);
+}
+
+function sameShapeStyle(a, b) {
+  const left = normalizeShapeStyle(a);
+  const right = normalizeShapeStyle(b);
+  return (
+    left.stroke_width === right.stroke_width &&
+    left.opacity === right.opacity &&
+    left.radius === right.radius
+  );
+}
+
+function normalizeFrameStyle(raw) {
+  const value = raw && typeof raw === "object" ? raw : {};
+  const pad = Number(value.padding);
+  const gap = Number(value.gap);
+  return {
+    padding: Number.isFinite(pad) ? pad : 24,
+    gap: Number.isFinite(gap) ? gap : 40,
+    title: typeof value.title === "string" ? value.title : "inline",
+    background:
+      typeof value.background === "string" ? value.background : "tinted",
+    reflow: typeof value.reflow === "string" ? value.reflow : "none",
+  };
+}
+
+function cloneFrameStyle(raw) {
+  return normalizeFrameStyle(raw);
+}
+
+function sameFrameStyle(a, b) {
+  const left = normalizeFrameStyle(a);
+  const right = normalizeFrameStyle(b);
+  return (
+    left.padding === right.padding &&
+    left.gap === right.gap &&
+    left.title === right.title &&
+    left.background === right.background &&
+    left.reflow === right.reflow
+  );
+}
+
+function normalizeComponentDef(raw) {
+  const value = raw && typeof raw === "object" ? raw : {};
+  return {
+    id: String(value.id ?? ""),
+    name: String(value.name ?? ""),
+    node_type: value.node_type ?? null,
+    shape: value.shape ?? null,
+    label: String(value.label ?? ""),
+    fill_color: value.fill_color == null ? null : Number(value.fill_color),
+    stroke_color:
+      value.stroke_color == null ? null : Number(value.stroke_color),
+    shape_style: normalizeShapeStyle(value.shape_style),
+    text_style: normalizeTextStyle(value.text_style),
+    frame_style: normalizeFrameStyle(value.frame_style),
+    width: Number(value.width ?? 0),
+    height: Number(value.height ?? 0),
+    handles: cloneHandles(value.handles),
+  };
+}
+
+function cloneComponentDef(def) {
+  return normalizeComponentDef(def);
+}
+
+function sameComponentList(a, b) {
+  const left = (Array.isArray(a) ? a : []).map(cloneComponentDef);
+  const right = (Array.isArray(b) ? b : []).map(cloneComponentDef);
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function componentById(id) {
+  if (!id) return null;
+  return (graph?.components ?? []).find((def) => def.id === id) ?? null;
+}
+
+function componentInstanceCount(compId) {
+  return (graph?.nodes ?? []).filter((node) => node.componentId === compId)
+    .length;
+}
+
+function nodeCanBeComponent(node) {
+  return Boolean(
+    node &&
+    !node.locked &&
+    !node.hidden &&
+    !node.userHidden &&
+    !node.stroke_points?.length,
+  );
+}
+
+function rawFillColor(node) {
+  if (!node) return null;
+  if (
+    node.kind === "Boundary" &&
+    node.frame &&
+    Object.hasOwn(node.frame, "fill")
+  )
+    return node.frame.fill ?? null;
+  if (node.appearance && node.appearance.fill !== undefined)
+    return node.appearance.fill ?? null;
+  return node.fill ?? null;
+}
+
+function rawStrokeColor(node) {
+  if (!node) return null;
+  if (
+    node.kind === "Boundary" &&
+    node.frame &&
+    Object.hasOwn(node.frame, "stroke")
+  )
+    return node.frame.stroke ?? null;
+  if (node.appearance && node.appearance.stroke !== undefined)
+    return node.appearance.stroke ?? null;
+  return node.stroke ?? null;
+}
+
+function rawShapeStyle(node) {
+  if (!node) return normalizeShapeStyle(null);
+  return normalizeShapeStyle(
+    node.appearance?.style ?? node.shape_style ?? node.shapeStyle,
+  );
+}
+
+function rawFrameStyle(node) {
+  if (!node) return normalizeFrameStyle(null);
+  if (node.kind === "Boundary" && node.frame)
+    return normalizeFrameStyle(node.frame);
+  return normalizeFrameStyle(node.frame_style ?? node.frameStyle);
+}
+
+function nodeComponentFields(node) {
+  return {
+    node_type: node?.kind ?? null,
+    shape: node?.shape ?? null,
+    label: String(node?.label ?? ""),
+    fill_color: rawFillColor(node),
+    stroke_color: rawStrokeColor(node),
+    shape_style: rawShapeStyle(node),
+    text_style: normalizeTextStyle(node?.textStyle ?? node?.text_style),
+    frame_style: rawFrameStyle(node),
+    width: Number(node?.width ?? 0),
+    height: Number(node?.height ?? 0),
+    handles: cloneHandles(node?.handles),
+  };
+}
+
+function componentDefFromNode(id, name, node) {
+  return normalizeComponentDef({ id, name, ...nodeComponentFields(node) });
+}
+
+function computeOverridesForNode(def, node) {
+  if (!def || !node) return {};
+  const fields = nodeComponentFields(node);
+  const target = normalizeComponentDef(def);
+  return normalizeComponentOverrides({
+    label: fields.label !== target.label,
+    fill: fields.fill_color !== target.fill_color,
+    stroke: fields.stroke_color !== target.stroke_color,
+    style: !sameShapeStyle(fields.shape_style, target.shape_style),
+    text: !sameTextStyle(fields.text_style, target.text_style),
+    frame: !sameFrameStyle(fields.frame_style, target.frame_style),
+    size:
+      Math.abs(fields.width - target.width) > 0.5 ||
+      Math.abs(fields.height - target.height) > 0.5,
+  });
+}
+
+function syncAllComponentOverrides() {
+  if (!graph) return;
+  if (!Array.isArray(graph.components)) graph.components = [];
+  const byId = new Map(graph.components.map((def) => [def.id, def]));
+  for (const node of graph.nodes ?? []) {
+    if (!node.componentId) {
+      node.componentOverrides = {};
+      node.componentName = null;
+      continue;
+    }
+    const def = byId.get(node.componentId);
+    if (!def) {
+      node.componentId = null;
+      node.componentOverrides = {};
+      node.componentName = null;
+      continue;
+    }
+    node.componentOverrides = computeOverridesForNode(def, node);
+    node.componentName = def.name;
+  }
+}
+
+function syncNodeAppearance(node) {
+  if (!node?.appearance) return;
+  const defaults = graph?.palette?.defaults ?? {};
+  const outlines = graph?.palette?.outlines ?? {};
+  const fill = node.appearance.fill ?? defaults[node.kind];
+  const stroke = node.appearance.stroke ?? outlines[fill];
+  node.resolved = { ...node.appearance, fill, stroke };
+}
+
+function syncNodeDom(node) {
+  if (!node) return;
+  const button = buttons.get(node.id);
+  if (!button) return;
+  button.style.width = `${node.width}px`;
+  button.style.height = `${node.height}px`;
+  button.title = node.label;
+  if (!isStroke(node.kind))
+    button.setAttribute("aria-label", node.label || node.id);
+  if (node.kind === "text" && node.editableLabel && !node.symbol) {
+    button.textContent = node.label;
+  } else if (
+    !node.symbol &&
+    node.kind !== "Boundary" &&
+    !node.asset &&
+    !isStroke(node.kind) &&
+    button.lastChild?.nodeType === 3
+  ) {
+    button.lastChild.nodeValue = node.label || node.id;
+  }
+  if (
+    node.kind !== "Boundary" &&
+    node.kind !== "text" &&
+    !node.asset &&
+    !node.panel &&
+    !isStroke(node.kind)
+  ) {
+    const fill = rawFillColor(node);
+    if (fill != null) {
+      button.style.background = rgb(fill);
+      const v = fill;
+      if ((v >> 16) * 299 + ((v >> 8) & 255) * 587 + (v & 255) * 114 < 140000)
+        button.style.color = "white";
+      else button.style.color = "";
+    } else {
+      button.style.background = "";
+      button.style.color = "";
+    }
+    const stroke = rawStrokeColor(node);
+    if (stroke != null) button.style.borderColor = rgb(stroke);
+    else button.style.borderColor = "";
+  }
+  if (node.kind === "Boundary") syncFrameToggle(node, button);
+  place(node);
+}
+
+function applyDefToNode(def, node, overrides) {
+  if (!def || !node) return;
+  const target = normalizeComponentDef(def);
+  const flags = normalizeComponentOverrides(overrides);
+  if (!flags.label) node.label = target.label;
+  if (!flags.fill) {
+    const fill = target.fill_color;
+    node.fill = fill;
+    if (node.kind === "Boundary" && node.frame)
+      node.frame = { ...cloneFrame(node.frame), fill };
+    if (node.appearance) {
+      node.appearance = { ...node.appearance, fill };
+      syncNodeAppearance(node);
+    }
+  }
+  if (!flags.stroke) {
+    const stroke = target.stroke_color;
+    node.stroke = stroke;
+    if (node.kind === "Boundary" && node.frame)
+      node.frame = { ...cloneFrame(node.frame), stroke };
+    if (node.appearance) {
+      node.appearance = { ...node.appearance, stroke };
+      syncNodeAppearance(node);
+    }
+  }
+  if (!flags.style) {
+    node.shape_style = cloneShapeStyle(target.shape_style);
+    if (node.appearance) {
+      node.appearance = {
+        ...node.appearance,
+        style: cloneShapeStyle(target.shape_style),
+      };
+      syncNodeAppearance(node);
+    }
+  }
+  if (!flags.text) {
+    node.textStyle = cloneTextStyle(target.text_style);
+    if (node.appearance) {
+      const nextAppearance = { ...node.appearance };
+      const serialized = serializeTextStyle(node.textStyle);
+      if (Object.keys(serialized).length) nextAppearance.text = serialized;
+      else delete nextAppearance.text;
+      node.appearance = nextAppearance;
+      syncNodeAppearance(node);
+    }
+  }
+  if (!flags.frame) {
+    const frameStyle = cloneFrameStyle(target.frame_style);
+    node.frame_style = cloneFrameStyle(frameStyle);
+    if (node.kind === "Boundary" && node.frame)
+      node.frame = { ...cloneFrame(node.frame), ...frameStyle };
+  }
+  if (!flags.size) {
+    node.width = target.width;
+    node.height = target.height;
+  }
+  syncNodeDom(node);
+}
+
+function clonePlain(value) {
+  return value == null ? null : JSON.parse(JSON.stringify(value));
+}
+
+function snapshotComponentNodeState(node) {
+  return {
+    id: node.id,
+    node,
+    shape: node.shape ?? null,
+    label: node.label ?? "",
+    fill: rawFillColor(node),
+    stroke: rawStrokeColor(node),
+    shape_style: cloneShapeStyle(rawShapeStyle(node)),
+    frame_style: cloneFrameStyle(rawFrameStyle(node)),
+    textStyle: cloneTextStyle(node.textStyle),
+    frame: node.frame ? cloneFrame(node.frame) : null,
+    appearance: clonePlain(node.appearance),
+    resolved: clonePlain(node.resolved),
+    width: node.width,
+    height: node.height,
+    handles: cloneHandles(node.handles),
+    componentId: node.componentId ?? null,
+    componentOverrides: normalizeComponentOverrides(node.componentOverrides),
+    componentName: node.componentName ?? null,
+    componentEditable: Boolean(node.componentEditable),
+  };
+}
+
+function snapshotComponentNodes(nodeIds) {
+  const nodes = [];
+  const seen = new Set();
+  for (const entry of nodeIds ?? []) {
+    const id = typeof entry === "string" ? entry : entry?.id;
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const node =
+      typeof entry === "object" && entry?.id
+        ? entry
+        : graph?.nodes?.find((item) => item.id === id);
+    if (node) nodes.push(snapshotComponentNodeState(node));
+  }
+  return {
+    components: (graph?.components ?? []).map(cloneComponentDef),
+    componentNodeStates: nodes,
+  };
+}
+
+function restoreComponentNodeState(node, saved) {
+  if (!node || !saved) return;
+  node.shape = saved.shape ?? node.shape ?? null;
+  node.label = saved.label ?? "";
+  node.fill = saved.fill ?? null;
+  node.stroke = saved.stroke ?? null;
+  node.shape_style = cloneShapeStyle(saved.shape_style);
+  node.frame_style = cloneFrameStyle(saved.frame_style);
+  node.textStyle = cloneTextStyle(saved.textStyle);
+  if (saved.frame) node.frame = cloneFrame(saved.frame);
+  if (saved.appearance) node.appearance = clonePlain(saved.appearance);
+  else delete node.appearance;
+  if (saved.resolved) node.resolved = clonePlain(saved.resolved);
+  else delete node.resolved;
+  node.width = saved.width;
+  node.height = saved.height;
+  node.handles = cloneHandles(saved.handles);
+  node.componentId = saved.componentId ?? null;
+  node.componentOverrides = normalizeComponentOverrides(
+    saved.componentOverrides,
+  );
+  node.componentName = saved.componentName ?? null;
+  node.componentEditable = Boolean(saved.componentEditable);
+  syncNodeDom(node);
+}
+
+function validComponentName(raw) {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return null;
+  if (Array.from(trimmed).length > COMPONENT_NAME_LIMIT) return null;
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  return trimmed;
+}
+
+function defaultComponentName(node) {
+  const stripped = stripRichMarkup(String(node?.label ?? ""));
+  const first = stripped.split(/\r?\n/)[0]?.trim() ?? "";
+  const truncated = Array.from(first)
+    .slice(0, COMPONENT_NAME_LIMIT)
+    .join("")
+    .trim();
+  return validComponentName(truncated) ?? "Component";
+}
+
+function resolvedComponentName(node, customName) {
+  return validComponentName(customName) ?? defaultComponentName(node);
+}
+
+function nextComponentId() {
+  const used = new Set((graph?.components ?? []).map((def) => def.id));
+  let suffix = 1;
+  let candidate = "comp-1";
+  do {
+    candidate = `comp-${suffix++}`;
+  } while (used.has(candidate));
+  return candidate;
+}
+
+function componentCanMake(node) {
+  if (!componentsSupported() || !node) return false;
+  if (node.locked || node.hidden || node.userHidden || node.componentId)
+    return false;
+  if (!node.componentEditable) return false;
+  if (!nodeCanBeComponent(node)) return false;
+  return (graph.components?.length ?? 0) < maxComponents();
+}
+
+function componentEligibleNode() {
+  if (!componentsSupported()) return null;
+  if (selection.size !== 1) return null;
+  const [node] = selection;
+  if (!node || node.locked || node.hidden || node.userHidden) return null;
+  if (tool !== "select" || editor) return null;
+  if (node.componentId) return componentById(node.componentId) ? node : null;
+  return componentCanMake(node) ? node : null;
+}
+
+function makeComponentFromNode(node, customName = "") {
+  if (!graph || saving || conflict || drag || editor) return null;
+  if (!componentsSupported() || !node) return null;
+  if (node.componentId || !componentCanMake(node)) return null;
+  if ((graph.components?.length ?? 0) >= maxComponents()) {
+    status("Component limit reached");
+    return null;
+  }
+  const def = componentDefFromNode(
+    nextComponentId(),
+    resolvedComponentName(node, customName),
+    node,
+  );
+  if (
+    !Number.isFinite(def.width) ||
+    def.width < 32 ||
+    def.width > 4096 ||
+    !Number.isFinite(def.height) ||
+    def.height < 24 ||
+    def.height > 4096
+  )
+    return null;
+  const entry = snapshotComponentNodes([node.id]);
+  undo.push(entry);
+  redo.length = 0;
+  graph.components = [...(graph.components ?? []), def];
+  node.componentId = def.id;
+  node.componentOverrides = {};
+  node.componentName = def.name;
+  syncAllComponentOverrides();
+  controls();
+  preview();
+  return def.id;
+}
+
+function instantiateComponent(compId, anchorNode = null) {
+  if (!graph || saving || conflict || drag || editor) return null;
+  if (!componentsSupported()) return null;
+  const def = componentById(compId);
+  if (!def) return null;
+  const used = new Set((graph.nodes ?? []).map((node) => node.id));
+  let suffix = 1;
+  let id = `${compId}-inst-1`;
+  do {
+    id = `${compId}-inst-${suffix++}`;
+  } while (used.has(id));
+  const kind = def.node_type ?? "rectangle";
+  const boundary = kind === "Boundary";
+  const width = def.width;
+  const height = def.height;
+  let x, y;
+  if (
+    anchorNode &&
+    Number.isFinite(anchorNode.x) &&
+    Number.isFinite(anchorNode.y)
+  ) {
+    x = anchorNode.x + 28;
+    y = anchorNode.y + 28;
+  } else {
+    const stagger = (componentInstanceCount(compId) % 8) * 16;
+    x = (canvas.clientWidth / 2 - tx) / zoom - width / 2 + stagger;
+    y = (canvas.clientHeight / 2 - ty) / zoom - height / 2 + stagger;
+  }
+  const boundaryZ = (graph.nodes ?? [])
+    .filter((node) => node.kind === "Boundary")
+    .map((node) => Number(node.z ?? 0))
+    .filter(Number.isFinite);
+  const foregroundZ = (graph.nodes ?? [])
+    .map((node) => Number(node.z ?? 0))
+    .filter((z) => Number.isFinite(z) && z >= 0);
+  const z = boundary
+    ? Math.min(0, ...boundaryZ) - 1
+    : Math.max(1, (foregroundZ.length ? Math.max(...foregroundZ) : 0) + 1);
+  const shapeStyle = cloneShapeStyle(def.shape_style);
+  const frameStyle = cloneFrameStyle(def.frame_style);
+  const textStyle = cloneTextStyle(def.text_style);
+  const node = {
+    id,
+    kind,
+    shape: def.shape ?? null,
+    label: def.label,
+    x,
+    y,
+    width,
+    height,
+    z,
+    fill: def.fill_color,
+    stroke: def.stroke_color,
+    shape_style: shapeStyle,
+    frame_style: frameStyle,
+    textStyle,
+    handles: cloneHandles(def.handles),
+    sketch: false,
+    draggable: true,
+    editableLabel: true,
+    textEditable: !boundary && !isStroke(kind) && !kind.startsWith("icon:"),
+    portsEditable: !boundary && !kind.startsWith("icon:"),
+    linkEditable: true,
+    resize: boundary ? defaultFrameResize() : { minWidth: 64, minHeight: 44 },
+    collapsed: false,
+    hidden: false,
+    userHidden: false,
+    locked: false,
+    pinned: false,
+    parent: null,
+    childCount: 0,
+    proxyCount: 0,
+    componentId: def.id,
+    componentOverrides: {},
+    componentName: def.name,
+    componentEditable: true,
+  };
+  if (boundary)
+    node.frame = {
+      ...cloneFrame(defaultFrameStyle()),
+      ...frameStyle,
+      fill: def.fill_color,
+      stroke: def.stroke_color,
+    };
+  if (!boundary && kind !== "text" && !isStroke(kind) && def.shape) {
+    // Keep shape geometry available for nodes created from masters.
+    node.shape = def.shape;
+  }
+  const simple =
+    kind !== "text" &&
+    !boundary &&
+    !isStroke(kind) &&
+    !kind.startsWith("icon:") &&
+    (SIMPLE_LAYER_KINDS.has(kind) || !def.node_type);
+  if (simple) {
+    const appearance = {
+      fill: def.fill_color,
+      stroke: def.stroke_color,
+      style: cloneShapeStyle(def.shape_style),
+      sketch: false,
+    };
+    const serialized = serializeTextStyle(def.text_style);
+    if (Object.keys(serialized).length) appearance.text = serialized;
+    node.appearance = appearance;
+    const defaults = graph?.palette?.defaults ?? {};
+    const outlines = graph?.palette?.outlines ?? {};
+    const fill = appearance.fill ?? defaults[kind];
+    node.resolved = {
+      ...appearance,
+      fill,
+      stroke: appearance.stroke ?? outlines[fill],
+    };
+  }
+  const templateNode = (graph.nodes ?? []).find(
+    (candidate) =>
+      candidate.componentId === def.id &&
+      !overrideKeys(candidate.componentOverrides).length &&
+      candidate.symbol,
+  );
+  if (templateNode?.symbol) node.symbol = templateNode.symbol;
+  else if (graph.shapes?.[kind]?.symbol)
+    node.symbol = graph.shapes[kind].symbol;
+  graph.nodes.push(node);
+  mount(node);
+  undo.push({ created: node });
+  redo.length = 0;
+  setComponentPopover(false);
+  setComponentsMenu(false);
+  select(node);
+  buttons.get(node.id)?.focus({ preventScroll: true });
+  controls();
+  preview();
+  return node.id;
+}
+
+function pushInstanceToMaster(node) {
+  if (!graph || !node || saving || conflict || drag || editor) return false;
+  if (!componentsSupported()) return false;
+  if (!nodeCanBeComponent(node) || !node.componentEditable) return false;
+  if (!node.componentId) return false;
+  const compIndex = (graph.components ?? []).findIndex(
+    (def) => def.id === node.componentId,
+  );
+  if (compIndex < 0) return false;
+  syncAllComponentOverrides();
+  const oldDef = graph.components[compIndex];
+  if (!overrideKeys(computeOverridesForNode(oldDef, node)).length) return false;
+  const updated = componentDefFromNode(oldDef.id, oldDef.name, node);
+  const affected = [
+    node.id,
+    ...(graph.nodes ?? [])
+      .filter(
+        (item) =>
+          item !== node && item.componentId === oldDef.id && !item.locked,
+      )
+      .map((item) => item.id),
+  ];
+  const entry = snapshotComponentNodes(affected);
+  undo.push(entry);
+  redo.length = 0;
+  graph.components = graph.components.map((def, index) =>
+    index === compIndex ? updated : def,
+  );
+  node.componentOverrides = {};
+  node.componentName = updated.name;
+  for (const sibling of graph.nodes ?? []) {
+    if (sibling === node) continue;
+    if (sibling.componentId !== oldDef.id || sibling.locked) continue;
+    applyDefToNode(updated, sibling, sibling.componentOverrides);
+    sibling.componentOverrides = computeOverridesForNode(updated, sibling);
+    sibling.componentName = updated.name;
+  }
+  syncAllComponentOverrides();
+  syncNodeDom(node);
+  controls();
+  preview();
+  return true;
+}
+
+function resetInstanceOverrides(node) {
+  if (!graph || !node || saving || conflict || drag || editor) return false;
+  if (node.locked || !node.componentId) return false;
+  syncAllComponentOverrides();
+  const def = componentById(node.componentId);
+  if (!def) return false;
+  if (
+    !overrideKeys(node.componentOverrides).length &&
+    !overrideKeys(computeOverridesForNode(def, node)).length
+  )
+    return false;
+  const entry = snapshotComponentNodes([node.id]);
+  undo.push(entry);
+  redo.length = 0;
+  applyDefToNode(def, node, {});
+  node.componentOverrides = {};
+  node.componentName = def.name;
+  syncAllComponentOverrides();
+  syncNodeDom(node);
+  controls();
+  preview();
+  return true;
+}
+
+function detachComponentInstance(node) {
+  if (!graph || !node || saving || conflict || drag || editor) return false;
+  if (node.locked || !node.componentId) return false;
+  const entry = snapshotComponentNodes([node.id]);
+  undo.push(entry);
+  redo.length = 0;
+  node.componentId = null;
+  node.componentOverrides = {};
+  node.componentName = null;
+  syncAllComponentOverrides();
+  controls();
+  preview();
+  return true;
+}
+
+function renameComponent(compId, rawName) {
+  if (!graph || saving || conflict || drag || editor) return false;
+  const name = validComponentName(rawName);
+  if (!name) return false;
+  const index = (graph.components ?? []).findIndex((def) => def.id === compId);
+  if (index < 0) return false;
+  if (graph.components[index].name === name) return false;
+  const entry = snapshotComponentNodes([]);
+  undo.push(entry);
+  redo.length = 0;
+  graph.components = graph.components.map((def, item) =>
+    item === index ? cloneComponentDef({ ...def, name }) : def,
+  );
+  renamingComponentId = null;
+  syncAllComponentOverrides();
+  controls();
+  preview();
+  return true;
+}
+
+function deleteComponent(compId) {
+  if (!graph || saving || conflict || drag || editor) return false;
+  const index = (graph.components ?? []).findIndex((def) => def.id === compId);
+  if (index < 0) return false;
+  const instanceIds = (graph.nodes ?? [])
+    .filter((node) => node.componentId === compId)
+    .map((node) => node.id);
+  const entry = snapshotComponentNodes(instanceIds);
+  undo.push(entry);
+  redo.length = 0;
+  graph.components = graph.components.filter((_, item) => item !== index);
+  for (const node of graph.nodes ?? []) {
+    if (node.componentId !== compId) continue;
+    node.componentId = null;
+    node.componentOverrides = {};
+    node.componentName = null;
+  }
+  if (renamingComponentId === compId) renamingComponentId = null;
+  syncAllComponentOverrides();
+  controls();
+  preview();
+  return true;
+}
+
+function updateComponentToggle(node) {
+  if (!componentToggle) return;
+  const show = Boolean(node) && componentsSupported();
+  componentToggle.hidden = !show;
+  if (!show) {
+    componentToggle.setAttribute("aria-expanded", "false");
+    componentToggle.classList.remove("active", "has-overrides");
+    return;
+  }
+  const def = node.componentId ? componentById(node.componentId) : null;
+  const isInstance = Boolean(def);
+  const keys = isInstance ? overrideKeys(node.componentOverrides) : [];
+  componentToggle.classList.toggle("active", isInstance);
+  componentToggle.classList.toggle(
+    "has-overrides",
+    isInstance && keys.length > 0,
+  );
+  componentToggleLabel.textContent = isInstance
+    ? def.name || node.componentName || "Component"
+    : "Component";
+  componentToggle.title = isInstance
+    ? `Component: ${def.name} · ${
+        keys.length
+          ? `${keys.length} override${keys.length === 1 ? "" : "s"}`
+          : "synced"
+      } (Shift+K)`
+    : "Make reusable component (Shift+K)";
+  componentToggle.setAttribute(
+    "aria-expanded",
+    String(componentPopoverOpen && componentPopoverNodeId === node.id),
+  );
+  componentToggle.disabled = saving || conflict;
+}
+
+function renderComponentPopover(node) {
+  if (!componentPopover) return;
+  const def = node?.componentId ? componentById(node.componentId) : null;
+  const locked = saving || conflict || Boolean(node?.locked);
+  if (def) {
+    compMakePane.hidden = true;
+    compInstPane.hidden = false;
+    const keys = overrideKeys(node.componentOverrides);
+    compInstName.textContent = def.name;
+    compInstName.title = def.name;
+    const hasOverrides = keys.length > 0;
+    compInstStatus.textContent = hasOverrides
+      ? `${keys.length} override${keys.length === 1 ? "" : "s"}`
+      : "Synced";
+    compInstStatus.classList.toggle("overridden", hasOverrides);
+    compInstStatus.classList.toggle("synced", !hasOverrides);
+    compInstTags.replaceChildren(
+      ...keys.map((key) => {
+        const tag = document.createElement("span");
+        tag.className = "comp-tag";
+        tag.textContent = key;
+        tag.title = `Overrides ${key}`;
+        return tag;
+      }),
+    );
+    compInstAdd.disabled = locked;
+    compInstAdd.title = `Insert another instance of ${def.name}`;
+    compInstPush.disabled = locked || !hasOverrides;
+    compInstPush.title = hasOverrides
+      ? "Push changes to master and update sibling instances"
+      : "Synced with master — nothing to push";
+    compInstReset.disabled = locked || !hasOverrides;
+    compInstReset.title = hasOverrides
+      ? "Reset overrides to master"
+      : "Already matches master";
+    compInstDetach.disabled = locked;
+    compInstDetach.title = "Detach from component while keeping current look";
+  } else {
+    compInstPane.hidden = true;
+    compMakePane.hidden = false;
+    compMakeInput.disabled = locked;
+    compMakeInput.placeholder = "Component name";
+    compMakeBtn.disabled = locked;
+  }
+}
+
+function syncComponentChrome(node, formatVisible, textMode) {
+  const show =
+    Boolean(node) &&
+    formatVisible &&
+    !textMode &&
+    tool === "select" &&
+    !editor &&
+    componentsSupported();
+  updateComponentToggle(show ? node : null);
+  if (!show) {
+    if (componentPopoverOpen || !componentPopover.hidden) {
+      componentPopoverOpen = false;
+      componentPopoverNodeId = null;
+    }
+    componentPopover.hidden = true;
+    return;
+  }
+  if (componentPopoverOpen && componentPopoverNodeId !== node.id) {
+    componentPopoverOpen = false;
+    componentPopoverNodeId = null;
+  }
+  if (!componentPopoverOpen) {
+    componentPopover.hidden = true;
+    return;
+  }
+  componentPopover.hidden = false;
+  renderComponentPopover(node);
+}
+
+function closeComponentPopover() {
+  if (!componentPopoverOpen && componentPopover.hidden) return;
+  componentPopoverOpen = false;
+  componentPopoverNodeId = null;
+  componentPopover.hidden = true;
+  if (
+    document.activeElement &&
+    componentPopover.contains(document.activeElement)
+  )
+    document.activeElement.blur?.();
+}
+
+function setComponentPopover(open, refocus = false) {
+  const node = componentEligibleNode();
+  const next = Boolean(
+    open &&
+    node &&
+    !saving &&
+    !conflict &&
+    tool === "select" &&
+    !editor &&
+    componentsSupported(),
+  );
+  if (!next && !componentPopoverOpen) {
+    componentPopover.hidden = true;
+    updateComponentToggle(node);
+    return;
+  }
+  if (next) {
+    setPaperMenu(false);
+    setStyleMenu(false);
+    setViewsMenu(false);
+    if (presentOpen) setPresentMenu(false);
+    if (layoutOpen || layoutPreview || layoutPending) setLayoutMenu(false);
+    if (pagesOpen) setPagesMenu(false);
+    if (layersState.open) setLayersPanel(false);
+    if (portsPopoverOpen) setPortsPopover(false);
+    if (linkPagePopoverOpen) setLinkPagePopover(false);
+    if (componentsOpen) setComponentsMenu(false);
+    closeSlash(false);
+    componentPopoverOpen = true;
+    componentPopoverNodeId = node.id;
+    compMakeInput.value = "";
+    compMakeInput.removeAttribute("aria-invalid");
+  } else {
+    componentPopoverOpen = false;
+    componentPopoverNodeId = null;
+  }
+  componentPopover.hidden = !componentPopoverOpen;
+  if (componentPopoverOpen) renderComponentPopover(node);
+  else if (
+    document.activeElement &&
+    componentPopover.contains(document.activeElement)
+  )
+    document.activeElement.blur?.();
+  controls();
+  if (!componentPopoverOpen && refocus) canvas.focus({ preventScroll: true });
+}
+
+function renderComponentsMenu() {
+  if (!componentsWrap) return;
+  const supported = componentsSupported();
+  componentsWrap.hidden = !supported;
+  if (!supported) {
+    componentsOpen = false;
+    componentsMenu.hidden = true;
+    componentsBtn.setAttribute("aria-expanded", "false");
+    componentsBtn.classList.remove("active");
+    componentsList.replaceChildren();
+    return;
+  }
+  const comps = Array.isArray(graph.components) ? graph.components : [];
+  const limit = maxComponents();
+  const locked = saving || conflict || Boolean(drag);
+  componentsCount.textContent = String(comps.length);
+  componentsCount.hidden = comps.length === 0;
+  componentsMenuBadge.textContent = String(comps.length);
+  componentsMenuBadge.title = `${comps.length} / ${limit}`;
+  componentsBtn.classList.toggle("active", componentsOpen || comps.length > 0);
+  componentsBtn.setAttribute("aria-expanded", String(componentsOpen));
+  componentsBtn.disabled = saving || conflict;
+  componentsMenu.hidden = !componentsOpen;
+  const activeNode = selection.size === 1 ? [...selection][0] : null;
+  const canMakeSelected =
+    Boolean(activeNode) &&
+    componentCanMake(activeNode) &&
+    tool === "select" &&
+    !editor;
+  if (componentsMakeSelected) {
+    componentsMakeSelected.hidden = !canMakeSelected || !componentsOpen;
+    componentsMakeSelected.disabled = locked || comps.length >= limit;
+    componentsMakeSelected.title =
+      comps.length >= limit
+        ? "Component limit reached"
+        : `Make ${firstLine(activeNode?.label) || "selection"} a reusable component`;
+  }
+  componentsEmpty.hidden = comps.length > 0;
+  if (
+    renamingComponentId &&
+    !comps.some((def) => def.id === renamingComponentId)
+  )
+    renamingComponentId = null;
+  if (!componentsOpen) {
+    if (componentsList.childElementCount) componentsList.replaceChildren();
+    return;
+  }
+  const focusedRename = document.activeElement?.classList?.contains(
+    "component-rename-input",
+  )
+    ? document.activeElement
+    : null;
+  const renameSelection = focusedRename
+    ? [focusedRename.selectionStart, focusedRename.selectionEnd]
+    : null;
+  const fragment = document.createDocumentFragment();
+  for (const def of comps) {
+    const row = document.createElement("div");
+    row.className = "component-row";
+    row.setAttribute("role", "listitem");
+    row.dataset.componentId = def.id;
+    if (activeNode?.componentId === def.id) row.classList.add("active");
+    if (renamingComponentId === def.id) {
+      const input = document.createElement("input");
+      input.className = "component-rename-input";
+      input.type = "text";
+      input.maxLength = 64;
+      input.value = def.name;
+      input.disabled = locked;
+      input.autocomplete = "off";
+      input.spellcheck = false;
+      input.setAttribute("aria-label", `Rename component ${def.name}`);
+      const commit = () => {
+        if (renameComponent(def.id, input.value)) return;
+        renamingComponentId = null;
+        renderComponentsMenu();
+      };
+      input.onkeydown = (event) => {
+        event.stopPropagation();
+        if (event.key === "Enter") {
+          event.preventDefault();
+          commit();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          renamingComponentId = null;
+          renderComponentsMenu();
+        }
+      };
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.className = "component-act";
+      saveBtn.textContent = "✓";
+      saveBtn.title = "Save name";
+      saveBtn.setAttribute("aria-label", "Save component name");
+      saveBtn.disabled = locked;
+      saveBtn.onclick = commit;
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "component-act";
+      cancelBtn.textContent = "×";
+      cancelBtn.title = "Cancel rename";
+      cancelBtn.setAttribute("aria-label", "Cancel component rename");
+      cancelBtn.disabled = locked;
+      cancelBtn.onclick = () => {
+        renamingComponentId = null;
+        renderComponentsMenu();
+      };
+      row.append(input, saveBtn, cancelBtn);
+    } else {
+      const name = document.createElement("span");
+      name.className = "component-name";
+      name.textContent = def.name;
+      name.title = def.name;
+      const instances = componentInstanceCount(def.id);
+      const count = document.createElement("span");
+      count.className = "component-count";
+      count.textContent = `${instances}×`;
+      count.title = `${instances} instance${instances === 1 ? "" : "s"}`;
+      const add = document.createElement("button");
+      add.type = "button";
+      add.className = "component-add";
+      add.textContent = "+ Add";
+      add.title = `Insert an instance of ${def.name}`;
+      add.setAttribute("aria-label", `Insert instance of ${def.name}`);
+      add.disabled = locked;
+      add.onclick = () => {
+        instantiateComponent(
+          def.id,
+          selection.size === 1 ? [...selection][0] : null,
+        );
+      };
+      const rename = document.createElement("button");
+      rename.type = "button";
+      rename.className = "component-act";
+      rename.textContent = "✎";
+      rename.title = `Rename ${def.name}`;
+      rename.setAttribute("aria-label", `Rename component ${def.name}`);
+      rename.disabled = locked;
+      rename.onclick = () => {
+        renamingComponentId = def.id;
+        renderComponentsMenu();
+        const field = componentsList.querySelector(".component-rename-input");
+        if (field) {
+          field.focus({ preventScroll: true });
+          field.select();
+        }
+      };
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "component-act";
+      remove.textContent = "×";
+      remove.title = `Delete ${def.name}`;
+      remove.setAttribute("aria-label", `Delete component ${def.name}`);
+      remove.disabled = locked;
+      remove.onclick = () => deleteComponent(def.id);
+      row.append(name, count, add, rename, remove);
+    }
+    fragment.append(row);
+  }
+  componentsList.replaceChildren(fragment);
+  if (focusedRename) {
+    const field = componentsList.querySelector(".component-rename-input");
+    if (field) {
+      field.focus({ preventScroll: true });
+      const length = field.value.length;
+      if (renameSelection) {
+        const start = Math.min(renameSelection[0] ?? length, length);
+        const end = Math.min(renameSelection[1] ?? length, length);
+        field.setSelectionRange(start, end);
+      } else field.setSelectionRange(length, length);
+    }
+  }
+}
+
+function setComponentsMenu(open, refocus = false) {
+  const supported = componentsSupported();
+  const next = Boolean(open && supported && !saving && !conflict);
+  if (!next && !componentsOpen) {
+    componentsMenu.hidden = true;
+    componentsBtn.setAttribute("aria-expanded", "false");
+    return;
+  }
+  if (next) {
+    if (layoutOpen || layoutPreview || layoutPending) setLayoutMenu(false);
+    setPaperMenu(false);
+    setStyleMenu(false);
+    setViewsMenu(false);
+    if (presentOpen) setPresentMenu(false);
+    if (pagesOpen) setPagesMenu(false);
+    if (layersState.open) setLayersPanel(false);
+    if (portsPopoverOpen) setPortsPopover(false);
+    if (linkPagePopoverOpen) setLinkPagePopover(false);
+    if (componentPopoverOpen) closeComponentPopover();
+    closeSlash(false);
+  }
+  componentsOpen = next;
+  componentsMenu.hidden = !componentsOpen;
+  componentsBtn.setAttribute("aria-expanded", String(componentsOpen));
+  if (componentsOpen) {
+    renamingComponentId = null;
+    renderComponentsMenu();
+  } else {
+    renamingComponentId = null;
+    renderComponentsMenu();
+    if (
+      document.activeElement &&
+      componentsMenu.contains(document.activeElement)
+    )
+      document.activeElement.blur?.();
+    if (refocus && graph) canvas.focus({ preventScroll: true });
+  }
+}
+
+function componentDraftAppearance(node) {
+  if (node?.appearance) return node.appearance;
+  if (!node?.componentId || node.kind === "text") return undefined;
+  const text = serializeTextStyle(node.textStyle);
+  return {
+    fill: rawFillColor(node),
+    stroke: rawStrokeColor(node),
+    style: rawShapeStyle(node),
+    sketch: Boolean(node.sketch),
+    ...(Object.keys(text).length ? { text } : {}),
+  };
+}
+
 function changes() {
+  syncAllComponentOverrides();
   const added = new Set(graph.nodes);
   const remove_nodes = [];
+  const component_bindings = Object.create(null);
   const positions = Object.create(null),
     kinds = Object.create(null),
     sizes = Object.create(null),
@@ -6642,10 +7978,23 @@ function changes() {
     frame,
     handles,
     linkPage,
+    componentId,
+    componentOverrides,
   } of original) {
     if (!added.delete(n)) {
       remove_nodes.push(n.id);
       continue;
+    }
+    const nextComponentId = n.componentId ?? null;
+    const nextOverrides = normalizeComponentOverrides(n.componentOverrides);
+    if (
+      !n.locked &&
+      ((componentId ?? null) !== nextComponentId ||
+        !sameOverrides(componentOverrides, nextOverrides))
+    ) {
+      component_bindings[n.id] = nextComponentId
+        ? { component_id: nextComponentId, overrides: nextOverrides }
+        : null;
     }
     if (n.x !== x || n.y !== y) positions[n.id] = { x: n.x, y: n.y };
     if (n.kind !== kind) kinds[n.id] = n.kind;
@@ -6681,6 +8030,7 @@ function changes() {
   }
   for (const n of added) {
     if (n.linkPage) link_pages[n.id] = n.linkPage;
+    if (n.componentId && n.kind !== "text") continue;
     if (!sameTextStyle(n.textStyle, defaultTextStyle()))
       text_styles[n.id] = serializeTextStyle(n.textStyle);
   }
@@ -6822,7 +8172,12 @@ function changes() {
   )
     ? { layout_constraints: cloneConstraints(layoutConstraints) }
     : {};
+  const componentEdits = !sameComponentList(graph.components, savedComponents)
+    ? { components: (graph.components ?? []).map(cloneComponentDef) }
+    : {};
   return {
+    ...componentEdits,
+    ...(Object.keys(component_bindings).length ? { component_bindings } : {}),
     ...visualStyle,
     ...paper,
     ...bookmarks,
@@ -6953,6 +8308,7 @@ function rememberEdges() {
   );
 }
 function nodeDraft(n) {
+  const appearance = componentDraftAppearance(n);
   return {
     samples: n.samples,
     ink:
@@ -6967,18 +8323,22 @@ function nodeDraft(n) {
         : undefined,
     id: n.id,
     kind: n.kind,
-    appearance: n.appearance,
+    ...(appearance ? { appearance } : {}),
     position: { x: n.x, y: n.y },
     size: [n.width, n.height],
     text: n.label,
     sketch: normalizeVisualStyle(graph.style) !== "clean" ? false : n.sketch,
     wrap: n.wrap,
     ...(n.kind === "Boundary" ? { frame: cloneFrame(n.frame) } : {}),
+    component_id: n.componentId ?? null,
+    component_overrides: normalizeComponentOverrides(n.componentOverrides),
   };
 }
 
 function dirty(edits) {
   return (
+    !sameComponentList(graph.components, savedComponents) ||
+    Object.keys(edits.component_bindings ?? {}).length > 0 ||
     Object.values(edits).some((group) =>
       Array.isArray(group)
         ? group.length > 0
@@ -7115,6 +8475,9 @@ function openSlash() {
   setViewsMenu(false);
   if (pagesOpen) setPagesMenu(false);
   if (linkPagePopoverOpen) setLinkPagePopover(false);
+  closeComponentPopover();
+  if (componentsOpen) setComponentsMenu(false);
+  if (portsPopoverOpen) setPortsPopover(false);
   if (tool !== "select") chooseTool("select");
   clearEdge();
   controls();
@@ -8821,6 +10184,9 @@ function setLayoutMenu(open) {
   if (pagesOpen) setPagesMenu(false);
   if (linkPagePopoverOpen) setLinkPagePopover(false);
   if (layersState.open) setLayersPanel(false);
+  if (portsPopoverOpen) setPortsPopover(false);
+  closeComponentPopover();
+  if (componentsOpen) setComponentsMenu(false);
   closeSlash(false);
   layoutOpen = true;
   layoutMenu.hidden = false;
@@ -9890,10 +11256,32 @@ function showStyle() {
     !portsEligible &&
     linkEligible &&
     !textMode;
+  const componentSelected =
+    formatVisible &&
+    Boolean(single) &&
+    !single.locked &&
+    !single.hidden &&
+    !single.userHidden &&
+    (Boolean(single.componentEditable) ||
+      Boolean(single.componentId && componentById(single.componentId)));
+  const componentOnly =
+    componentSelected &&
+    !frameMode &&
+    !shapeMode &&
+    !textEligible &&
+    !portsEligible &&
+    !linkEligible &&
+    !textMode;
   format.classList.toggle("frame-mode", frameMode);
   format.classList.toggle("text-mode", textMode);
   format.classList.toggle("ports-only", portsOnly);
   format.classList.toggle("link-only", linkOnly);
+  format.classList.toggle("component-only", componentOnly);
+  syncComponentChrome(
+    componentSelected && selection.size === 1 ? componentEligibleNode() : null,
+    formatVisible,
+    textMode,
+  );
 
   textToggle.hidden = !textEligible || brushing;
   textToggle.setAttribute("aria-expanded", String(textMode));
@@ -10326,6 +11714,12 @@ function scoreNodeToken(token, fields) {
   if (fields.title.includes(token)) return 65;
   if (fields.tech && fields.tech.startsWith(token)) return 60;
   if (fields.body && fields.body.startsWith(token)) return 60;
+  if (fields.component) {
+    if (fields.component === token) return 70;
+    if (fields.component.startsWith(token)) return 58;
+    if (wordPrefix(fields.component, token)) return 52;
+    if (fields.component.includes(token)) return 44;
+  }
   if (fields.tech && fields.tech.includes(token)) return 50;
   if (fields.body && fields.body.includes(token)) return 50;
   if (fields.terms.includes(token)) return 48;
@@ -10411,6 +11805,16 @@ function runSearchQuery(raw) {
     const extraTerms = [];
     if (node.collapsed) extraTerms.push("collapsed");
     else if (kind === "Boundary") extraTerms.push("expanded");
+    const componentDef = node.componentId
+      ? componentById(node.componentId)
+      : null;
+    const componentName = node.componentName || componentDef?.name || "";
+    if (node.componentId || componentDef) {
+      extraTerms.push("component", "instance");
+      if (componentName) extraTerms.push(componentName);
+    }
+    if (overrideKeys(node.componentOverrides).length)
+      extraTerms.push("override");
     const terms = [...info.terms, kind, badge, ...extraTerms]
       .map((term) => String(term).toLowerCase())
       .filter(Boolean);
@@ -10424,6 +11828,7 @@ function runSearchQuery(raw) {
       terms: uniqueTerms,
       kindAll: uniqueTerms.join(" "),
       parents: ancestors.map((item) => item.title.toLowerCase()).join(" "),
+      component: String(componentName).toLowerCase(),
       id: String(node.id ?? "").toLowerCase(),
     };
     let score = 0;
@@ -11191,6 +12596,9 @@ function openSearch() {
   setViewsMenu(false);
   if (pagesOpen) setPagesMenu(false);
   if (linkPagePopoverOpen) setLinkPagePopover(false);
+  closeComponentPopover();
+  if (componentsOpen) setComponentsMenu(false);
+  if (portsPopoverOpen) setPortsPopover(false);
   if (slashState) closeSlash(false);
   searchState.open = true;
   const bar = $("search-bar");
@@ -11267,6 +12675,16 @@ function controls(message) {
     !selectedShape.locked &&
     !selectedShape.hidden &&
     Boolean(selectedShape.textEditable);
+  const componentSelected =
+    componentsSupported() &&
+    selection.size === 1 &&
+    Boolean(selectedShape) &&
+    !selectedShape.locked &&
+    !selectedShape.hidden &&
+    !selectedShape.userHidden &&
+    (Boolean(selectedShape.componentEditable) ||
+      (Boolean(selectedShape.componentId) &&
+        Boolean(componentById(selectedShape.componentId))));
   $("format").hidden =
     !!editor ||
     !!drag?.probe ||
@@ -11274,7 +12692,8 @@ function controls(message) {
       !frameSelected &&
       !portsSelected &&
       !linkSelected &&
-      !textSelected) ||
+      !textSelected &&
+      !componentSelected) ||
     lockedSelected ||
     tool !== "select";
   showStyle();
@@ -11286,6 +12705,7 @@ function controls(message) {
   renderViews();
   renderPresentMenu();
   renderPagesMenu();
+  renderComponentsMenu();
   renderBreadcrumbs();
   renderMinimap();
   renderLayers();
@@ -11617,6 +13037,29 @@ function restore(from, to) {
   picking?.abort();
   picking = null;
   const group = from.pop();
+  if (
+    Array.isArray(group.components) &&
+    Array.isArray(group.componentNodeStates)
+  ) {
+    clearEdge();
+    const ids = group.componentNodeStates
+      .map((state) => state.id)
+      .filter((id) => graph.nodes.some((node) => node.id === id));
+    to.push(snapshotComponentNodes(ids));
+    graph.components = group.components.map(cloneComponentDef);
+    for (const saved of group.componentNodeStates) {
+      const node = graph.nodes.find((item) => item.id === saved.id);
+      if (!node) continue;
+      restoreComponentNodeState(node, saved);
+    }
+    syncAllComponentOverrides();
+    showGrips();
+    renderMinimap();
+    controls();
+    preview();
+    syncSearchAfterChange();
+    return;
+  }
   if (group.portsEdit) {
     clearEdge();
     const edit = group.portsEdit;
@@ -11929,6 +13372,7 @@ function restore(from, to) {
         ...(textStyle ? { textStyle: cloneTextStyle(textStyle) } : {}),
         ...(frame ? { frame: cloneFrame(frame) } : {}),
       });
+    for (const { n } of group) syncNodeDom(n);
     move(group, 0, 0);
   }
   controls();
@@ -11936,7 +13380,9 @@ function restore(from, to) {
 }
 
 function syncSavedBaselines(result) {
+  syncAllComponentOverrides();
   original = snapshot(graph.nodes);
+  savedComponents = (graph.components ?? []).map(cloneComponentDef);
   savedLayoutConstraints = cloneConstraints(layoutConstraints);
   graph.layout_constraints = cloneConstraints(layoutConstraints);
   const current = rememberEdges();
@@ -12237,7 +13683,7 @@ canvas.onpointerdown = (e) => {
   editor?.blur();
   if (
     e.target.closest(
-      "#format,#tools,#route,#exit-focus,#exit-present,#presenter-bar,#slash-palette,#minimap-wrap,#search-bar,#layers-panel,#ports-popover,#link-page-popover,#breadcrumbs-bar,#pages-menu,#link-badges,.page-link-badge",
+      "#format,#tools,#route,#exit-focus,#exit-present,#presenter-bar,#slash-palette,#minimap-wrap,#search-bar,#layers-panel,#ports-popover,#link-page-popover,#component-popover,#breadcrumbs-bar,#pages-menu,#link-badges,.page-link-badge",
     )
   )
     return;
@@ -12797,7 +14243,8 @@ canvas.onpointercancel = canvas.onlostpointercapture = (e) => {
 canvas.addEventListener(
   "wheel",
   (e) => {
-    if (editor || e.target.closest?.("#ports-popover")) return;
+    if (editor || e.target.closest?.("#ports-popover, #component-popover"))
+      return;
     e.preventDefault();
     if (!drag)
       scale(
@@ -12922,6 +14369,25 @@ document.onkeydown = (e) => {
     }
     return;
   }
+  if (e.target.closest?.("#component-popover")) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setComponentPopover(false, true);
+    }
+    return;
+  }
+  if (e.target.closest?.("#components-menu")) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (renamingComponentId) {
+        renamingComponentId = null;
+        renderComponentsMenu();
+      } else {
+        setComponentsMenu(false, true);
+      }
+    }
+    return;
+  }
   if (e.target.closest?.("#pages-menu")) {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -13030,6 +14496,21 @@ document.onkeydown = (e) => {
     !typingEarly &&
     !focus.on &&
     !editor &&
+    (e.code === "KeyK" || e.key.toLowerCase() === "k")
+  ) {
+    e.preventDefault();
+    setComponentsMenu(!componentsOpen);
+    return;
+  }
+  if (
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    e.shiftKey &&
+    !e.repeat &&
+    !typingEarly &&
+    !focus.on &&
+    !editor &&
     graph?.board === "architecture" &&
     !saving &&
     (e.code === "KeyA" || e.key.toLowerCase() === "a")
@@ -13076,6 +14557,8 @@ document.onkeydown = (e) => {
     !layoutPending &&
     !portsPopoverOpen &&
     !linkPagePopoverOpen &&
+    !componentPopoverOpen &&
+    !componentsOpen &&
     !searchState.open &&
     !slashState &&
     !drag
@@ -13133,6 +14616,16 @@ document.onkeydown = (e) => {
     if (linkPagePopoverOpen) {
       e.preventDefault();
       setLinkPagePopover(false, true);
+      return;
+    }
+    if (componentPopoverOpen) {
+      e.preventDefault();
+      setComponentPopover(false, true);
+      return;
+    }
+    if (componentsOpen) {
+      e.preventDefault();
+      setComponentsMenu(false, true);
       return;
     }
     if (pagesOpen) {
@@ -13304,7 +14797,7 @@ document.onkeydown = (e) => {
       setStyleMenu(false);
     const inChrome = Boolean(
       e.target.closest?.(
-        "input, textarea, [contenteditable], [role='menu'], [role='dialog'], #present-menu, #style-menu, #views-menu, #pages-menu, #paper-menu, #layout-menu, #ports-popover, #link-page-popover, #search-bar, #layers-panel, #slash-palette, #presenter-bar",
+        "input, textarea, [contenteditable], [role='menu'], [role='dialog'], #present-menu, #style-menu, #views-menu, #pages-menu, #paper-menu, #layout-menu, #ports-popover, #link-page-popover, #component-popover, #components-menu, #search-bar, #layers-panel, #slash-palette, #presenter-bar",
       ),
     );
     if (
@@ -13554,6 +15047,66 @@ linkPageCreate.onclick = () => {
   if (!node) return;
   createLinkedPageForNode(node);
 };
+componentsBtn.onclick = () => setComponentsMenu(!componentsOpen);
+componentsMakeSelected.onclick = () => {
+  const node = selection.size === 1 ? [...selection][0] : null;
+  if (!node) return;
+  makeComponentFromNode(node, "");
+};
+componentToggle.onclick = () => {
+  if (!componentEligibleNode()) return;
+  setComponentPopover(!componentPopoverOpen);
+};
+componentPopoverClose.onclick = () => setComponentPopover(false, true);
+compMakeForm.onsubmit = (e) => {
+  e.preventDefault();
+  const node = componentEligibleNode();
+  if (!node) return;
+  if (node.componentId) {
+    compMakeInput.value = "";
+    return;
+  }
+  const id = makeComponentFromNode(node, compMakeInput.value);
+  if (id) {
+    compMakeInput.value = "";
+    compMakeInput.removeAttribute("aria-invalid");
+    if (
+      document.activeElement &&
+      componentPopover.contains(document.activeElement)
+    )
+      document.activeElement.blur?.();
+  } else {
+    compMakeInput.setAttribute("aria-invalid", "true");
+  }
+};
+compMakeInput.oninput = () => compMakeInput.removeAttribute("aria-invalid");
+compMakeInput.onkeydown = (e) => {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+    setComponentPopover(false, true);
+  }
+};
+compInstAdd.onclick = () => {
+  const node = selection.size === 1 ? [...selection][0] : null;
+  if (!node?.componentId) return;
+  instantiateComponent(node.componentId, node);
+};
+compInstPush.onclick = () => {
+  const node = selection.size === 1 ? [...selection][0] : null;
+  if (!node) return;
+  pushInstanceToMaster(node);
+};
+compInstReset.onclick = () => {
+  const node = selection.size === 1 ? [...selection][0] : null;
+  if (!node) return;
+  resetInstanceOverrides(node);
+};
+compInstDetach.onclick = () => {
+  const node = selection.size === 1 ? [...selection][0] : null;
+  if (!node) return;
+  detachComponentInstance(node);
+};
 navBack.onclick = () => navigateBack();
 navForward.onclick = () => navigateForward();
 layersBtn.onclick = () => toggleLayers();
@@ -13634,6 +15187,13 @@ document.addEventListener("pointerdown", (e) => {
     !e.target.closest?.("#link-page-popover, #link-page-toggle")
   )
     setLinkPagePopover(false);
+  if (
+    componentPopoverOpen &&
+    !e.target.closest?.("#component-popover, #component-toggle")
+  )
+    setComponentPopover(false);
+  if (componentsOpen && !e.target.closest?.("#components-wrap"))
+    setComponentsMenu(false);
   if (slashState && !e.target.closest?.("#slash-palette")) closeSlash(false);
   if (
     (layoutOpen || layoutPreview || layoutPending) &&
@@ -13869,6 +15429,16 @@ function mountScene(data, opts = {}) {
   linkPagePopoverOpen = false;
   linkPagePopoverNodeId = null;
   linkPagePopover.hidden = true;
+  componentPopoverOpen = false;
+  componentPopoverNodeId = null;
+  componentPopover.hidden = true;
+  compMakeInput.value = "";
+  compMakeInput.removeAttribute("aria-invalid");
+  componentsOpen = false;
+  componentsMenu.hidden = true;
+  componentsBtn.setAttribute("aria-expanded", "false");
+  componentsBtn.classList.remove("active");
+  renamingComponentId = null;
   portsPopoverOpen = false;
   portsPopoverNodeId = null;
   resetPortEdit();
@@ -13937,7 +15507,7 @@ function mountScene(data, opts = {}) {
   if (
     document.activeElement &&
     document.activeElement.closest?.(
-      "#search-bar, #layers-panel, #views-menu, #pages-menu, #present-menu, #presenter-bar, #exit-present, #ports-popover, #link-page-popover, #style-wrap, #paper-wrap, #layout-wrap",
+      "#search-bar, #layers-panel, #views-menu, #pages-menu, #present-menu, #presenter-bar, #exit-present, #ports-popover, #link-page-popover, #component-popover, #components-wrap, #style-wrap, #paper-wrap, #layout-wrap",
     )
   )
     document.activeElement.blur?.();
@@ -13947,6 +15517,14 @@ function mountScene(data, opts = {}) {
   $("lines").removeAttribute("src");
 
   graph = data;
+  graph.components = Array.isArray(graph.components)
+    ? graph.components.map(cloneComponentDef)
+    : [];
+  const maxComponentsValue = Number(graph.maxComponents);
+  graph.maxComponents =
+    Number.isFinite(maxComponentsValue) && maxComponentsValue > 0
+      ? Math.floor(maxComponentsValue)
+      : 64;
   if (!Array.isArray(graph.cardinalities))
     graph.cardinalities = CARDINALITY_CYCLE;
   for (const node of graph.nodes ?? []) {
@@ -13957,6 +15535,8 @@ function mountScene(data, opts = {}) {
     if (node.locked) node._wasLockedLoad = true;
     ensureUnlockedMetadata(node);
   }
+  syncAllComponentOverrides();
+  savedComponents = (graph.components ?? []).map(cloneComponentDef);
   graph.layout_constraints = cloneConstraints(graph.layout_constraints ?? []);
   layoutConstraints = cloneConstraints(graph.layout_constraints);
   savedLayoutConstraints = cloneConstraints(graph.layout_constraints);
@@ -14056,5 +15636,8 @@ try {
   layersBtn.hidden = true;
   layersPanel.hidden = true;
   layoutWrap.hidden = true;
+  componentsWrap.hidden = true;
+  componentsMenu.hidden = true;
+  componentPopover.hidden = true;
   status(e.message);
 }

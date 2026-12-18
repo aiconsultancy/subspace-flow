@@ -111,6 +111,8 @@ impl Architecture {
         self.renaming_bookmark = None;
         self.pages_open = false;
         self.renaming_page = None;
+        self.components_open = false;
+        self.component_renaming = None;
         if self.find_open {
             if let Some(w) = window.as_deref_mut() {
                 self.close_find(w, cx);
@@ -241,6 +243,7 @@ impl Architecture {
         let expanded_trunks = graph.expanded_trunks;
         let layout_constraints = graph.layout_constraints;
         let presentation_frames = graph.presentation_frames;
+        let components = graph.components;
         let viewport = graph.viewport;
         let nodes = graph.nodes;
         let edges = graph.edges;
@@ -254,6 +257,7 @@ impl Architecture {
             state.set_expanded_trunks(expanded_trunks);
             state.set_layout_constraints(layout_constraints);
             state.presentation_frames = presentation_frames;
+            state.set_components(components);
             if let Some(history) = history {
                 state.restore_page_history(history);
             }
@@ -553,6 +557,8 @@ impl Architecture {
         }
         self.views_open = false;
         self.renaming_bookmark = None;
+        self.components_open = false;
+        self.component_renaming = None;
         self.present_open = false;
         self.editing_slide_id = None;
         self.slash = None;

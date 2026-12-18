@@ -93,6 +93,8 @@ impl Architecture {
         self.renaming_bookmark = None;
         self.pages_open = false;
         self.renaming_page = None;
+        self.components_open = false;
+        self.component_renaming = None;
         self.layers_open = false;
         self.layers_needs_focus = false;
         if self.find_open {
@@ -430,6 +432,8 @@ impl Architecture {
         w: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        self.components_open = false;
+        self.component_renaming = None;
         let count = self.core.state.read(cx).presentation_frames.len();
         if count == 0 {
             self.present_open = true;

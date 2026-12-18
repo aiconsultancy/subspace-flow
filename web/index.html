@@ -541,6 +541,31 @@
       >
         Link
       </button>
+      <button
+        type="button"
+        id="component-toggle"
+        hidden
+        aria-expanded="false"
+        aria-controls="component-popover"
+        title="Component (Shift+K)"
+      >
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 14 14"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <path
+            d="M7 1.25 12.75 7 7 12.75 1.25 7Z"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <span id="component-toggle-label">Component</span>
+      </button>
       <div id="frame-controls" hidden>
         <button
           id="frame-mode-toggle"
@@ -699,6 +724,47 @@
         <button type="button" id="link-page-open" hidden>Open page ↗</button>
       </div>
     </section>
+    <div id="component-popover" role="dialog" aria-label="Component" hidden>
+      <div class="popover-head">
+        <span class="popover-title">Component</span>
+        <button
+          type="button"
+          id="component-popover-close"
+          class="icon-close"
+          aria-label="Close"
+        >
+          ×
+        </button>
+      </div>
+      <div id="comp-make-pane">
+        <form id="comp-make-form">
+          <input
+            id="comp-make-input"
+            type="text"
+            maxlength="64"
+            placeholder="Component name"
+            aria-label="Component name"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button type="submit" id="comp-make-btn">Make component</button>
+        </form>
+      </div>
+      <div id="comp-inst-pane" hidden>
+        <div class="comp-inst-head">
+          <span class="comp-diamond" aria-hidden="true">◆</span>
+          <strong id="comp-inst-name"></strong>
+          <span id="comp-inst-status" class="comp-status"></span>
+        </div>
+        <div id="comp-inst-tags" class="comp-tags"></div>
+        <div class="comp-inst-actions">
+          <button type="button" id="comp-inst-add">+ Instance</button>
+          <button type="button" id="comp-inst-push">Push to master</button>
+          <button type="button" id="comp-inst-reset">Reset</button>
+          <button type="button" id="comp-inst-detach">Detach</button>
+        </div>
+      </div>
+    </div>
     <div id="minimap-wrap" hidden>
       <button
         id="minimap-toggle"
@@ -1127,6 +1193,52 @@
           <button type="button" id="layout-cancel">Cancel</button>
           <button type="button" id="layout-apply" disabled>Apply</button>
         </div>
+      </div>
+    </div>
+    <div id="components-wrap" hidden>
+      <button
+        type="button"
+        id="components-btn"
+        aria-haspopup="dialog"
+        aria-expanded="false"
+        aria-controls="components-menu"
+        title="Components (Shift+K)"
+      >
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 14 14"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <path
+            d="M7 1.25 12.75 7 7 12.75 1.25 7Z"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <span class="components-label">Components</span>
+        <span id="components-count" class="count" hidden>0</span>
+      </button>
+      <div
+        id="components-menu"
+        role="dialog"
+        aria-label="Components library"
+        hidden
+      >
+        <div class="components-head">
+          <span>Components</span>
+          <span id="components-menu-badge" class="components-badge">0</span>
+        </div>
+        <button type="button" id="components-make-selected" hidden>
+          + Make from selection
+        </button>
+        <div id="components-list"></div>
+        <p id="components-empty" class="components-empty" hidden>
+          Select any shape or card to save it as a reusable component.
+        </p>
       </div>
     </div>
     <span id="status" role="status">Loading diagram…</span>

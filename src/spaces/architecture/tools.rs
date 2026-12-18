@@ -400,6 +400,8 @@ impl Architecture {
         if tool != "select" {
             self.views_open = false;
             self.renaming_bookmark = None;
+            self.components_open = false;
+            self.component_renaming = None;
         }
         self.pause = Default::default();
         self.branch = None;

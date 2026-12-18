@@ -31,7 +31,7 @@ fn bookmark_icon_button(
 
 impl Architecture {
     pub(super) fn views_hud(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.presenting || (self.focus && !self.views_open) {
+        if self.presenting || (self.focus && !self.views_open && !self.components_open) {
             return None;
         }
         let t = flow_tokens(cx);
@@ -370,6 +370,64 @@ impl Architecture {
                         .child("Layout"),
                 );
 
+            let components_open = self.components_open;
+            let component_count = state.components.len();
+            let components_label = if component_count > 0 {
+                format!("Components · {component_count}")
+            } else {
+                "Components".to_owned()
+            };
+            let components_hover = if components_open {
+                t.button_on
+            } else {
+                t.button_hover
+            };
+            let components_border = if components_open { t.accent } else { t.line };
+            let components_icon = if components_open {
+                rgb(0x7c3aed)
+            } else {
+                rgb(0x8b5cf6)
+            };
+            let components = h_flex()
+                .id("draw-components")
+                .role(Role::Button)
+                .aria_label("Reusable components · ⇧K")
+                .occlude()
+                .h(px(32.))
+                .px(px(10.))
+                .items_center()
+                .gap(px(6.))
+                .flex_shrink_0()
+                .rounded_lg()
+                .border_1()
+                .border_color(components_border)
+                .bg(if components_open {
+                    t.button_on
+                } else {
+                    t.surface
+                })
+                .shadow_md()
+                .cursor_pointer()
+                .hover(move |el| el.bg(components_hover))
+                .tooltip(move |w, cx| Tooltip::new("Reusable components · ⇧K").build(w, cx))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.toggle_components(w, cx)))
+                .child(
+                    Icon::new(IconName::Diamond)
+                        .size(px(13.))
+                        .text_color(components_icon),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.fg_strong)
+                        .child(components_label),
+                );
+
             hud = hud.child(
                 h_flex()
                     .gap_2()
@@ -381,6 +439,7 @@ impl Architecture {
                     .child(present)
                     .child(layers)
                     .child(layout)
+                    .child(components)
                     .child(detail),
             );
         }
@@ -629,6 +688,9 @@ impl Architecture {
         if let Some(present) = self.present_popover(cx) {
             hud = hud.child(present);
         }
+        if let Some(components) = self.components_popover(cx) {
+            hud = hud.child(components);
+        }
         Some(hud.into_any_element())
     }
 
@@ -644,6 +706,8 @@ impl Architecture {
         self.renaming_bookmark = None;
         self.pages_open = false;
         self.renaming_page = None;
+        self.components_open = false;
+        self.component_renaming = None;
         self.present_open = false;
         self.editing_slide_id = None;
         self.slash = None;
