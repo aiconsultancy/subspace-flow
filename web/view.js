@@ -286,6 +286,15 @@ const slashPalette = $("slash-palette"),
   slashInput = $("slash-input"),
   slashList = $("slash-list"),
   slashAnchor = $("slash-anchor");
+const radialMenu = $("radial-menu"),
+  radialRing = radialMenu?.querySelector(".radial-ring"),
+  radialSpokes = $("radial-spokes"),
+  radialRay = $("radial-ray"),
+  radialTip = $("radial-tip"),
+  radialHub = $("radial-hub"),
+  radialHubTitle = $("radial-hub-title"),
+  radialHubHint = $("radial-hub-hint"),
+  radialItemsEl = $("radial-items");
 const layersBtn = $("layers-btn"),
   layersPanel = $("layers-panel"),
   layersList = $("layers-list"),
@@ -315,6 +324,9 @@ const layerOrderButtons = {
   front: $("layer-front"),
 };
 let slashState = null;
+let radialState = null;
+let radialPointerAt = 0;
+let radialDragListeners = null;
 let lastPointer = null;
 const defaultSlashShapes = [
   {
@@ -370,6 +382,186 @@ const defaultSlashShapes = [
     keywords: "frame boundary group container section box panel reflow",
   },
 ];
+const DEFAULT_RADIAL_CATALOG = {
+  deadZonePx: 24,
+  radiusPx: 88,
+  shortcut: "Shift+R",
+  contexts: {
+    canvas: [
+      {
+        dir: "north",
+        digit: "1",
+        id: "add-rectangle",
+        label: "Rectangle",
+        danger: false,
+      },
+      {
+        dir: "north-east",
+        digit: "2",
+        id: "add-diamond",
+        label: "Diamond",
+        danger: false,
+      },
+      { dir: "east", digit: "3", id: "add-note", label: "Note", danger: false },
+      {
+        dir: "south-east",
+        digit: "4",
+        id: "add-frame",
+        label: "Frame",
+        danger: false,
+      },
+      {
+        dir: "south",
+        digit: "5",
+        id: "fit-view",
+        label: "Fit view",
+        danger: false,
+      },
+      {
+        dir: "west",
+        digit: "7",
+        id: "open-layout",
+        label: "Layout",
+        danger: false,
+      },
+    ],
+    node: [
+      {
+        dir: "north",
+        digit: "1",
+        id: "edit-label",
+        label: "Label",
+        danger: false,
+      },
+      {
+        dir: "north-east",
+        digit: "2",
+        id: "duplicate",
+        label: "Duplicate",
+        danger: false,
+      },
+      {
+        dir: "east",
+        digit: "3",
+        id: "branch-right",
+        label: "Branch",
+        danger: false,
+      },
+      {
+        dir: "south-east",
+        digit: "4",
+        id: "cycle-shape",
+        label: "Next shape",
+        danger: false,
+      },
+      { dir: "south", digit: "5", id: "delete", label: "Delete", danger: true },
+      {
+        dir: "south-west",
+        digit: "6",
+        id: "toggle-lock",
+        label: "Lock",
+        danger: false,
+      },
+      {
+        dir: "west",
+        digit: "7",
+        id: "toggle-pin",
+        label: "Pin",
+        danger: false,
+      },
+      {
+        dir: "north-west",
+        digit: "8",
+        id: "copy-style",
+        label: "Copy style",
+        danger: false,
+      },
+    ],
+    multi: [
+      {
+        dir: "north",
+        digit: "1",
+        id: "align-row",
+        label: "Align row",
+        danger: false,
+      },
+      {
+        dir: "north-east",
+        digit: "2",
+        id: "align-left",
+        label: "Align left",
+        danger: false,
+      },
+      {
+        dir: "east",
+        digit: "3",
+        id: "duplicate",
+        label: "Duplicate",
+        danger: false,
+      },
+      { dir: "south", digit: "5", id: "delete", label: "Delete", danger: true },
+      {
+        dir: "south-west",
+        digit: "6",
+        id: "toggle-lock",
+        label: "Lock",
+        danger: false,
+      },
+      {
+        dir: "west",
+        digit: "7",
+        id: "toggle-pin",
+        label: "Pin",
+        danger: false,
+      },
+    ],
+    edge: [
+      {
+        dir: "north",
+        digit: "1",
+        id: "edit-label",
+        label: "Label",
+        danger: false,
+      },
+      {
+        dir: "north-east",
+        digit: "2",
+        id: "add-label",
+        label: "+ Label",
+        danger: false,
+      },
+      {
+        dir: "east",
+        digit: "3",
+        id: "cycle-route",
+        label: "Route",
+        danger: false,
+      },
+      { dir: "south", digit: "5", id: "delete", label: "Delete", danger: true },
+      {
+        dir: "south-west",
+        digit: "6",
+        id: "toggle-dashed",
+        label: "Dashed",
+        danger: false,
+      },
+      {
+        dir: "west",
+        digit: "7",
+        id: "toggle-bend",
+        label: "+ Bend",
+        danger: false,
+      },
+      {
+        dir: "north-west",
+        digit: "8",
+        id: "reverse-edge",
+        label: "Reverse",
+        danger: false,
+      },
+    ],
+  },
+};
 const DEFAULT_LAYOUT_PRESETS = [
   {
     id: "hierarchical",
@@ -1451,6 +1643,7 @@ function applyGrid() {
   canvas.dataset.paperTone = paper.tone;
   canvas.dataset.visualStyle = normalizeVisualStyle(graph?.style);
   document.body.dataset.darkCanvas = resolved.darkSurface ? "1" : "0";
+  document.body.classList.toggle("canvas-dark", Boolean(resolved.darkSurface));
   if (resolved.pattern === "plain") {
     canvas.style.backgroundImage = "none";
     canvas.style.backgroundSize = "";
@@ -10287,35 +10480,56 @@ canvas.oncontextmenu = (e) => {
   if (historyScrub || historyPending) return;
   const side = e.target.dataset.connect;
   const source = branchSource();
-  if (!side || !source || drag || saving || conflict || editor) return;
-  e.preventDefault();
-  picker.replaceChildren();
-  const heading = document.createElement("strong");
-  heading.textContent = {
-    n: "Add above",
-    s: "Add below",
-    w: "Add to the left",
-    e: "Add to the right",
-  }[side];
-  picker.append(heading);
-  for (const kind of graph.shapeCycle) {
-    const toolButton = tools.find((b) => b.dataset.tool === kind);
-    const item = document.createElement("button");
-    item.setAttribute("role", "menuitem");
-    item.append(
-      toolButton.querySelector("svg").cloneNode(true),
-      toolButton.getAttribute("aria-label"),
-    );
-    item.onclick = () => {
-      picker.hidePopover();
-      branch(directions[side], kind);
-    };
-    picker.append(item);
+  if (side && source && !drag && !saving && !conflict && !editor) {
+    e.preventDefault();
+    picker.replaceChildren();
+    const heading = document.createElement("strong");
+    heading.textContent = {
+      n: "Add above",
+      s: "Add below",
+      w: "Add to the left",
+      e: "Add to the right",
+    }[side];
+    picker.append(heading);
+    for (const kind of graph.shapeCycle) {
+      const toolButton = tools.find((b) => b.dataset.tool === kind);
+      const item = document.createElement("button");
+      item.setAttribute("role", "menuitem");
+      item.append(
+        toolButton.querySelector("svg").cloneNode(true),
+        toolButton.getAttribute("aria-label"),
+      );
+      item.onclick = () => {
+        picker.hidePopover();
+        branch(directions[side], kind);
+      };
+      picker.append(item);
+    }
+    picker.showPopover();
+    picker.style.left = `${Math.max(8, Math.min(e.clientX + 8, innerWidth - picker.offsetWidth - 8))}px`;
+    picker.style.top = `${Math.max(8, Math.min(e.clientY - 26, innerHeight - picker.offsetHeight - 8))}px`;
+    picker.querySelector("button").focus({ preventScroll: true });
+    return;
   }
-  picker.showPopover();
-  picker.style.left = `${Math.max(8, Math.min(e.clientX + 8, innerWidth - picker.offsetWidth - 8))}px`;
-  picker.style.top = `${Math.max(8, Math.min(e.clientY - 26, innerHeight - picker.offsetHeight - 8))}px`;
-  picker.querySelector("button").focus({ preventScroll: true });
+  if (side) return;
+  if (
+    !graph?.shapes ||
+    saving ||
+    conflict ||
+    editor ||
+    drag ||
+    presentState.active
+  )
+    return;
+  e.preventDefault();
+  if (radialState || performance.now() - radialPointerAt < 600) return;
+  if (
+    e.target.closest?.(
+      "#radial-menu, #format, #tools, #route, #slash-palette, #minimap-wrap, #search-bar, #layers-panel, #ports-popover, #link-page-popover, #component-popover, #role-popover, #breadcrumbs-bar, #pages-menu, #link-badges, .page-link-badge, #grips, #bends, #edge-labels, #trunks",
+    )
+  )
+    return;
+  openRadialFromSelection();
 };
 picker.onkeydown = (e) => {
   e.stopPropagation();
@@ -10331,6 +10545,1486 @@ picker.onkeydown = (e) => {
   } else return;
   e.preventDefault();
 };
+const RADIAL_DIRS = [
+  "north",
+  "north-east",
+  "east",
+  "south-east",
+  "south",
+  "south-west",
+  "west",
+  "north-west",
+];
+const RADIAL_ANGLES = {
+  north: -Math.PI / 2,
+  "north-east": -Math.PI / 4,
+  east: 0,
+  "south-east": Math.PI / 4,
+  south: Math.PI / 2,
+  "south-west": (3 * Math.PI) / 4,
+  west: Math.PI,
+  "north-west": (-3 * Math.PI) / 4,
+};
+const RADIAL_COS_67_5 = 0.38268343;
+const C4_CARD_KINDS = new Set([
+  "Person",
+  "Person_Ext",
+  "System",
+  "System_Ext",
+  "SystemDb",
+  "SystemQueue",
+  "Container",
+  "ContainerDb",
+  "ContainerQueue",
+  "Component",
+  "ComponentDb",
+  "ComponentQueue",
+]);
+
+function radialCatalog() {
+  const raw =
+    graph?.radial && typeof graph.radial === "object" ? graph.radial : null;
+  if (!raw) return DEFAULT_RADIAL_CATALOG;
+  const deadZonePx = Number(raw.deadZonePx);
+  const radiusPx = Number(raw.radiusPx);
+  return {
+    deadZonePx: Number.isFinite(deadZonePx)
+      ? deadZonePx
+      : DEFAULT_RADIAL_CATALOG.deadZonePx,
+    radiusPx: Number.isFinite(radiusPx)
+      ? radiusPx
+      : DEFAULT_RADIAL_CATALOG.radiusPx,
+    shortcut:
+      typeof raw.shortcut === "string"
+        ? raw.shortcut
+        : DEFAULT_RADIAL_CATALOG.shortcut,
+    contexts:
+      raw.contexts && typeof raw.contexts === "object"
+        ? raw.contexts
+        : DEFAULT_RADIAL_CATALOG.contexts,
+  };
+}
+
+function narrowRadialViewport(width = null) {
+  const w =
+    Number.isFinite(width) && width > 0
+      ? width
+      : (canvas?.clientWidth ?? window.innerWidth);
+  return (
+    Boolean(window.matchMedia?.("(max-width: 420px)")?.matches) || w <= 420
+  );
+}
+
+function radialRadius() {
+  if (narrowRadialViewport()) return 72;
+  const radius = Number(radialCatalog().radiusPx);
+  return Number.isFinite(radius) && radius > 0 ? radius : 88;
+}
+
+function radialDeadZone() {
+  const zone = Number(radialCatalog().deadZonePx);
+  return Number.isFinite(zone) ? Math.max(0, zone) : 24;
+}
+
+function radialUnit(dir) {
+  const angle = RADIAL_ANGLES[dir] ?? 0;
+  return { x: Math.cos(angle), y: Math.sin(angle) };
+}
+
+function radialItemsFor(context) {
+  const catalog = radialCatalog();
+  const source =
+    catalog.contexts?.[context] ??
+    DEFAULT_RADIAL_CATALOG.contexts[context] ??
+    [];
+  if (!Array.isArray(source)) return [];
+  return source
+    .filter((item) => item && RADIAL_DIRS.includes(item.dir))
+    .map((item) => ({
+      dir: item.dir,
+      digit:
+        item.digit != null
+          ? String(item.digit)
+          : String(RADIAL_DIRS.indexOf(item.dir) + 1),
+      id: String(item.id ?? ""),
+      label: String(item.label ?? item.id ?? ""),
+      danger: Boolean(item.danger),
+    }));
+}
+
+function radialRadii(width = canvas.clientWidth) {
+  const ry = radialRadius();
+  const rx = narrowRadialViewport(width) ? ry : Math.round(ry * 1.18);
+  return { rx, ry };
+}
+
+function clampRadialCenter(x, y, width, height) {
+  const w = Number.isFinite(Number(width)) ? Math.max(0, Number(width)) : 0;
+  const h = Number.isFinite(Number(height)) ? Math.max(0, Number(height)) : 0;
+  const { rx, ry } = radialRadii(w);
+  const halfW = narrowRadialViewport(w) ? 140 : rx + 56;
+  const halfH = ry + 44;
+  const margin = 8;
+  const axis = (value, extent, half) => {
+    if (extent <= 2 * (half + margin)) return extent / 2;
+    const v = Number.isFinite(Number(value)) ? Number(value) : extent / 2;
+    return Math.max(half + margin, Math.min(extent - half - margin, v));
+  };
+  return { x: axis(x, w, halfW), y: axis(y, h, halfH) };
+}
+
+function screenToWorld(x, y) {
+  return { x: (x - tx) / zoom, y: (y - ty) / zoom };
+}
+
+function isC4CardKind(kind) {
+  if (C4_CARD_KINDS.has(kind)) return true;
+  const text = String(kind ?? "");
+  return /^(Person|System|Container|Component|SoftwareSystem|Database|Queue|C4)/i.test(
+    text,
+  );
+}
+
+function nearestRadialDir(dx, dy, deadZone, enabledDirs) {
+  const available = (enabledDirs ?? []).filter((dir) =>
+    RADIAL_DIRS.includes(dir),
+  );
+  if (
+    !available.length ||
+    !Number.isFinite(dx) ||
+    !Number.isFinite(dy) ||
+    !Number.isFinite(deadZone)
+  )
+    return null;
+  const dist = Math.hypot(dx, dy);
+  if (dist < Math.max(0, deadZone)) return null;
+  if (dist <= 0) return null;
+  const ux = dx / dist;
+  const uy = dy / dist;
+  let best = null;
+  let bestDot = -Infinity;
+  for (const dir of available) {
+    const unit = radialUnit(dir);
+    const dot = ux * unit.x + uy * unit.y;
+    if (dot > bestDot) {
+      bestDot = dot;
+      best = dir;
+    }
+  }
+  return best && bestDot >= RADIAL_COS_67_5 ? best : null;
+}
+
+function radialNearestEnabledInDirection(direction, enabledDirs) {
+  const target = radialUnit(direction);
+  let best = null;
+  let bestDot = -Infinity;
+  for (const dir of RADIAL_DIRS) {
+    if (!enabledDirs.includes(dir)) continue;
+    const unit = radialUnit(dir);
+    const dot = unit.x * target.x + unit.y * target.y;
+    if (dot > bestDot + 1e-9) {
+      bestDot = dot;
+      best = dir;
+    }
+  }
+  return best;
+}
+
+function radialTargetTitle(state) {
+  if (state.context === "node" && state.targetNode) {
+    return nodeTitle(state.targetNode) || "Node";
+  }
+  if (state.context === "multi") {
+    const count = orderedSelectedNodes().length || selection.size;
+    return `${count} selected`;
+  }
+  if (state.context === "edge") {
+    const link = state.targetEdge ?? selectedEdge?.link;
+    const label = firstLine(stripRichMarkup(link?.label ?? ""));
+    return label || "Connector";
+  }
+  return "Canvas";
+}
+
+function radialItemLabel(item, state) {
+  if (item.id === "cycle-shape" && state.context === "node") {
+    const node = state.targetNode;
+    if (node?.kind === "Boundary")
+      return node.collapsed ? "Expand" : "Collapse";
+    if (isC4CardKind(node?.kind)) return "Role";
+  }
+  return item.label;
+}
+
+function radialItemEnabled(item, state) {
+  if (
+    !graph?.shapes ||
+    saving ||
+    conflict ||
+    editor ||
+    drag ||
+    historyScrub ||
+    historyPending ||
+    presentState.active
+  )
+    return false;
+  if (state.context === "canvas") return true;
+  if (state.context === "node") {
+    const node = state.targetNode;
+    if (!node) return false;
+    switch (item.id) {
+      case "edit-label":
+        return Boolean(node.editableLabel) && !node.locked;
+      case "duplicate":
+        return !node.locked && !isStroke(node.kind);
+      case "branch-right":
+        return (
+          !node.locked &&
+          Boolean(node.appearance) &&
+          !node.parent &&
+          node.connectable !== false &&
+          Object.hasOwn(graph.shapes ?? {}, node.kind)
+        );
+      case "cycle-shape":
+        return (
+          !node.locked &&
+          (node.kind === "Boundary" ||
+            isC4CardKind(node.kind) ||
+            Boolean(graph.shapeCycle?.includes(node.kind)))
+        );
+      case "delete":
+        return !node.locked;
+      case "toggle-lock":
+        return true;
+      case "toggle-pin":
+        return !node.locked && !isStroke(node.kind);
+      case "copy-style":
+        return Boolean(node.appearance) && !node.locked;
+      default:
+        return true;
+    }
+  }
+  if (state.context === "multi") {
+    const targets = orderedSelectedNodes();
+    const unlocked = targets.filter((n) => !n.locked);
+    switch (item.id) {
+      case "align-row":
+      case "align-left":
+      case "duplicate":
+      case "delete":
+        return unlocked.length > 0;
+      case "toggle-lock":
+        return targets.length > 0;
+      case "toggle-pin":
+        return targets.some((n) => !n.locked);
+      default:
+        return true;
+    }
+  }
+  if (state.context === "edge") {
+    const link = state.targetEdge ?? selectedEdge?.link;
+    if (!link) return false;
+    if (item.id === "add-label") {
+      const extras = link.extra_labels ?? [];
+      const limit = graph.maxExtraLabels ?? 5;
+      return link.label ? extras.length < limit : true;
+    }
+    return true;
+  }
+  return false;
+}
+
+function radialEnabledDirs(state) {
+  if (!state) return [];
+  return RADIAL_DIRS.filter((dir) => {
+    const item = state.items.find((entry) => entry.dir === dir);
+    return item && radialItemEnabled(item, state);
+  });
+}
+
+function detachRadialDragListeners() {
+  if (!radialDragListeners) return;
+  const { move, up, cancel } = radialDragListeners;
+  window.removeEventListener("pointermove", move);
+  window.removeEventListener("pointerup", up);
+  window.removeEventListener("pointercancel", cancel);
+  radialDragListeners = null;
+}
+
+function closeRadial(refocus = false) {
+  detachRadialDragListeners();
+  radialState = null;
+  if (radialMenu) radialMenu.hidden = true;
+  document.body?.classList.remove("radial-open");
+  if (radialItemsEl) radialItemsEl.replaceChildren();
+  if (radialSpokes) radialSpokes.replaceChildren();
+  if (radialRay) radialRay.hidden = true;
+  if (radialTip) radialTip.hidden = true;
+  if (refocus && graph) canvas.focus({ preventScroll: true });
+}
+
+function updateRadialRay() {
+  if (!radialRay || !radialTip) return;
+  const state = radialState;
+  if (!state || !state.activeDir) {
+    radialRay.hidden = true;
+    radialTip.hidden = true;
+    return;
+  }
+  const { rx, ry } = radialRadii();
+  const unit = radialUnit(state.activeDir);
+  let tx = unit.x * rx * 0.78;
+  let ty = unit.y * ry * 0.78;
+  if (state.dragging && state.pointerClientX != null) {
+    const box = canvas.getBoundingClientRect();
+    const px = state.pointerClientX - (box.left + state.centerX);
+    const py = state.pointerClientY - (box.top + state.centerY);
+    const dist = Math.hypot(px, py);
+    if (dist > 0) {
+      const len = Math.min(dist, 136);
+      tx = (px / dist) * len;
+      ty = (py / dist) * len;
+    }
+  }
+  radialRay.setAttribute("x1", "0");
+  radialRay.setAttribute("y1", "0");
+  radialRay.setAttribute("x2", String(tx));
+  radialRay.setAttribute("y2", String(ty));
+  radialRay.hidden = false;
+  radialTip.setAttribute("cx", String(tx));
+  radialTip.setAttribute("cy", String(ty));
+  radialTip.hidden = false;
+}
+
+function updateRadialHighlight() {
+  const state = radialState;
+  if (!state) return;
+  const active = state.activeDir;
+  if (radialItemsEl) {
+    for (const button of radialItemsEl.children) {
+      const isActive = button.dataset.dir === active && !button.disabled;
+      button.classList.toggle("active", isActive);
+      if (isActive) button.setAttribute("aria-current", "true");
+      else button.removeAttribute("aria-current");
+    }
+  }
+  const activeItem = state.items.find(
+    (item) =>
+      item.dir === active && radialEnabledDirs(state).includes(item.dir),
+  );
+  if (radialHubTitle) {
+    radialHubTitle.textContent = activeItem
+      ? radialItemLabel(activeItem, state)
+      : radialTargetTitle(state);
+    radialHub?.setAttribute("title", radialHubTitle.textContent);
+  }
+  if (radialHubHint) {
+    radialHubHint.textContent = state.dragging ? "Flick" : "Esc";
+  }
+  updateRadialRay();
+}
+
+function renderRadialMenu() {
+  const state = radialState;
+  if (!state) return;
+  if (!radialMenu) return;
+  const { rx, ry } = radialRadii();
+  radialMenu.hidden = false;
+  radialMenu.style.left = `${state.centerX}px`;
+  radialMenu.style.top = `${state.centerY}px`;
+  document.body.classList.add("radial-open");
+  if (radialRing) {
+    radialRing.setAttribute("rx", String(rx));
+    radialRing.setAttribute("ry", String(ry));
+  }
+  if (radialSpokes) {
+    radialSpokes.replaceChildren();
+    const enabled = new Set(radialEnabledDirs(state));
+    for (const dir of RADIAL_DIRS) {
+      if (!enabled.has(dir)) continue;
+      const unit = radialUnit(dir);
+      const line = document.createElementNS(SVG_NS, "line");
+      line.setAttribute("x1", "0");
+      line.setAttribute("y1", "0");
+      line.setAttribute("x2", String(unit.x * rx));
+      line.setAttribute("y2", String(unit.y * ry));
+      line.setAttribute("data-dir", dir);
+      radialSpokes.append(line);
+    }
+  }
+  if (radialItemsEl) {
+    radialItemsEl.replaceChildren();
+    for (const item of state.items) {
+      const enabled = radialItemEnabled(item, state);
+      const unit = radialUnit(item.dir);
+      const displayLabel = radialItemLabel(item, state);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "radial-item" + (item.danger ? " danger" : "");
+      button.dataset.id = item.id;
+      button.dataset.dir = item.dir;
+      button.dataset.digit = item.digit;
+      button.setAttribute("role", "menuitem");
+      button.setAttribute("aria-label", displayLabel);
+      button.setAttribute(
+        "title",
+        `${displayLabel}${item.digit ? ` · ${item.digit}` : ""}`,
+      );
+      button.style.setProperty("--rx", `${unit.x * rx}px`);
+      button.style.setProperty("--ry", `${unit.y * ry}px`);
+      button.disabled = !enabled;
+      const digit = document.createElement("span");
+      digit.className = "radial-digit";
+      digit.setAttribute("aria-hidden", "true");
+      digit.textContent = item.digit;
+      const label = document.createElement("span");
+      label.className = "radial-label";
+      label.textContent = displayLabel;
+      button.append(digit, label);
+      if (enabled) {
+        button.addEventListener("click", () => {
+          if (!radialState) return;
+          const current = radialState.items.find(
+            (entry) => entry.dir === item.dir && entry.id === item.id,
+          );
+          if (current) executeRadialItem(current, radialState);
+        });
+      }
+      radialItemsEl.append(button);
+    }
+  }
+  updateRadialHighlight();
+}
+
+function showRadialState(state) {
+  detachRadialDragListeners();
+  radialState = state;
+  renderRadialMenu();
+}
+
+function onRadialDragMove(e) {
+  const state = radialState;
+  if (!state || !state.dragging) return;
+  const box = canvas.getBoundingClientRect();
+  const curX = e.clientX - box.left;
+  const curY = e.clientY - box.top;
+  const dx = curX - state.pressX;
+  const dy = curY - state.pressY;
+  state.dragX = curX;
+  state.dragY = curY;
+  state.pointerClientX = e.clientX;
+  state.pointerClientY = e.clientY;
+  const dist = Math.hypot(dx, dy);
+  if (dist >= radialDeadZone()) state.leftDeadZone = true;
+  const dir = nearestRadialDir(
+    dx,
+    dy,
+    radialDeadZone(),
+    radialEnabledDirs(state),
+  );
+  if (dir) {
+    state.leftDeadZone = true;
+    state.activeDir = dir;
+  } else {
+    state.activeDir = null;
+  }
+  updateRadialHighlight();
+}
+
+function onRadialDragUp(e) {
+  if (e.type === "pointerup" && e.button !== 2) return;
+  const state = radialState;
+  if (!state || !state.dragging) return;
+  radialPointerAt = performance.now();
+  detachRadialDragListeners();
+  state.dragging = false;
+  state.pointerClientX = null;
+  state.pointerClientY = null;
+  if (radialTip) radialTip.hidden = true;
+  if (state.leftDeadZone) {
+    if (state.activeDir) {
+      const item = state.items.find(
+        (entry) =>
+          entry.dir === state.activeDir &&
+          radialEnabledDirs(state).includes(entry.dir),
+      );
+      if (item) {
+        executeRadialItem(item, state);
+        return;
+      }
+    }
+    closeRadial(true);
+    return;
+  }
+  state.activeDir = null;
+  updateRadialHighlight();
+}
+
+function onRadialDragCancel() {
+  if (!radialState?.dragging) return;
+  radialPointerAt = performance.now();
+  closeRadial(true);
+}
+
+function attachRadialDragListeners() {
+  detachRadialDragListeners();
+  const move = (e) => onRadialDragMove(e);
+  const up = (e) => onRadialDragUp(e);
+  const cancel = () => onRadialDragCancel();
+  radialDragListeners = { move, up, cancel };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", cancel);
+}
+
+function closePopoversForRadial() {
+  setStyleMenu(false);
+  setPaperMenu(false);
+  setViewsMenu(false);
+  setPagesMenu(false);
+  setPresentMenu(false);
+  setLayersPanel(false);
+  if (layoutOpen || layoutPreview || layoutPending) setLayoutMenu(false);
+  setComponentsMenu(false);
+  setHistoryMenu(false);
+  closeSlash(false);
+  closeRolePopover();
+  closeComponentPopover();
+  setPortsPopover(false);
+  setLinkPagePopover(false);
+}
+
+function edgePolyline(link) {
+  if (!graph || !link) return null;
+  const byId = new Map((graph.nodes ?? []).map((node) => [node.id, node]));
+  const sourceId = resolvedEndpointId(link.source) ?? link.source;
+  const targetId = resolvedEndpointId(link.target) ?? link.target;
+  const source = byId.get(sourceId) ?? byId.get(link.source);
+  const target = byId.get(targetId) ?? byId.get(link.target);
+  if (!source || !target) return null;
+  const portPoint = (node, handleId, role) => {
+    if (handleId == null) return null;
+    const handles = Array.isArray(node.handles) ? node.handles : [];
+    const index = handles.findIndex(
+      (handle) =>
+        handle &&
+        String(handle.id ?? "") === String(handleId) &&
+        (handle.handle_type === role || !handle.handle_type),
+    );
+    if (index < 0) return null;
+    return nodeHandleWorldPos(node, index);
+  };
+  const start = portPoint(source, link.source_handle, "Source") ?? {
+    x: source.x + source.width / 2,
+    y: source.y + source.height / 2,
+  };
+  const end = portPoint(target, link.target_handle, "Target") ?? {
+    x: target.x + target.width / 2,
+    y: target.y + target.height / 2,
+  };
+  const waypoints = (Array.isArray(link.waypoints) ? link.waypoints : [])
+    .filter(
+      (point) =>
+        point &&
+        Number.isFinite(Number(point.x)) &&
+        Number.isFinite(Number(point.y)),
+    )
+    .map((point) => ({ x: Number(point.x), y: Number(point.y) }));
+  if (!waypoints.length) {
+    const mode =
+      typeof link.edge_type === "string"
+        ? link.edge_type
+        : (Object.keys(link.edge_type ?? {})[0] ?? "");
+    if (String(mode).endsWith("Step")) {
+      const midX = (start.x + end.x) / 2;
+      return [start, { x: midX, y: start.y }, { x: midX, y: end.y }, end];
+    }
+  }
+  return [start, ...waypoints, end];
+}
+
+function pointToSegmentDistance(point, a, b) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  if (!len2) return Math.hypot(point.x - a.x, point.y - a.y);
+  let t = ((point.x - a.x) * dx + (point.y - a.y) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(point.x - (a.x + dx * t), point.y - (a.y + dy * t));
+}
+
+function polylineDistance(point, points) {
+  if (!points || points.length < 2) return Infinity;
+  let best = Infinity;
+  for (let i = 1; i < points.length; i++) {
+    best = Math.min(
+      best,
+      pointToSegmentDistance(point, points[i - 1], points[i]),
+    );
+  }
+  return best;
+}
+
+function pointAlongPolyline(points, rawT) {
+  if (!points?.length) return { x: 0, y: 0 };
+  if (points.length === 1) return { ...points[0] };
+  const t = Math.max(0, Math.min(1, Number.isFinite(rawT) ? rawT : 0.5));
+  const segments = [];
+  let total = 0;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1];
+    const b = points[i];
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    if (length <= 0) continue;
+    segments.push({ a, b, length });
+    total += length;
+  }
+  if (!total) return { ...points[0] };
+  let remaining = total * t;
+  for (const segment of segments) {
+    if (remaining <= segment.length) {
+      const f = remaining / segment.length;
+      return {
+        x: segment.a.x + (segment.b.x - segment.a.x) * f,
+        y: segment.a.y + (segment.b.y - segment.a.y) * f,
+      };
+    }
+    remaining -= segment.length;
+  }
+  const last = segments[segments.length - 1];
+  return { x: last.b.x, y: last.b.y };
+}
+
+function hitTestRadialEdge(x, y) {
+  if (!graph?.edges?.length) return null;
+  const point = screenToWorld(x, y);
+  const threshold = 12 / Math.max(0.02, zoom);
+  let best = null;
+  for (let i = graph.edges.length - 1; i >= 0; i--) {
+    const link = graph.edges[i];
+    if (!link || link.hidden || link.temporary || link.selectable === false)
+      continue;
+    const points = edgePolyline(link);
+    if (!points || points.length < 2) continue;
+    const distance = polylineDistance(point, points);
+    if (distance <= threshold && (!best || distance < best.distance)) {
+      best = { link, points, distance };
+    }
+  }
+  return best;
+}
+
+function selectRadialEdge(link, points = null) {
+  select(null);
+  const poly = points && points.length >= 2 ? points : edgePolyline(link);
+  const endpoints =
+    poly && poly.length >= 2
+      ? { source: { ...poly[0] }, target: { ...poly[poly.length - 1] } }
+      : null;
+  const center =
+    poly && poly.length >= 2 ? pointAlongPolyline(poly, 0.5) : { x: 0, y: 0 };
+  const labels = [];
+  if (link.label) {
+    const t = Number(link.label_placement?.t ?? 0.5);
+    const p = poly ? pointAlongPolyline(poly, t) : center;
+    const ox = Number(link.label_placement?.offset_x ?? 0);
+    const oy = Number(link.label_placement?.offset_y ?? 0);
+    labels.push({
+      id: "primary",
+      text: link.label,
+      x: p.x + ox,
+      y: p.y + oy,
+      t,
+      offset_x: ox,
+      offset_y: oy,
+    });
+  }
+  for (const extra of link.extra_labels ?? []) {
+    const t = Number(extra.t ?? 0.5);
+    const p = poly ? pointAlongPolyline(poly, t) : center;
+    const ox = Number(extra.offset_x ?? 0);
+    const oy = Number(extra.offset_y ?? 0);
+    labels.push({
+      id: extra.id,
+      text: extra.text ?? "",
+      x: p.x + ox,
+      y: p.y + oy,
+      t,
+      offset_x: ox,
+      offset_y: oy,
+    });
+  }
+  selectedEdge = { link, center, endpoints, labels };
+  controls();
+  preview();
+}
+
+function nodeAtClient(clientX, clientY) {
+  if (!graph?.nodes?.length) return null;
+  const box = canvas.getBoundingClientRect();
+  const point = screenToWorld(clientX - box.left, clientY - box.top);
+  const border = 10 / Math.max(0.02, zoom);
+  const candidates = graph.nodes
+    .filter((node) => node && !node.hidden && Number.isFinite(node.x))
+    .filter((node) => {
+      const width = Number(node.width ?? 0);
+      const height = Number(node.height ?? 0);
+      const lx = point.x - node.x;
+      const ly = point.y - node.y;
+      if (lx < 0 || ly < 0 || lx > width || ly > height) return false;
+      if (node.kind === "Boundary" && !node.collapsed) {
+        const onHeader = ly <= 36;
+        const onBorder =
+          lx <= border ||
+          ly <= border ||
+          lx >= width - border ||
+          ly >= height - border;
+        return onHeader || onBorder;
+      }
+      return true;
+    })
+    .sort((a, b) => Number(b.z ?? 0) - Number(a.z ?? 0));
+  return candidates[0] ?? null;
+}
+
+function visibleSelectionBounds() {
+  const nodes = [...selection].filter((node) => node && !node.hidden);
+  const list = nodes.length ? nodes : orderedSelectedNodes();
+  if (!list.length) return null;
+  const minX = Math.min(...list.map((node) => node.x));
+  const minY = Math.min(...list.map((node) => node.y));
+  const maxX = Math.max(...list.map((node) => node.x + node.width));
+  const maxY = Math.max(...list.map((node) => node.y + node.height));
+  return {
+    x: (minX + maxX) / 2,
+    y: (minY + maxY) / 2,
+  };
+}
+
+function edgeMidpoint(link) {
+  if (selectedEdge?.link === link && selectedEdge.center)
+    return { ...selectedEdge.center };
+  const poly = edgePolyline(link);
+  if (poly?.length >= 2) return pointAlongPolyline(poly, 0.5);
+  return {
+    x: (canvas.clientWidth / 2 - tx) / zoom,
+    y: (canvas.clientHeight / 2 - ty) / zoom,
+  };
+}
+
+function openRadialFromSelection() {
+  if (
+    !graph?.shapes ||
+    saving ||
+    conflict ||
+    editor ||
+    drag ||
+    historyScrub ||
+    historyPending ||
+    presentState.active
+  )
+    return false;
+  closePopoversForRadial();
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  const box = canvas.getBoundingClientRect();
+  let context = "canvas";
+  let targetNode = null;
+  let targetEdge = null;
+  let anchorX = width / 2;
+  let anchorY = height / 2;
+  if (selection.size >= 2) {
+    context = "multi";
+    const center = visibleSelectionBounds();
+    if (center) {
+      anchorX = tx + center.x * zoom;
+      anchorY = ty + center.y * zoom;
+    }
+  } else if (selection.size === 1) {
+    const node = [...selection][0];
+    context = "node";
+    targetNode = node;
+    anchorX = tx + (node.x + node.width / 2) * zoom;
+    anchorY = ty + (node.y + node.height / 2) * zoom;
+  } else if (selectedEdge) {
+    context = "edge";
+    targetEdge = selectedEdge.link;
+    const center = edgeMidpoint(selectedEdge.link);
+    anchorX = tx + center.x * zoom;
+    anchorY = ty + center.y * zoom;
+  } else if (lastPointer) {
+    anchorX = lastPointer.clientX - box.left;
+    anchorY = lastPointer.clientY - box.top;
+  }
+  const flowPos = screenToWorld(anchorX, anchorY);
+  const clamped = clampRadialCenter(anchorX, anchorY, width, height);
+  const items = radialItemsFor(context);
+  const state = {
+    centerX: clamped.x,
+    centerY: clamped.y,
+    pressX: anchorX,
+    pressY: anchorY,
+    flowPos,
+    context,
+    targetNode,
+    targetEdge,
+    items,
+    activeDir: null,
+    dragging: false,
+    leftDeadZone: false,
+    dragX: anchorX,
+    dragY: anchorY,
+    pointerClientX: null,
+    pointerClientY: null,
+  };
+  const enabled = radialEnabledDirs(state);
+  state.activeDir = enabled[0] ?? null;
+  showRadialState(state);
+  return true;
+}
+
+function toggleRadialForSelection() {
+  if (radialState) {
+    closeRadial(true);
+    return;
+  }
+  openRadialFromSelection();
+}
+
+function openRadialFromPointer(e) {
+  if (
+    !graph?.shapes ||
+    saving ||
+    conflict ||
+    editor ||
+    drag ||
+    historyScrub ||
+    historyPending ||
+    presentState.active
+  )
+    return;
+  closePopoversForRadial();
+  const box = canvas.getBoundingClientRect();
+  const x = e.clientX - box.left;
+  const y = e.clientY - box.top;
+  const flowPos = screenToWorld(x, y);
+  const nodeEl = e.target.closest?.(".node");
+  let node = nodeEl
+    ? graph.nodes.find((n) => n.id === nodeEl.dataset.id)
+    : null;
+  if (!node) node = nodeAtClient(e.clientX, e.clientY);
+  let context = "canvas";
+  let targetNode = null;
+  let targetEdge = null;
+  if (node) {
+    if (selection.size >= 2 && selection.has(node)) {
+      context = "multi";
+    } else {
+      select(node, false);
+      context = "node";
+      targetNode = node;
+    }
+  } else {
+    const edgeEl = e.target.closest?.("[data-edge-id]");
+    let hit = null;
+    if (edgeEl?.dataset?.edgeId != null) {
+      const link = graph.edges.find(
+        (edge) => edge.id === edgeEl.dataset.edgeId,
+      );
+      if (link) hit = { link, points: edgePolyline(link) };
+    }
+    if (!hit) hit = hitTestRadialEdge(x, y);
+    if (hit) {
+      context = "edge";
+      targetEdge = hit.link;
+      selectRadialEdge(hit.link, hit.points);
+    } else {
+      clearEdge();
+      select(null);
+      context = "canvas";
+    }
+  }
+  const clamped = clampRadialCenter(
+    x,
+    y,
+    canvas.clientWidth,
+    canvas.clientHeight,
+  );
+  const state = {
+    centerX: clamped.x,
+    centerY: clamped.y,
+    pressX: x,
+    pressY: y,
+    flowPos,
+    context,
+    targetNode,
+    targetEdge,
+    items: radialItemsFor(context),
+    activeDir: null,
+    dragging: true,
+    leftDeadZone: false,
+    dragX: x,
+    dragY: y,
+    pointerClientX: e.clientX,
+    pointerClientY: e.clientY,
+  };
+  showRadialState(state);
+  attachRadialDragListeners();
+}
+
+function onRadialPointerDown(e) {
+  if (e.button !== 2) return;
+  if (e.target.closest?.("#radial-menu")) return;
+  if (e.target.closest?.("[data-connect]")) return;
+  if (
+    e.target.closest?.(
+      "#format, #tools, #route, #slash-palette, #minimap-wrap, #search-bar, #layers-panel, #ports-popover, #link-page-popover, #component-popover, #role-popover, #breadcrumbs-bar, #pages-menu, #link-badges, .page-link-badge, #grips, #bends, #edge-labels, #trunks",
+    )
+  )
+    return;
+  if (
+    !graph?.shapes ||
+    saving ||
+    conflict ||
+    editor ||
+    drag ||
+    historyScrub ||
+    historyPending ||
+    presentState.active
+  )
+    return;
+  radialPointerAt = performance.now();
+  openRadialFromPointer(e);
+}
+
+canvas.addEventListener("pointerdown", onRadialPointerDown, true);
+if (radialHub) {
+  radialHub.addEventListener("click", () => {
+    if (radialState) closeRadial(true);
+  });
+}
+
+function nextUniqueDupId(prefix, taken) {
+  let index = 1;
+  let id = `${prefix}-dup-${index}`;
+  while (taken.has(id)) {
+    index++;
+    id = `${prefix}-dup-${index}`;
+  }
+  taken.add(id);
+  return id;
+}
+
+function duplicateSelectedNodes() {
+  if (
+    !graph?.shapes ||
+    saving ||
+    conflict ||
+    drag ||
+    editor ||
+    historyScrub ||
+    historyPending
+  )
+    return false;
+  const sources = orderedSelectedNodes().filter((node) => !node.locked);
+  if (!sources.length) return false;
+  const taken = new Set([
+    ...graph.nodes.map((node) => node.id),
+    ...graph.edges.map((edge) => edge.id),
+  ]);
+  const sourceToClone = new Map();
+  const clonedNodes = [];
+  for (const source of sources) {
+    const prefix =
+      source.kind === "text"
+        ? "note"
+        : source.kind === "Boundary"
+          ? "frame"
+          : "web";
+    const clone = clonePlain(source) ?? {};
+    delete clone.preview;
+    delete clone.selected;
+    delete clone.editing;
+    delete clone._wasLockedLoad;
+    const label = source.label ?? source.text ?? "";
+    Object.assign(clone, {
+      id: nextUniqueDupId(prefix, taken),
+      kind: source.kind,
+      x: source.x + 36,
+      y: source.y + 36,
+      width: source.width,
+      height: source.height,
+      label,
+      text: label,
+      sketch: Boolean(source.sketch),
+      textStyle: cloneTextStyle(source.textStyle),
+      semanticRole: normalizeSemanticRole(source.semanticRole),
+      locked: false,
+      hidden: Boolean(source.hidden),
+      userHidden: Boolean(source.userHidden),
+    });
+    if (source.appearance != null)
+      clone.appearance = clonePlain(source.appearance);
+    else delete clone.appearance;
+    if (source.resolved != null) clone.resolved = clonePlain(source.resolved);
+    else delete clone.resolved;
+    if (source.kind === "Boundary") {
+      clone.frame = cloneFrame(source.frame ?? defaultFrameStyle());
+    } else if (source.frame != null) {
+      clone.frame = cloneFrame(source.frame);
+    } else {
+      delete clone.frame;
+    }
+    sourceToClone.set(source, clone);
+    clonedNodes.push(clone);
+  }
+  const idBySourceId = new Map(
+    [...sourceToClone.entries()].map(([source, clone]) => [
+      source.id,
+      clone.id,
+    ]),
+  );
+  for (const [source, clone] of sourceToClone) {
+    const parentRef = source.parent ?? source.parentId ?? null;
+    const parentId = parentRef
+      ? (idBySourceId.get(parentRef) ?? parentRef)
+      : null;
+    clone.parent = parentId;
+    if (Object.hasOwn(source, "parentId") || source.parentId !== undefined)
+      clone.parentId = parentId;
+    delete clone.preview;
+    delete clone.selected;
+    delete clone.editing;
+    graph.nodes.push(clone);
+    mount(clone);
+  }
+  const clonedEdges = [];
+  const sourceEdges = [...graph.edges];
+  for (const edge of sourceEdges) {
+    const sourceId = idBySourceId.get(edge.source) ?? null;
+    const targetId = idBySourceId.get(edge.target) ?? null;
+    if (!sourceId || !targetId) continue;
+    const clone = clonePlain(edge) ?? {};
+    delete clone.preview;
+    clone.id = nextUniqueDupId("arrow", taken);
+    clone.source = sourceId;
+    clone.target = targetId;
+    if (Array.isArray(edge.waypoints)) {
+      clone.waypoints = edge.waypoints.map((point) => ({
+        ...point,
+        x: Number(point.x ?? 0) + 36,
+        y: Number(point.y ?? 0) + 36,
+      }));
+    }
+    clonedEdges.push(clone);
+    graph.edges.push(clone);
+  }
+  selection.clear();
+  selectionOrder = [];
+  for (const node of clonedNodes) selection.add(node);
+  syncSelectionOrder();
+  layersState.selectedId = clonedNodes[0]?.id ?? layersState.selectedId;
+  for (const node of graph.nodes)
+    buttons.get(node.id)?.classList.toggle("chosen", selection.has(node));
+  undo.push({ batch: { nodes: clonedNodes, edges: clonedEdges } });
+  redo.length = 0;
+  preview();
+  controls();
+  if (clonedNodes.length)
+    buttons.get(clonedNodes[0].id)?.focus({ preventScroll: true });
+  return true;
+}
+
+function deleteSelectedNodes() {
+  if (
+    !graph?.shapes ||
+    saving ||
+    conflict ||
+    drag ||
+    editor ||
+    historyScrub ||
+    historyPending ||
+    !selection.size
+  )
+    return false;
+  const selected = [...selection].filter((n) => n && !n.hidden);
+  const removable = selected.filter((n) => !n.locked);
+  if (selected.length && !removable.length) {
+    status("Layer is locked — unlock in Layers to edit");
+    return false;
+  }
+  const idSet = new Set(removable.map((n) => n.id));
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const n of graph.nodes) {
+      if (n.parentId && idSet.has(n.parentId) && !idSet.has(n.id)) {
+        if (n.locked) {
+          status("Cannot delete frame containing locked layers");
+          return false;
+        }
+        idSet.add(n.id);
+        removable.push(n);
+        grew = true;
+      }
+    }
+  }
+  if (!removable.length) return false;
+  clearEdge();
+  const incidentEdges = graph.edges.filter(
+    (edge) => idSet.has(edge.source) || idSet.has(edge.target),
+  );
+  for (const edge of incidentEdges) {
+    const i = graph.edges.indexOf(edge);
+    if (i >= 0) graph.edges.splice(i, 1);
+  }
+  for (const n of removable) {
+    selection.delete(n);
+    const i = graph.nodes.indexOf(n);
+    if (i >= 0) graph.nodes.splice(i, 1);
+    unmount(n);
+  }
+  undo.push({ deleted: { nodes: removable, edges: incidentEdges } });
+  redo.length = 0;
+  prunePresentationFrames();
+  preview();
+  controls();
+  return true;
+}
+
+function alignSelectedNodes(row) {
+  if (
+    !graph ||
+    saving ||
+    conflict ||
+    drag ||
+    editor ||
+    historyScrub ||
+    historyPending
+  )
+    return false;
+  const targets = orderedSelectedNodes().filter((node) => !node.locked);
+  if (!targets.length) return false;
+  const group = snapshot(targets);
+  if (row) {
+    const avgCenterY =
+      targets.reduce((sum, node) => sum + node.y + node.height / 2, 0) /
+      targets.length;
+    for (const node of targets) node.y = avgCenterY - node.height / 2;
+  } else {
+    const minX = Math.min(...targets.map((node) => node.x));
+    for (const node of targets) node.x = minX;
+  }
+  if (!group.some(({ n, x, y }) => n.x !== x || n.y !== y)) return false;
+  undo.push(group);
+  redo.length = 0;
+  for (const { n } of group) place(n);
+  showGrips();
+  preview();
+  controls();
+  return true;
+}
+
+function deleteSelectedEdge() {
+  if (
+    !selectedEdge ||
+    !graph ||
+    saving ||
+    conflict ||
+    drag ||
+    editor ||
+    historyScrub ||
+    historyPending
+  )
+    return false;
+  const { link } = selectedEdge;
+  const index = graph.edges.indexOf(link);
+  if (index < 0) return false;
+  graph.edges.splice(index, 1);
+  clearEdge();
+  undo.push({ deleted: { nodes: [], edges: [link] } });
+  redo.length = 0;
+  prunePresentationFrames();
+  preview();
+  controls();
+  return true;
+}
+
+function cycleSelectedEdgeRoute() {
+  if (!selectedEdge || editingBlocked()) return false;
+  const { link } = selectedEdge;
+  const route = routeOf(link);
+  const mode =
+    typeof route.edge_type === "string"
+      ? route.edge_type
+      : Object.keys(route.edge_type ?? {})[0];
+  const current =
+    mode === "Straight"
+      ? "Straight"
+      : String(mode ?? "").endsWith("Step")
+        ? "Elbow"
+        : "Curve";
+  const order = ["Straight", "Elbow", "Curve"];
+  const next = order[(order.indexOf(current) + 1) % order.length];
+  const nextType = graph.routes?.[next] ?? next;
+  if (
+    !route.waypoints?.length &&
+    JSON.stringify(route.edge_type) === JSON.stringify(nextType)
+  )
+    return false;
+  applyRoute(link, { edge_type: nextType, waypoints: [] });
+  return true;
+}
+
+function toggleSelectedEdgeDashed() {
+  if (!selectedEdge || editingBlocked()) return false;
+  const { link } = selectedEdge;
+  undo.push({ link, previous: { dashed: Boolean(link.dashed) } });
+  redo.length = 0;
+  link.dashed = !link.dashed;
+  controls();
+  preview();
+  return true;
+}
+
+function toggleSelectedEdgeBend() {
+  if (!selectedEdge || editingBlocked()) return false;
+  const { link, center } = selectedEdge;
+  if (!center) return false;
+  const waypoints = link.waypoints?.length
+    ? []
+    : [{ x: center.x, y: center.y - graph.bendOffset / zoom }];
+  applyRoute(link, { waypoints });
+  return true;
+}
+
+function handleIdCompatible(node, role, handleId) {
+  if (!node || handleId == null) return false;
+  return namedHandles(node, role).some(
+    ({ handle }) => String(handle.id) === String(handleId),
+  );
+}
+
+function reverseSelectedEdge() {
+  if (!selectedEdge || editingBlocked()) return false;
+  const { link } = selectedEdge;
+  const sourceNode =
+    graph.nodes.find((node) => node.id === link.source) ?? null;
+  const targetNode =
+    graph.nodes.find((node) => node.id === link.target) ?? null;
+  const previous = {
+    source: link.source,
+    target: link.target,
+    source_handle: link.source_handle ?? null,
+    target_handle: link.target_handle ?? null,
+    source_cardinality: link.source_cardinality ?? null,
+    target_cardinality: link.target_cardinality ?? null,
+    waypoints: Array.isArray(link.waypoints)
+      ? link.waypoints.map((point) => ({ ...point }))
+      : link.waypoints,
+    label_placement: link.label_placement ? { ...link.label_placement } : null,
+    extra_labels: Array.isArray(link.extra_labels)
+      ? link.extra_labels.map((label) => ({ ...label }))
+      : [],
+  };
+  const oldSourceHandle = link.source_handle ?? null;
+  const oldTargetHandle = link.target_handle ?? null;
+  link.source = previous.target;
+  link.target = previous.source;
+  link.source_handle = handleIdCompatible(targetNode, "Source", oldTargetHandle)
+    ? oldTargetHandle
+    : null;
+  link.target_handle = handleIdCompatible(sourceNode, "Target", oldSourceHandle)
+    ? oldSourceHandle
+    : null;
+  link.source_cardinality = previous.target_cardinality ?? null;
+  link.target_cardinality = previous.source_cardinality ?? null;
+  if (Array.isArray(link.waypoints) && link.waypoints.length) {
+    link.waypoints = link.waypoints
+      .slice()
+      .reverse()
+      .map((point) => ({ ...point }));
+  }
+  if (link.label_placement) {
+    const t = Number(link.label_placement.t ?? 0.5);
+    link.label_placement = {
+      ...link.label_placement,
+      t: 1 - (Number.isFinite(t) ? t : 0.5),
+    };
+  }
+  if (Array.isArray(link.extra_labels)) {
+    link.extra_labels = link.extra_labels.map((label) => {
+      const t = Number(label.t ?? 0.5);
+      return {
+        ...label,
+        t: 1 - (Number.isFinite(t) ? t : 0.5),
+      };
+    });
+  }
+  undo.push({ link, previous });
+  redo.length = 0;
+  controls();
+  preview();
+  return true;
+}
+
+function stepRadialActive(delta) {
+  if (!radialState) return;
+  const dirs = radialEnabledDirs(radialState);
+  if (!dirs.length) return;
+  const current = dirs.indexOf(radialState.activeDir);
+  const nextIndex =
+    current < 0
+      ? delta > 0
+        ? 0
+        : dirs.length - 1
+      : (current + delta + dirs.length) % dirs.length;
+  radialState.activeDir = dirs[nextIndex];
+  updateRadialHighlight();
+}
+
+function executeRadialDigit(digit) {
+  if (!radialState) return false;
+  const enabled = radialEnabledDirs(radialState);
+  const item = radialState.items.find(
+    (entry) => entry.digit === digit && enabled.includes(entry.dir),
+  );
+  if (!item) return false;
+  executeRadialItem(item, radialState);
+  return true;
+}
+
+function runRadialAction(id, state) {
+  if (!graph || saving || conflict) return;
+  const targetNode =
+    state?.targetNode ?? (selection.size === 1 ? [...selection][0] : null);
+  const context = state?.context ?? "canvas";
+  switch (id) {
+    case "add-rectangle":
+    case "add-diamond": {
+      const kind = id === "add-diamond" ? "diamond" : "rectangle";
+      if (!graph.shapes?.[kind] || !state?.flowPos) break;
+      const width = 160;
+      const height = 88;
+      const n = shapeDraft(
+        {
+          x: state.flowPos.x - width / 2,
+          y: state.flowPos.y - height / 2,
+          width,
+          height,
+        },
+        kind,
+      );
+      createShape(n, false);
+      editLabel(n, false, true);
+      break;
+    }
+    case "add-note":
+      if (state?.flowPos) newNote(state.flowPos);
+      break;
+    case "add-frame":
+      if (state?.flowPos) createFrame(state.flowPos);
+      break;
+    case "fit-view":
+      fit();
+      break;
+    case "open-layout":
+      setLayoutMenu(true);
+      break;
+    case "edit-label":
+      if (context === "edge") editConnector("primary");
+      else if (targetNode) editLabel(targetNode, false);
+      break;
+    case "duplicate":
+      duplicateSelectedNodes();
+      break;
+    case "branch-right":
+      if (targetNode) {
+        if (!(selection.size === 1 && selection.has(targetNode)))
+          select(targetNode, false);
+        branch(directions.e, targetNode.kind);
+      }
+      break;
+    case "cycle-shape":
+      if (targetNode) {
+        if (targetNode.kind === "Boundary") {
+          toggleBoundaryCollapse(targetNode);
+        } else if (isC4CardKind(targetNode.kind)) {
+          if (targetNode.locked) {
+            status("Layer is locked — unlock in Layers to edit");
+          } else {
+            if (!(selection.size === 1 && selection.has(targetNode)))
+              select(targetNode, false);
+            setRolePopover(true);
+          }
+        } else {
+          if (!(selection.size === 1 && selection.has(targetNode)))
+            select(targetNode, false);
+          cycleShape(false);
+        }
+      }
+      break;
+    case "delete":
+      if (context === "edge") deleteSelectedEdge();
+      else deleteSelectedNodes();
+      break;
+    case "toggle-lock": {
+      if (context === "edge") break;
+      const targets =
+        context === "node" && targetNode
+          ? [targetNode]
+          : orderedSelectedNodes();
+      if (!targets.length) break;
+      const lockAll = targets.some((node) => !node.locked);
+      const title =
+        targets.length === 1
+          ? nodeTitle(targets[0]) || targets[0].id
+          : `${targets.length} selected nodes`;
+      applyLayerMutation(
+        lockAll ? `Locked ${title}` : `Unlocked ${title}`,
+        () => {
+          for (const node of targets) node.locked = lockAll;
+        },
+      );
+      break;
+    }
+    case "toggle-pin":
+      toggleSelectedPinned();
+      break;
+    case "copy-style":
+      copyStyle(false);
+      break;
+    case "align-row":
+      alignSelectedNodes(true);
+      break;
+    case "align-left":
+      alignSelectedNodes(false);
+      break;
+    case "add-label":
+      addConnectorLabel();
+      break;
+    case "cycle-route":
+      cycleSelectedEdgeRoute();
+      break;
+    case "toggle-dashed":
+      toggleSelectedEdgeDashed();
+      break;
+    case "toggle-bend":
+      toggleSelectedEdgeBend();
+      break;
+    case "reverse-edge":
+      reverseSelectedEdge();
+      break;
+  }
+}
+
+function executeRadialItem(item, state = radialState) {
+  if (!item || !state) return;
+  if (!radialEnabledDirs(state).includes(item.dir)) return;
+  const snapshotState = state;
+  closeRadial(false);
+  runRadialAction(item.id, snapshotState);
+}
 
 function cycleShape(backwards) {
   if (
@@ -14921,6 +16615,7 @@ function endArrow() {
 }
 
 canvas.onpointerdown = (e) => {
+  if (e.target.closest?.("#radial-menu")) return;
   cancelCamera();
   if (!graph || saving || drag || e.button !== 0) return;
   if (historyPending) {
@@ -15222,6 +16917,7 @@ canvas.ondblclick = (e) => {
     pickAt(e, true);
 };
 canvas.onkeydown = (e) => {
+  if (radialState) return;
   if (historyScrub || historyPending) return;
   if (
     e.target.matches(".node") &&
@@ -15572,6 +17268,65 @@ document.onkeydown = (e) => {
   const historyLabelTyping = Boolean(
     e.target.closest?.("#history-label-input"),
   );
+  if (radialState) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeRadial(true);
+      return;
+    }
+    if (!e.metaKey && !e.ctrlKey && !e.altKey && /^[1-8]$/.test(e.key)) {
+      e.preventDefault();
+      if (!e.repeat) executeRadialDigit(e.key);
+      return;
+    }
+    if (
+      e.key === "ArrowUp" ||
+      e.key === "ArrowRight" ||
+      e.key === "ArrowDown" ||
+      e.key === "ArrowLeft"
+    ) {
+      e.preventDefault();
+      if (!e.repeat) {
+        const direction = {
+          ArrowUp: "north",
+          ArrowRight: "east",
+          ArrowDown: "south",
+          ArrowLeft: "west",
+        }[e.key];
+        const next = radialNearestEnabledInDirection(
+          direction,
+          radialEnabledDirs(radialState),
+        );
+        if (next) {
+          radialState.activeDir = next;
+          updateRadialHighlight();
+        }
+      }
+      return;
+    }
+    if (e.key === "Tab") {
+      e.preventDefault();
+      if (!e.repeat) stepRadialActive(e.shiftKey ? -1 : 1);
+      return;
+    }
+    if (e.key === "[" || e.key === "]") {
+      e.preventDefault();
+      if (!e.repeat) stepRadialActive(e.key === "]" ? 1 : -1);
+      return;
+    }
+    if (e.key === "Enter" || e.key === " " || e.code === "Space") {
+      e.preventDefault();
+      if (!e.repeat) {
+        const active = radialState.items.find(
+          (entry) =>
+            entry.dir === radialState.activeDir &&
+            radialEnabledDirs(radialState).includes(entry.dir),
+        );
+        if (active) executeRadialItem(active, radialState);
+      }
+      return;
+    }
+  }
   if (e.key === "Escape" && (historyOpen || historyScrub || historyPending)) {
     e.preventDefault();
     exitHistoryScrub(false);
@@ -15612,6 +17367,44 @@ document.onkeydown = (e) => {
   }
   if (historyScrub || historyPending) return;
   if (historyOpen) return;
+  if (
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    e.shiftKey &&
+    !e.repeat &&
+    !typingInField &&
+    !presentState.active &&
+    !editor &&
+    !drag &&
+    !saving &&
+    !conflict &&
+    !historyScrub &&
+    !historyPending &&
+    graph?.shapes &&
+    (e.code === "KeyR" || e.key.toLowerCase() === "r")
+  ) {
+    e.preventDefault();
+    toggleRadialForSelection();
+    return;
+  }
+  if (
+    !e.repeat &&
+    !typingInField &&
+    !presentState.active &&
+    !editor &&
+    !drag &&
+    !saving &&
+    !conflict &&
+    !historyScrub &&
+    !historyPending &&
+    graph?.shapes &&
+    (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))
+  ) {
+    e.preventDefault();
+    if (!radialState) openRadialFromSelection();
+    return;
+  }
   if (
     !e.metaKey &&
     !e.ctrlKey &&
@@ -16135,50 +17928,9 @@ document.onkeydown = (e) => {
     selection.size
   ) {
     const selected = [...selection].filter((n) => n && !n.hidden);
-    const removable = selected.filter((n) => !n.locked);
-    if (selected.length && !removable.length) {
+    if (selected.length) {
       e.preventDefault();
-      status("Layer is locked — unlock in Layers to edit");
-      return;
-    }
-    const idSet = new Set(removable.map((n) => n.id));
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const n of graph.nodes) {
-        if (n.parentId && idSet.has(n.parentId) && !idSet.has(n.id)) {
-          if (n.locked) {
-            e.preventDefault();
-            status("Cannot delete frame containing locked layers");
-            return;
-          }
-          idSet.add(n.id);
-          removable.push(n);
-          grew = true;
-        }
-      }
-    }
-    if (removable.length) {
-      e.preventDefault();
-      clearEdge();
-      const removedEdges = graph.edges.filter(
-        (edge) => idSet.has(edge.source) || idSet.has(edge.target),
-      );
-      for (const edge of removedEdges) {
-        const i = graph.edges.indexOf(edge);
-        if (i >= 0) graph.edges.splice(i, 1);
-      }
-      for (const n of removable) {
-        selection.delete(n);
-        const i = graph.nodes.indexOf(n);
-        if (i >= 0) graph.nodes.splice(i, 1);
-        unmount(n);
-      }
-      undo.push({ deleted: { nodes: removable, edges: removedEdges } });
-      redo.length = 0;
-      prunePresentationFrames();
-      preview();
-      controls();
+      deleteSelectedNodes();
       return;
     }
   }
@@ -16624,6 +18376,12 @@ for (const b of paperMenu.querySelectorAll("[data-paper-tone]"))
   b.onclick = () => setPaper({ tone: b.dataset.paperTone });
 document.addEventListener("pointerdown", (e) => {
   if (
+    radialState &&
+    !e.target.closest?.("#radial-menu") &&
+    !(e.button === 2 && radialState.dragging)
+  )
+    closeRadial(false);
+  if (
     (historyOpen || historyScrub || historyPending) &&
     !e.target.closest?.("#history-wrap") &&
     !e.target.closest?.("main")
@@ -16819,6 +18577,17 @@ $("plus").onclick = () => scale(1.25);
 window.onresize = fit;
 window.addEventListener("resize", () => {
   if (rolePopoverOpen) positionRolePopover();
+  if (radialState) {
+    const clamped = clampRadialCenter(
+      radialState.centerX,
+      radialState.centerY,
+      canvas.clientWidth,
+      canvas.clientHeight,
+    );
+    radialState.centerX = clamped.x;
+    radialState.centerY = clamped.y;
+    renderRadialMenu();
+  }
 });
 window.onbeforeunload = (e) => {
   if (
@@ -17991,6 +19760,8 @@ function mountScene(data, opts = {}) {
   slashState = null;
   slashPalette.hidden = true;
   slashAnchor.hidden = true;
+  closeRadial(false);
+  radialPointerAt = 0;
   layoutPreviewAbort?.abort();
   layoutPreviewAbort = null;
   layoutPending = false;

@@ -82,6 +82,10 @@ impl Appearance {
     }
 }
 
+pub(super) fn editable(n: &FlowNode) -> bool {
+    Appearance::read(n).is_some()
+}
+
 impl Architecture {
     pub(super) fn copy_style(&mut self, sticky: bool, w: &mut Window, cx: &mut Context<Self>) {
         let Some(n) = direct::selected_shape(self.core.state.read(cx)) else {

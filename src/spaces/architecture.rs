@@ -24,6 +24,7 @@ mod pages;
 pub(crate) mod paint;
 pub(crate) mod palette;
 mod presentation;
+pub(crate) mod radial;
 mod recent;
 pub(crate) mod recognition;
 mod recovery;
@@ -109,6 +110,7 @@ pub struct Architecture {
     pointer: Option<Point<Pixels>>,
     slash: Option<slash::SlashState>,
     slash_input: Entity<InputState>,
+    radial: Option<radial::RadialMenu>,
     views_open: bool,
     bookmark_input: Entity<InputState>,
     renaming_bookmark: Option<String>,
@@ -1514,9 +1516,30 @@ impl Render for Architecture {
             }
         }))
         .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                s.begin_radial_right_press(e, w, cx);
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Right,
+            cx.listener(|s, e: &MouseUpEvent, w, cx| {
+                s.finish_radial_right_press(e, w, cx);
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Right,
+            cx.listener(|s, e: &MouseUpEvent, w, cx| {
+                s.finish_radial_right_press(e, w, cx);
+            }),
+        )
+        .on_mouse_down(
             MouseButton::Left,
             cx.listener(|s, e: &MouseDownEvent, w, cx| {
                 s.pointer = Some(e.position);
+                if s.radial.take().is_some() {
+                    cx.notify();
+                }
                 if s.layout_preview.is_some() || s.layout_open {
                     s.cancel_layout_preview(w, cx);
                 }
@@ -1566,6 +1589,7 @@ impl Render for Architecture {
         )
         .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
             s.pointer = Some(e.position);
+            s.update_radial_drag(e, cx);
             if s.focus && s.drag.is_none() {
                 let y = e.position.y.as_f32() - s.core.flow.read(cx).canvas_origin().1;
                 let revealed = reveal_dock(s.dock_revealed, y);
@@ -1990,6 +2014,25 @@ impl Render for Architecture {
                 }
                 return;
             }
+            if this.radial.is_some() {
+                if key.modifiers.shift
+                    && !key.modifiers.platform
+                    && !key.modifiers.control
+                    && !key.modifiers.alt
+                    && (key.key.eq_ignore_ascii_case("r") || key.key == "f10")
+                {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        this.close_radial(w, cx);
+                    }
+                    return;
+                }
+                cx.stop_propagation();
+                if !event.is_held {
+                    this.handle_radial_key(&key.key, key.modifiers.shift, w, cx);
+                }
+                return;
+            }
             if !this.presenting
                 && this.editing.is_none()
                 && this.slash.is_none()
@@ -2323,6 +2366,20 @@ impl Render for Architecture {
                 this.set_visual_style(VisualStyle::ALL[(index + 1) % VisualStyle::ALL.len()], cx);
                 return;
             }
+            if no_text_input
+                && !this.presenting
+                && this.branch.is_none()
+                && !key.modifiers.platform
+                && !key.modifiers.control
+                && !key.modifiers.alt
+                && key.modifiers.shift
+                && !event.is_held
+                && (key.key.eq_ignore_ascii_case("r") || key.key == "f10")
+            {
+                cx.stop_propagation();
+                this.open_radial_from_selection(w, cx);
+                return;
+            }
             if key.modifiers.platform
                 || key.modifiers.control
                 || key.modifiers.alt
@@ -2566,7 +2623,8 @@ impl Render for Architecture {
                 && self.tool == "select"
                 && !self.presenting
                 && !self.design_system_open
-                && !self.history_open,
+                && !self.history_open
+                && self.radial.is_none(),
             |el| {
                 el.when_some(self.selection_bar(cx), |el, bar| el.child(bar))
                     .when_some(self.branch_controls(cx), |el, controls| el.child(controls))
@@ -2578,6 +2636,7 @@ impl Render for Architecture {
         )
         .child(self.design_system_popover(cx))
         .child(self.history_popover(cx))
+        .when_some(self.radial_overlay(cx), |el, overlay| el.child(overlay))
         .when_some(self.focus_exit(cx), |el, exit| el.child(exit))
         .when_some(self.focus_reveal(cx), |el, reveal| el.child(reveal))
         .when_some(self.presentation_overlay(cx), |el, overlay| {
@@ -2646,6 +2705,14 @@ impl Render for Architecture {
         let wide = window.viewport_size().width.as_f32() >= 1100.;
         h_flex()
             .size_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, _, _, cx| {
+                    if s.radial.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
                 let k = &e.keystroke;
                 if s.port_input.focus_handle(cx).is_focused(w) {
@@ -2804,7 +2871,7 @@ impl Dashboard for Architecture {
                         insertion::drag_plan(state, window.modifiers().alt)
                             .map_or_else(|| div().into_any_element(), |plan| plan.preview(state,cx))
                     })
-                    .context_menu(|menu, state, _, cx| tools::context(menu, state, cx))
+                    .suppress_context_menu(true)
                     .default_renderer(move |n, _, cx| {
                         let id = n.id.clone();
                         let owner = owner.clone();
@@ -3082,6 +3149,7 @@ impl Dashboard for Architecture {
             pointer: None,
             slash: None,
             slash_input,
+            radial: None,
             views_open: false,
             bookmark_input,
             renaming_bookmark: None,
@@ -3279,6 +3347,10 @@ impl Dashboard for Architecture {
                 KeyHelp::new("Shape key, Enter", "Place a shape and type its label"),
                 KeyHelp::new("⌘S / ⇧⌘S", "Save drawing / Save As"),
                 KeyHelp::new("/", "Open slash palette at pointer"),
+                KeyHelp::new(
+                    "⇧R",
+                    "Open radial context menu (1–8, arrows, or right-drag flick)",
+                ),
                 KeyHelp::new("B / 1–9", "Saved views / jump to bookmark 1–9"),
                 KeyHelp::new("M", "Toggle minimap"),
                 KeyHelp::new("Z", "Cycle semantic zoom"),

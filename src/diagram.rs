@@ -651,7 +651,16 @@ fn browser_node(id: &str, kind: &str) -> bool {
     if kind == "Boundary" {
         return id.starts_with("frame-") && valid_browser_id(id);
     }
-    id.starts_with("web-") && BASIC.iter().any(|(key, _)| *key == kind)
+    id.starts_with("web-") && valid_browser_id(id) && valid_browser_kind(kind)
+}
+
+fn valid_browser_kind(kind: &str) -> bool {
+    !kind.is_empty()
+        && kind.len() <= 80
+        && !kind.chars().any(char::is_control)
+        && !ink::is_stroke(kind)
+        && kind != "text"
+        && kind != "Boundary"
 }
 
 fn valid_text(text: &str) -> bool {
@@ -1342,7 +1351,12 @@ impl Diagram {
         {
             return Err("Unknown node for semantic role".into());
         }
-        validate_semantic_roles(&self.state.nodes, &semantic_roles, &locked)?;
+        let added_kinds: HashMap<&str, &str> = layout
+            .add_nodes
+            .iter()
+            .map(|draft| (draft.id.as_str(), draft.kind.as_str()))
+            .collect();
+        validate_semantic_roles(&self.state.nodes, &added_kinds, &semantic_roles, &locked)?;
         if let Some(ref list) = bookmarks {
             if self.board != Board::Architecture {
                 return Err("Viewport bookmarks require a Draw document".into());
@@ -2031,6 +2045,21 @@ impl Diagram {
         }
         let mut additions = Vec::new();
         let mut restored = Vec::new();
+        let added_ids: HashSet<String> = layout
+            .add_nodes
+            .iter()
+            .map(|draft| draft.id.clone())
+            .collect();
+        let mut added_styles = HashMap::new();
+        let mut added_text_styles = HashMap::new();
+        for id in &added_ids {
+            if let Some(style) = layout.styles.remove(id.as_str()) {
+                added_styles.insert(id.clone(), style);
+            }
+            if let Some(style) = layout.text_styles.remove(id.as_str()) {
+                added_text_styles.insert(id.clone(), style);
+            }
+        }
         for draft in &layout.add_nodes {
             let comp_def = if let Some(component_id) = &draft.component_id {
                 if !gpui_flow::is_valid_component_id(component_id) {
@@ -2186,6 +2215,18 @@ impl Diagram {
                         .unwrap_or(0);
                     node.z_index = (max_z + 1).max(1);
                 }
+            } else if draft.kind != "Boundary" {
+                let max_z = state
+                    .nodes
+                    .iter()
+                    .chain(additions.iter())
+                    .filter(|existing| existing.z_index > 0)
+                    .map(|existing| existing.z_index)
+                    .max()
+                    .unwrap_or(0);
+                if max_z > 0 {
+                    node.z_index = max_z + 1;
+                }
             }
             if let Some(style) = frame_style {
                 node.frame_style = style;
@@ -2196,6 +2237,32 @@ impl Diagram {
             }
             if let Some(style) = draft.appearance {
                 style.apply(&mut node);
+            }
+            if let Some(style) = added_styles.get(&draft.id) {
+                if locked_overrides
+                    .get(draft.id.as_str())
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    return Err(format!("Layer {} is locked", draft.id));
+                }
+                if draft.kind == "text" || !formats::simple(&draft.kind) || !style.valid() {
+                    return Err(format!("Invalid style for {}", draft.id));
+                }
+                style.apply(&mut node);
+            }
+            if let Some(style) = added_text_styles.get(&draft.id) {
+                if locked_overrides
+                    .get(draft.id.as_str())
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    return Err(format!("Layer {} is locked", draft.id));
+                }
+                if !notes::editable(&node) {
+                    return Err(format!("Invalid text style for {}", draft.id));
+                }
+                node.text_style = *style;
             }
             if draft.wrap && draft.kind == "text" {
                 notes::grow(&mut node);
@@ -3512,19 +3579,28 @@ fn prune_presentation_frame_refs(
 
 fn validate_semantic_roles(
     nodes: &[gpui_flow::FlowNode],
+    added: &HashMap<&str, &str>,
     roles: &HashMap<String, Option<gpui_flow::SemanticRole>>,
     locked: &BTreeMap<String, bool>,
 ) -> Result<(), String> {
     for (id, role) in roles {
-        let Some(node) = nodes.iter().find(|node| node.id.as_ref() == id.as_str()) else {
+        if let Some(node) = nodes.iter().find(|node| node.id.as_ref() == id.as_str()) {
+            let effective_locked = locked.get(id).copied().unwrap_or(node.locked);
+            if effective_locked {
+                return Err(format!("Layer {id} is locked"));
+            }
+            if !node.stroke_points.is_empty() || ink::is_stroke(kind(node)) {
+                return Err("Ink cannot have a semantic role".into());
+            }
+        } else if let Some(added_kind) = added.get(id.as_str()) {
+            if locked.get(id).copied().unwrap_or(false) {
+                return Err(format!("Layer {id} is locked"));
+            }
+            if ink::is_stroke(added_kind) {
+                return Err("Ink cannot have a semantic role".into());
+            }
+        } else {
             return Err(format!("Unknown node for semantic role: {id}"));
-        };
-        let effective_locked = locked.get(id).copied().unwrap_or(node.locked);
-        if effective_locked {
-            return Err(format!("Layer {id} is locked"));
-        }
-        if !node.stroke_points.is_empty() || ink::is_stroke(kind(node)) {
-            return Err("Ink cannot have a semantic role".into());
         }
         let _ = role;
     }
@@ -8881,5 +8957,93 @@ Handles orders",
                 .unwrap()["textStyle"],
             json!({"font":"mono","size":"large","align":"left","bold":true})
         );
+    }
+
+    #[test]
+    fn browser_duplicate_batch_adds_c4_cards_styled_nodes_roles_parents_and_internal_edges() {
+        use gpui_flow::{SemanticRole, TextStyle};
+        let mut diagram = diagram_with(vec![card("ledger", "Ledger Core", "Container")], vec![]);
+        let source = card("styled", "Styled", "rectangle");
+        let style = Appearance::read(&source).unwrap();
+        let text_style = TextStyle {
+            bold: true,
+            ..Default::default()
+        };
+        let batch = layout_edit(json!({
+            "add_nodes": [
+                {
+                    "id": "frame-dup",
+                    "kind": "Boundary",
+                    "position": {"x": 0.0, "y": 0.0},
+                    "size": [360.0, 240.0],
+                    "text": "Group",
+                    "sketch": false
+                },
+                {
+                    "id": "web-dup-1",
+                    "kind": "Container",
+                    "position": {"x": 240.0, "y": 0.0},
+                    "size": [176.0, 88.0],
+                    "text": "Ledger Core",
+                    "sketch": false
+                },
+                {
+                    "id": "web-dup-2",
+                    "kind": "rectangle",
+                    "position": {"x": 480.0, "y": 0.0},
+                    "size": [176.0, 88.0],
+                    "text": "Styled",
+                    "sketch": false
+                },
+                {
+                    "id": "note-dup",
+                    "kind": "text",
+                    "position": {"x": 480.0, "y": 140.0},
+                    "size": [176.0, 44.0],
+                    "text": "Note",
+                    "sketch": false
+                }
+            ],
+            "styles": {"web-dup-2": style},
+            "text_styles": {"note-dup": text_style},
+            "semantic_roles": {"web-dup-1": "risk", "web-dup-2": "store"},
+            "parents": {"web-dup-2": "frame-dup"},
+            "pinned": {"web-dup-2": true},
+            "add_edges": [
+                {"id": "arrow-dup", "source": "web-dup-1", "target": "web-dup-2"}
+            ]
+        }));
+        diagram.apply_layout(batch).unwrap();
+        let container = diagram.state.get_node(&"web-dup-1".into()).unwrap();
+        assert_eq!(kind(container), "Container");
+        assert_eq!(container.semantic_role, Some(SemanticRole::Risk));
+        let styled = diagram.state.get_node(&"web-dup-2".into()).unwrap();
+        assert_eq!(Appearance::read(styled), Some(style));
+        assert_eq!(styled.semantic_role, Some(SemanticRole::Store));
+        assert_eq!(styled.parent_id.as_deref(), Some("frame-dup"));
+        assert!(styled.pinned);
+        let note = diagram.state.get_node(&"note-dup".into()).unwrap();
+        assert_eq!(note.text_style, text_style);
+        assert!(diagram.state.edges.iter().any(|edge| {
+            edge.id == "arrow-dup" && edge.source == "web-dup-1" && edge.target == "web-dup-2"
+        }));
+
+        let before = diagram.state.nodes.clone();
+        assert!(
+            diagram
+                .apply_layout(layout_edit(json!({
+                    "add_nodes": [{
+                        "id": "note-dup-4",
+                        "kind": "text",
+                        "position": {"x": 0.0, "y": 200.0},
+                        "size": [160.0, 44.0],
+                        "text": "Bad",
+                        "sketch": false
+                    }],
+                    "styles": {"note-dup-4": style}
+                })))
+                .is_err()
+        );
+        assert_eq!(diagram.state.nodes, before);
     }
 }

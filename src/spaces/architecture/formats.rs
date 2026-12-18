@@ -34,6 +34,9 @@ pub const BASIC: &[(&str, &str)] = &[
 pub fn simple(k: &str) -> bool {
     BASIC.iter().chain(VISIO).any(|(key, _)| *key == k)
 }
+pub fn is_basic(k: &str) -> bool {
+    matches!(k, "rectangle" | "diamond" | "ellipse" | "triangle")
+}
 pub const C4: &[(&str, &str)] = &[
     ("Person", "Person"),
     ("Person_Ext", "External person"),

@@ -52,6 +52,8 @@ Press **⇧V** (or choose **Version history…** in the **File** menu) to open t
 
 Use the **Paper** grid menu beside Style to choose **Dots**, **Lines** or **Plain** and switch between **Theme paper**, **Warm paper** and **Cool paper**. The grid adapts as you zoom so major intervals stay readable with subtle half-step subdivisions. Paper changes undo with **⌘Z** and save with the drawing JSON and SVG export.
 
+Right-click a canvas, shape, boundary, connector or multi-selection to open the **radial context menu** around the pointer. Click a sector or press its digit **1**–**8** for the action, or hold the right button and flick in a compass direction to run it on release (drag back to the centre hub to cancel). A short right-click stays open as a sticky menu: hover or use the **arrow keys**, cycle available sectors with **Tab** / **Shift+Tab** (or **`[`** / **`]`**), press **Enter** or **Space** to run, and **Escape** or a click outside to dismiss. Press **⇧R** (or **Shift+F10**) on the canvas to open the same radial menu at the selected shape, selection bounds, connector midpoint or pointer.
+
 Press **`/`** on the canvas to open the spatial slash palette at the pointer. Filter basic shapes, notes, starter layouts (**3-step flow**, **Decision branch**, **Hub and spoke**, **2×2 grid**), C4/flow shapes and installed library stencils, then use **↑**/**↓** and **Enter** (or click) to insert them at the anchor dot. Single shapes open inline labelling immediately; layouts insert all connected steps in one **⌘Z** undo step. **Escape** or clicking outside cancels.
 
 Click **Views** beside the zoom controls (or press **B**) to save, rename or delete named viewport bookmarks. Press **1** to **9** to jump to saved views, including in Focus mode. Bookmarks undo with **⌘Z** and save with the drawing JSON. Camera transitions ease smoothly into the target view and stop immediately on pan, zoom, minimap navigation or **Escape**; press **Shift+M** (or enable macOS Reduce Motion) for instant jumps.
@@ -125,6 +127,8 @@ Drag a box, drag a boundary header to move its contents, or focus a box and pres
 Press **F** (or **⌘\** / **Ctrl+\**, or click **Focus**) for focus mode. The header, footer and floating tool dock hide while keeping the drawing in place. Move the pointer to the top edge to reveal the tool dock, use **⌘S** / **⌘Z** as usual, and click **Exit focus** (or press **F**, **⌘\**, or **Escape** when idle) to restore the chrome.
 
 Click **Paper** in Draw to pick **Dots**, **Lines** or **Plain** and switch between **Theme**, **Warm** and **Cool** paper. The grid uses the same zoom-adaptive spacing as desktop Draw, keeps connector labels crisp over the paper, participates in Undo/Redo and saves with the file.
+
+Right-click on the Draw canvas, a shape or a connector for the same radial context menu, with right-drag flick gestures (release on a sector to run, pull back to the hub to cancel) and **⇧R** / **Shift+F10** keyboard access; the shared catalog is exposed as `radial` in `/api/scene`.
 
 Press **`/`** on the Draw canvas to open the slash palette at the pointer. Filter basic shapes, notes, **Frame** containers and starter layouts (**3-step flow**, **Decision branch**, **Hub and spoke**, **2×2 grid**) from the shared server catalog (`slash` in `/api/scene`), then press **Enter** or click to insert them at the anchor dot. One Undo removes an entire inserted layout and its connectors, even across saves. **Escape** cancels.
 
