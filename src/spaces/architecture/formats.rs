@@ -130,6 +130,7 @@ pub struct Drawing {
 pub fn document(state: &FlowState) -> Document {
     Document::new(state.nodes.clone(), state.edges.clone(), state.viewport)
         .with_paper(state.paper)
+        .with_style(state.style)
         .with_bookmarks(state.bookmarks.clone())
         .with_expanded_trunks(state.expanded_trunks.clone())
         .with_layout_constraints(state.layout_constraints.clone())

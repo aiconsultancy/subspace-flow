@@ -183,6 +183,8 @@ pub struct Layout {
     #[serde(default)]
     pub paper: Option<gpui_flow::Paper>,
     #[serde(default)]
+    pub style: Option<gpui_flow::VisualStyle>,
+    #[serde(default)]
     pub bookmarks: Option<Vec<gpui_flow::ViewportBookmark>>,
     #[serde(default)]
     pub expanded_trunks: Option<Vec<String>>,
@@ -239,6 +241,7 @@ impl Layout {
             || !self.reflow_frames.is_empty()
             || self.layout_constraints.is_some()
             || self.paper.is_some()
+            || self.style.is_some()
             || self.bookmarks.is_some()
             || self.expanded_trunks.is_some()
             || self.layout_preview.is_some()
@@ -681,6 +684,19 @@ struct LabelEdit {
     text: String,
 }
 
+fn apply_visual_style(state: &mut FlowState, style: gpui_flow::VisualStyle) {
+    state.style = style;
+    for node in &mut state.nodes {
+        node.sketch = false;
+        if kind(node) == "text" {
+            notes::grow_for(node, style);
+        }
+    }
+    for edge in &mut state.edges {
+        edge.sketch = false;
+    }
+}
+
 impl Diagram {
     pub fn trunks_json(state: &gpui_flow::FlowState) -> Vec<Value> {
         trunks_json(state)
@@ -714,6 +730,7 @@ impl Diagram {
         state.sync_boundary_collapse();
         state.viewport = doc.viewport;
         state.paper = doc.paper.unwrap_or_default();
+        state.style = doc.style;
         state.bookmarks = doc.bookmarks;
         state.set_expanded_trunks(doc.expanded_trunks);
         state.set_layout_constraints(doc.layout_constraints);
@@ -769,7 +786,8 @@ impl Diagram {
             .collect();
         json!({"name":name,"board":self.board,"revision":self.revision,"nodes":nodes,
             "edges":self.state.edges,"assets":artwork,"viewport":self.state.viewport,
-            "paper":self.state.paper,"bookmarks":self.state.bookmarks,
+            "paper":self.state.paper,"style":self.state.active_visual_style().id(),
+            "bookmarks":self.state.bookmarks,
             "expanded_trunks":self.state.expanded_trunks,
             "layout_constraints":self.state.layout_constraints,
             "presentation_frames":self.state.presentation_frames,
@@ -1082,6 +1100,7 @@ impl Diagram {
 
     pub fn apply_layout(&mut self, mut layout: Layout) -> Result<Vec<usize>, String> {
         let paper = layout.paper.take();
+        let style = layout.style.take();
         let bookmarks = layout.bookmarks.take();
         let expanded_trunks = layout.expanded_trunks.take();
         let presentation_frames = layout.presentation_frames.take();
@@ -1107,6 +1126,9 @@ impl Diagram {
             || !parents.is_empty();
         if paper.is_some() && self.board != Board::Architecture {
             return Err("Paper settings require a Draw document".into());
+        }
+        if style.is_some() && self.board != Board::Architecture {
+            return Err("Visual style requires a Draw document".into());
         }
         if let Some(ref list) = bookmarks {
             if self.board != Board::Architecture {
@@ -1186,12 +1208,16 @@ impl Diagram {
         if !has_other_edits
             && !has_pin_edits
             && (paper.is_some()
+                || style.is_some()
                 || bookmarks.is_some()
                 || expanded_trunks.is_some()
                 || presentation_frames.is_some())
         {
             if let Some(frames) = &presentation_frames {
                 validate_presentation_frames(frames, &self.state.nodes, &self.state.edges)?;
+            }
+            if let Some(style) = style {
+                apply_visual_style(&mut self.state, style);
             }
             if let Some(paper) = paper {
                 self.state.paper = paper;
@@ -1215,6 +1241,7 @@ impl Diagram {
             || !layout.target_cardinalities.is_empty()
             || !layout.ports.is_empty()
             || has_pin_edits
+            || style.is_some()
             || !frames.is_empty()
             || !reflow_frames.is_empty()
             || has_link_pages
@@ -1227,6 +1254,7 @@ impl Diagram {
                 self.state.layout_constraints.clone(),
                 self.state.isolated_layer.clone(),
                 self.state.presentation_frames.clone(),
+                self.state.style,
             )
         });
         let result = if !layout.add_edges.is_empty()
@@ -1579,6 +1607,7 @@ impl Diagram {
             && frames.is_empty()
             && reflow_frames.is_empty()
             && paper.is_none()
+            && style.is_none()
             && bookmarks.is_none()
             && expanded_trunks.is_none()
             && !has_link_pages
@@ -1638,17 +1667,27 @@ impl Diagram {
             Ok(changed)
         });
         if result.is_err()
-            && let Some((nodes, edges, layout_constraints, isolated_layer, presentation_frames)) =
-                rollback
+            && let Some((
+                nodes,
+                edges,
+                layout_constraints,
+                isolated_layer,
+                presentation_frames,
+                old_style,
+            )) = rollback
         {
             self.state.nodes = nodes;
             self.state.edges = edges;
             self.state.layout_constraints = layout_constraints;
             self.state.isolated_layer = isolated_layer;
             self.state.presentation_frames = presentation_frames;
+            self.state.style = old_style;
             self.state.rebuild_lookup();
         }
         if result.is_ok() {
+            if let Some(style) = style {
+                apply_visual_style(&mut self.state, style);
+            }
             if let Some(paper) = paper {
                 self.state.paper = paper;
             }
@@ -2521,6 +2560,7 @@ impl Diagram {
             .graph
             .clone();
         let paper = graph.paper.unwrap_or_default();
+        let style = graph.style;
         let bookmarks = graph.bookmarks;
         let expanded_trunks = graph.expanded_trunks;
         let layout_constraints = graph.layout_constraints;
@@ -2532,6 +2572,7 @@ impl Diagram {
         state.open_document(nodes, edges, viewport);
         state.sync_boundary_collapse();
         state.paper = paper;
+        state.style = style;
         state.bookmarks = bookmarks;
         state.set_expanded_trunks(expanded_trunks);
         state.set_layout_constraints(layout_constraints);
@@ -2552,6 +2593,7 @@ impl Diagram {
         let backup_edges = self.state.edges.clone();
         let backup_viewport = self.state.viewport;
         let backup_paper = self.state.paper;
+        let backup_style = self.state.style;
         let backup_bookmarks = self.state.bookmarks.clone();
         let backup_trunks = self.state.expanded_trunks.clone();
         let backup_constraints = self.state.layout_constraints.clone();
@@ -2607,10 +2649,11 @@ impl Diagram {
                         self.state.nodes[index].link_page = Some(SharedString::from(id.clone()));
                         self.flush_active_page()?;
                     }
+                    let current_style = self.state.active_visual_style();
                     self.pages.push(DrawingPage {
                         id: id.clone(),
                         name,
-                        graph: formats::empty_page_document(),
+                        graph: formats::empty_page_document().with_style(current_style),
                     });
                     if switch {
                         self.active_page = id.clone();
@@ -2702,6 +2745,7 @@ impl Diagram {
             state.open_document(backup_nodes, backup_edges, backup_viewport);
             state.sync_boundary_collapse();
             state.paper = backup_paper;
+            state.style = backup_style;
             state.bookmarks = backup_bookmarks;
             state.set_expanded_trunks(backup_trunks);
             state.set_layout_constraints(backup_constraints);

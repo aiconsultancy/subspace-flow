@@ -158,6 +158,7 @@ function setFocus(on) {
     if (presentState.active) stopPresentation();
     if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
     setPaperMenu(false);
+    setStyleMenu(false);
     setViewsMenu(false);
     setPagesMenu(false);
     if (presentOpen) setPresentMenu(false);
@@ -191,6 +192,11 @@ let tool = "select";
 const tools = Array.from($("tools").querySelectorAll("button"));
 const paperMenu = $("paper-menu");
 const paperButtons = Array.from(paperMenu.querySelectorAll("button"));
+const styleWrap = $("style-wrap"),
+  styleBtn = $("style-btn"),
+  styleLabel = $("style-label"),
+  styleMenu = $("style-menu"),
+  styleList = $("style-list");
 const viewsWrap = $("views-wrap"),
   viewsMenu = $("views-menu"),
   viewsList = $("views-list"),
@@ -310,6 +316,9 @@ const undo = [],
   redo = [];
 let savedPaper = { pattern: "dots", tone: "theme" };
 let paperOpen = false;
+let savedStyle = "clean";
+let previewedStyle = "clean";
+let styleOpen = false;
 let savedBookmarks = [];
 let savedPresentationFrames = [];
 let presentOpen = false;
@@ -675,6 +684,178 @@ const defaultPaperPalette = {
   warm: { bg: 0xf6ecd8, major: 0xd0bfa3, minor: 0xe5dac4 },
   cool: { bg: 0xecf3fb, major: 0xb6cce4, minor: 0xd4e2f2 },
 };
+const VISUAL_STYLE_IDS = [
+  "clean",
+  "pencil",
+  "marker",
+  "notebook",
+  "blueprint",
+  "architectural",
+  "comic",
+];
+const DEFAULT_VISUAL_STYLES = [
+  {
+    id: "clean",
+    label: "Clean",
+    summary: "Crisp vector lines with soft shadows",
+  },
+  {
+    id: "pencil",
+    label: "Pencil",
+    summary: "Warm paper with graphite sketch lines",
+  },
+  {
+    id: "marker",
+    label: "Marker",
+    summary: "Bright fills with bold marker outlines",
+  },
+  {
+    id: "notebook",
+    label: "Notebook",
+    summary: "Ruled cream paper with a margin line",
+  },
+  {
+    id: "blueprint",
+    label: "Blueprint",
+    summary: "Cobalt drafting sheet with cyan ink",
+  },
+  {
+    id: "architectural",
+    label: "Architectural",
+    summary: "Vellum grid with fine drafting lines",
+  },
+  {
+    id: "comic",
+    label: "Comic",
+    summary: "Halftone pop with heavy ink outlines",
+  },
+];
+const DEFAULT_STYLE_CANVASES = {
+  clean: {
+    theme: {
+      bg: "#f8fafc",
+      major: "#cbd5e1",
+      minor: "#e2e8f0",
+      pattern: "dots",
+      marginRule: null,
+      darkSurface: false,
+    },
+    warm: {
+      bg: "#f6ecd8",
+      major: "#d0bfa3",
+      minor: "#e5dac4",
+      pattern: "dots",
+      marginRule: null,
+      darkSurface: false,
+    },
+    cool: {
+      bg: "#ecf3fb",
+      major: "#b6cce4",
+      minor: "#d4e2f2",
+      pattern: "dots",
+      marginRule: null,
+      darkSurface: false,
+    },
+  },
+  pencil: {
+    theme: {
+      bg: "#f7f4ec",
+      major: "#cbc3b2",
+      minor: "#ded8ca",
+      pattern: "dots",
+      marginRule: null,
+      darkSurface: false,
+    },
+  },
+  marker: {
+    theme: {
+      bg: "#fcfcfd",
+      major: "#d0d6e0",
+      minor: "#e3e7ee",
+      pattern: "dots",
+      marginRule: null,
+      darkSurface: false,
+    },
+  },
+  notebook: {
+    theme: {
+      bg: "#fbf7ea",
+      major: "#b9d3ea",
+      minor: "#d9e7f3",
+      pattern: "ruled",
+      marginRule: { x: 40, color: "#e5989b" },
+      darkSurface: false,
+    },
+  },
+  blueprint: {
+    theme: {
+      bg: "#0d3660",
+      major: "#2c6ca8",
+      minor: "#1a4d7f",
+      pattern: "cross",
+      marginRule: null,
+      darkSurface: true,
+    },
+    warm: {
+      bg: "#103557",
+      major: "#326a99",
+      minor: "#1d4d75",
+      pattern: "cross",
+      marginRule: null,
+      darkSurface: true,
+    },
+    cool: {
+      bg: "#092c54",
+      major: "#2462a1",
+      minor: "#144375",
+      pattern: "cross",
+      marginRule: null,
+      darkSurface: true,
+    },
+  },
+  architectural: {
+    theme: {
+      bg: "#f4f2ec",
+      major: "#c2c0b6",
+      minor: "#dcdad2",
+      pattern: "cross",
+      marginRule: null,
+      darkSurface: false,
+    },
+  },
+  comic: {
+    theme: {
+      bg: "#fffbec",
+      major: "#e3d5b2",
+      minor: "#f0e7cf",
+      pattern: "dots",
+      marginRule: null,
+      darkSurface: false,
+    },
+  },
+};
+function normalizeVisualStyle(value) {
+  return VISUAL_STYLE_IDS.includes(value) ? value : "clean";
+}
+function visualStyles() {
+  const served = Array.isArray(graph?.styles) ? graph.styles : [];
+  return VISUAL_STYLE_IDS.map((id) => {
+    const fallback =
+      DEFAULT_VISUAL_STYLES.find((item) => item.id === id) ??
+      DEFAULT_VISUAL_STYLES[0];
+    const match = served.find((item) => item && item.id === id);
+    return {
+      id,
+      label: match?.label || fallback.label,
+      summary: match?.summary || fallback.summary,
+    };
+  });
+}
+function cssColor(value, fallback = "#f8fafc") {
+  if (typeof value === "number" && Number.isFinite(value)) return rgb(value);
+  if (typeof value === "string" && value.trim()) return value.trim();
+  return fallback;
+}
 function blendRgb(a, b, t) {
   const k = Math.max(0, Math.min(1, t));
   const mix = (shift) => {
@@ -702,16 +883,83 @@ function paperColors(tone) {
     defaultPaperPalette.theme
   );
 }
+function styleCanvasFallback(style, tone) {
+  const canvases =
+    DEFAULT_STYLE_CANVASES[style] ?? DEFAULT_STYLE_CANVASES.clean;
+  return canvases[tone] ?? canvases.theme;
+}
+function resolveCanvasStyle() {
+  const style = normalizeVisualStyle(graph?.style);
+  const paper = graph?.paper ?? { pattern: "dots", tone: "theme" };
+  const tone =
+    paper.tone === "warm" || paper.tone === "cool" ? paper.tone : "theme";
+  const fallback = styleCanvasFallback(style, tone);
+  const served = graph?.styleCanvases?.[style]?.[tone];
+  let resolved = { ...fallback, ...(served ?? {}) };
+  if (style === "clean") {
+    const colors = paperColors(tone);
+    resolved = {
+      ...resolved,
+      bg: cssColor(colors.bg),
+      major: cssColor(colors.major),
+      minor: cssColor(colors.minor),
+      pattern: "dots",
+      marginRule: null,
+      darkSurface: false,
+    };
+  } else if (style !== "blueprint" && tone !== "theme") {
+    const baseServed = graph?.styleCanvases?.[style]?.theme;
+    const base = {
+      ...styleCanvasFallback(style, "theme"),
+      ...(baseServed ?? {}),
+    };
+    const colors = paperColors(tone);
+    resolved = {
+      ...resolved,
+      bg: cssColor(colors.bg),
+      major: cssColor(colors.major),
+      minor: cssColor(colors.minor),
+      pattern: base.pattern ?? resolved.pattern,
+      marginRule: base.marginRule ?? resolved.marginRule,
+      darkSurface: Boolean(base.darkSurface),
+    };
+  }
+  const pattern = paper.pattern ?? "dots";
+  if (pattern !== "dots") {
+    resolved.pattern = pattern === "lines" ? "cross" : "plain";
+    if (resolved.pattern !== "ruled") resolved.marginRule = null;
+  }
+  const marginRule =
+    resolved.marginRule &&
+    typeof resolved.marginRule === "object" &&
+    Number.isFinite(Number(resolved.marginRule.x))
+      ? resolved.marginRule
+      : null;
+  return {
+    bg: cssColor(resolved.bg),
+    major: cssColor(resolved.major),
+    minor: cssColor(resolved.minor),
+    pattern: resolved.pattern ?? "dots",
+    marginRule,
+    darkSurface: Boolean(resolved.darkSurface),
+  };
+}
 function applyGrid() {
   const paper = graph?.paper ?? { pattern: "dots", tone: "theme" };
-  const { bg, major } = paperColors(paper.tone);
-  canvas.style.backgroundColor = rgb(bg);
+  const resolved = resolveCanvasStyle();
+  const bg = resolved.bg;
+  const majorHex = resolved.major;
+  const minorHex = resolved.minor;
+  canvas.style.backgroundColor = bg;
   canvas.dataset.paperPattern = paper.pattern;
   canvas.dataset.paperTone = paper.tone;
-  if (paper.pattern === "plain") {
+  canvas.dataset.visualStyle = normalizeVisualStyle(graph?.style);
+  document.body.dataset.darkCanvas = resolved.darkSurface ? "1" : "0";
+  if (resolved.pattern === "plain") {
     canvas.style.backgroundImage = "none";
     canvas.style.backgroundSize = "";
     canvas.style.backgroundPosition = "";
+    canvas.style.backgroundRepeat = "";
     return;
   }
   const step = adaptiveGridStep(zoom);
@@ -719,24 +967,40 @@ function applyGrid() {
   const m = step.screenMinor;
   const ox = ((tx % s) + s) % s;
   const oy = ((ty % s) + s) % s;
-  const majorHex = rgb(major);
   const drawMinor = step.minorAlpha > 0.01;
-  const minorHex = rgb(blendRgb(bg, major, step.minorAlpha));
-  let images;
-  let sizes;
-  let positions;
-  if (paper.pattern === "dots") {
+  let images = [];
+  let sizes = [];
+  let positions = [];
+  let repeats = [];
+  if (resolved.pattern === "ruled") {
+    if (resolved.marginRule) {
+      const marginX = Number(resolved.marginRule.x) || 0;
+      const marginColor = cssColor(resolved.marginRule.color, "#e5989b");
+      images.push(
+        `linear-gradient(to right, ${marginColor} 1.5px, transparent 1.5px)`,
+      );
+      sizes.push("2px 100%");
+      positions.push(`${tx + marginX * zoom}px 0px`);
+      repeats.push("no-repeat");
+    }
+    images.push(`linear-gradient(to bottom, ${majorHex} 1px, transparent 1px)`);
+    sizes.push(`100% ${s}px`);
+    positions.push(`0px ${oy}px`);
+    repeats.push("repeat");
+  } else if (resolved.pattern === "dots") {
     images = [
       `radial-gradient(circle, ${majorHex} 1.15px, transparent 1.25px)`,
     ];
     sizes = [`${s}px ${s}px`];
     positions = [`${ox - s / 2}px ${oy - s / 2}px`];
+    repeats = ["repeat"];
     if (drawMinor) {
       images.push(
         `radial-gradient(circle, ${minorHex} 0.85px, transparent 0.95px)`,
       );
       sizes.push(`${m}px ${m}px`);
       positions.push(`${ox - m / 2}px ${oy - m / 2}px`);
+      repeats.push("repeat");
     }
   } else {
     images = [
@@ -745,6 +1009,7 @@ function applyGrid() {
     ];
     sizes = [`${s}px ${s}px`, `${s}px ${s}px`];
     positions = [`${ox}px ${oy}px`, `${ox}px ${oy}px`];
+    repeats = ["repeat", "repeat"];
     if (drawMinor) {
       images.push(
         `linear-gradient(to right, ${minorHex} 1px, transparent 1px)`,
@@ -752,17 +1017,134 @@ function applyGrid() {
       );
       sizes.push(`${m}px ${m}px`, `${m}px ${m}px`);
       positions.push(`${ox}px ${oy}px`, `${ox}px ${oy}px`);
+      repeats.push("repeat", "repeat");
     }
   }
   canvas.style.backgroundImage = images.join(", ");
   canvas.style.backgroundSize = sizes.join(", ");
   canvas.style.backgroundPosition = positions.join(", ");
+  canvas.style.backgroundRepeat = repeats.join(", ");
+}
+function renderStyleMenu() {
+  if (!styleList) return;
+  const active = normalizeVisualStyle(graph?.style);
+  styleList.replaceChildren();
+  for (const item of visualStyles()) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "style-item";
+    button.dataset.style = item.id;
+    button.setAttribute("aria-pressed", String(item.id === active));
+    const swatch = document.createElement("span");
+    swatch.className = "style-swatch";
+    swatch.dataset.style = item.id;
+    swatch.setAttribute("aria-hidden", "true");
+    const copy = document.createElement("span");
+    copy.className = "style-copy";
+    const name = document.createElement("span");
+    name.className = "style-name";
+    name.textContent = item.label;
+    const summary = document.createElement("span");
+    summary.className = "style-summary";
+    summary.textContent = item.summary;
+    copy.append(name, summary);
+    button.append(swatch, copy);
+    button.onclick = () => {
+      setStyleMenu(false, true);
+      setVisualStyle(item.id);
+    };
+    styleList.append(button);
+  }
+}
+function syncStyleControls() {
+  if (!styleWrap) return;
+  const supported = Boolean(graph?.shapes);
+  styleWrap.hidden = !supported;
+  if (!supported) {
+    setStyleMenu(false);
+    return;
+  }
+  const active = normalizeVisualStyle(graph.style);
+  graph.style = active;
+  const meta =
+    visualStyles().find((item) => item.id === active) ??
+    DEFAULT_VISUAL_STYLES[0];
+  styleLabel.textContent = active === "clean" ? "Style" : meta.label;
+  styleBtn.classList.toggle("active", active !== "clean");
+  styleBtn.title =
+    active === "clean"
+      ? "Visual style (Shift+Y)"
+      : `Visual style: ${meta.label} (Shift+Y)`;
+  const locked = saving || conflict || Boolean(drag);
+  styleBtn.disabled = locked;
+  if (locked) setStyleMenu(false);
+  for (const button of styleList.querySelectorAll(".style-item")) {
+    button.disabled = locked;
+    button.setAttribute(
+      "aria-pressed",
+      String(button.dataset.style === active),
+    );
+  }
+}
+function setStyleMenu(open, refocus = false) {
+  const next = Boolean(open && graph?.shapes && !saving && !conflict && !drag);
+  if (!next && !styleOpen) {
+    styleMenu.hidden = true;
+    styleBtn.setAttribute("aria-expanded", "false");
+    return;
+  }
+  if (next) {
+    if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
+    setPaperMenu(false);
+    if (viewsOpen) setViewsMenu(false);
+    if (pagesOpen) setPagesMenu(false);
+    if (presentOpen) setPresentMenu(false);
+    if (layersState.open) setLayersPanel(false);
+    if (linkPagePopoverOpen) setLinkPagePopover(false);
+    closeSlash(false);
+  }
+  styleOpen = next;
+  styleMenu.hidden = !styleOpen;
+  styleBtn.setAttribute("aria-expanded", String(styleOpen));
+  if (styleOpen) {
+    renderStyleMenu();
+    for (const button of styleList.querySelectorAll(".style-item"))
+      button.disabled = saving || conflict || Boolean(drag) || !graph?.shapes;
+  } else if (refocus && graph) {
+    canvas.focus({ preventScroll: true });
+  }
+}
+function setVisualStyle(next) {
+  if (!graph?.shapes || saving || drag || conflict) return;
+  const style = normalizeVisualStyle(next);
+  if (style === normalizeVisualStyle(graph.style)) return;
+  undo.push({ style: normalizeVisualStyle(graph.style) });
+  redo.length = 0;
+  graph.style = style;
+  applyGrid();
+  syncStyleControls();
+  controls();
+  preview();
+}
+function cycleVisualStyle() {
+  if (!graph?.shapes || saving || conflict || drag) return;
+  const current = normalizeVisualStyle(graph.style);
+  const index = VISUAL_STYLE_IDS.indexOf(current);
+  const next = VISUAL_STYLE_IDS[(index + 1) % VISUAL_STYLE_IDS.length];
+  setVisualStyle(next);
 }
 function setPaperMenu(open) {
-  paperOpen = open;
+  const next = Boolean(open && graph?.shapes && !saving && !conflict && !drag);
+  if (!next && !paperOpen) {
+    paperMenu.hidden = true;
+    $("paper").setAttribute("aria-expanded", "false");
+    return;
+  }
+  if (next && styleOpen) setStyleMenu(false);
+  paperOpen = next;
   paperMenu.hidden = !paperOpen;
   $("paper").setAttribute("aria-expanded", String(paperOpen));
-  if (open) {
+  if (paperOpen) {
     if (presentOpen) setPresentMenu(false);
     if (pagesOpen) setPagesMenu(false);
     if (linkPagePopoverOpen) setLinkPagePopover(false);
@@ -817,6 +1199,7 @@ function setViewsMenu(open) {
   if (viewsOpen) {
     if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
     setPaperMenu(false);
+    setStyleMenu(false);
     if (presentOpen) setPresentMenu(false);
     if (pagesOpen) setPagesMenu(false);
     if (linkPagePopoverOpen) setLinkPagePopover(false);
@@ -1274,6 +1657,7 @@ function setPresentMenu(open, refocus = false) {
   if (next) {
     if (layoutOpen || layoutPreview || layoutPending) setLayoutMenu(false);
     setPaperMenu(false);
+    setStyleMenu(false);
     setViewsMenu(false);
     if (pagesOpen) setPagesMenu(false);
     if (layersState.open) setLayersPanel(false);
@@ -1851,6 +2235,7 @@ function startPresentation(frameIndex = 0) {
   }
   if (layoutOpen || layoutPreview || layoutPending) setLayoutMenu(false);
   setPaperMenu(false);
+  setStyleMenu(false);
   setViewsMenu(false);
   if (pagesOpen) setPagesMenu(false);
   if (layersState.open) setLayersPanel(false);
@@ -2304,12 +2689,12 @@ function defaultFrameResize() {
 function isReflowFrame(node) {
   return Boolean(
     node &&
-      node.kind === "Boundary" &&
-      !node.collapsed &&
-      !node.locked &&
-      !node.hidden &&
-      !node.userHidden &&
-      cloneFrame(node.frame).reflow !== "none",
+    node.kind === "Boundary" &&
+    !node.collapsed &&
+    !node.locked &&
+    !node.hidden &&
+    !node.userHidden &&
+    cloneFrame(node.frame).reflow !== "none",
   );
 }
 
@@ -2768,6 +3153,7 @@ function setLayersPanel(open, refocus = false) {
   if (next) {
     if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
     setPaperMenu(false);
+    setStyleMenu(false);
     setViewsMenu(false);
     if (presentOpen) setPresentMenu(false);
     if (pagesOpen) setPagesMenu(false);
@@ -3198,9 +3584,9 @@ function renderLayers() {
 function isRegionNode(node) {
   return Boolean(
     node &&
-      !node.hidden &&
-      (node.kind === "Boundary" ||
-        graph.nodes.some((child) => !child.hidden && child.parent === node.id)),
+    !node.hidden &&
+    (node.kind === "Boundary" ||
+      graph.nodes.some((child) => !child.hidden && child.parent === node.id)),
   );
 }
 function resolvedEndpointId(nodeId) {
@@ -4775,15 +5161,15 @@ function renderPorts() {
     const connecting = nodeIsConnecting(node.id);
     const snapMatch = Boolean(
       snapPortTarget &&
-        snapPortTarget.nodeId === node.id &&
-        snapPortTarget.portId === portId &&
-        (snapPortTarget.role == null || snapPortTarget.role === role),
+      snapPortTarget.nodeId === node.id &&
+      snapPortTarget.portId === portId &&
+      (snapPortTarget.role == null || snapPortTarget.role === role),
     );
     const blockedMatch = Boolean(
       blockedPortTarget &&
-        blockedPortTarget.nodeId === node.id &&
-        blockedPortTarget.portId === portId &&
-        (blockedPortTarget.role == null || blockedPortTarget.role === role),
+      blockedPortTarget.nodeId === node.id &&
+      blockedPortTarget.portId === portId &&
+      (blockedPortTarget.role == null || blockedPortTarget.role === role),
     );
     pin.classList.toggle("selected", selected);
     pin.classList.toggle("connecting", connecting);
@@ -5108,6 +5494,7 @@ function setPortsPopover(open, refocus = false) {
   }
   if (next) {
     setPaperMenu(false);
+    setStyleMenu(false);
     setViewsMenu(false);
     if (presentOpen) setPresentMenu(false);
     if (layoutOpen || layoutPreview || layoutPending) setLayoutMenu(false);
@@ -5639,6 +6026,7 @@ function setLinkPagePopover(open, refocus = false) {
   }
   if (next) {
     setPaperMenu(false);
+    setStyleMenu(false);
     setViewsMenu(false);
     if (presentOpen) setPresentMenu(false);
     if (pagesOpen) setPagesMenu(false);
@@ -5993,6 +6381,7 @@ function setPagesMenu(open, refocus = false) {
   }
   if (next) {
     setPaperMenu(false);
+    setStyleMenu(false);
     setViewsMenu(false);
     if (presentOpen) setPresentMenu(false);
     if (layoutOpen || layoutPreview || layoutPending) setLayoutMenu(false);
@@ -6371,7 +6760,7 @@ function changes() {
       ? Boolean(before.dashed)
       : Boolean(
           edge.inherit &&
-            graph.edges.find((e) => e.id === edge.inherit)?.dashed,
+          graph.edges.find((e) => e.id === edge.inherit)?.dashed,
         );
     const dashed = Boolean(edge.dashed);
     if (dashed !== baseDashed) dashes[id] = dashed;
@@ -6400,6 +6789,10 @@ function changes() {
       edge_routes[id] = route;
   }
   const remove_edges = Array.from(removed, (e) => e.id);
+  const visualStyle =
+    normalizeVisualStyle(graph.style) !== normalizeVisualStyle(savedStyle)
+      ? { style: normalizeVisualStyle(graph.style) }
+      : {};
   const paper =
     graph.paper &&
     (graph.paper.pattern !== savedPaper.pattern ||
@@ -6430,6 +6823,7 @@ function changes() {
     ? { layout_constraints: cloneConstraints(layoutConstraints) }
     : {};
   return {
+    ...visualStyle,
     ...paper,
     ...bookmarks,
     ...presentationFrames,
@@ -6577,7 +6971,7 @@ function nodeDraft(n) {
     position: { x: n.x, y: n.y },
     size: [n.width, n.height],
     text: n.label,
-    sketch: n.sketch,
+    sketch: normalizeVisualStyle(graph.style) !== "clean" ? false : n.sketch,
     wrap: n.wrap,
     ...(n.kind === "Boundary" ? { frame: cloneFrame(n.frame) } : {}),
   };
@@ -6590,6 +6984,7 @@ function dirty(edits) {
         ? group.length > 0
         : Boolean(group && Object.keys(group).length),
     ) ||
+    Object.prototype.hasOwnProperty.call(edits, "style") ||
     Object.prototype.hasOwnProperty.call(edits, "bookmarks") ||
     Object.prototype.hasOwnProperty.call(edits, "presentation_frames") ||
     Object.keys(edits.source_cardinalities ?? {}).length > 0 ||
@@ -6716,6 +7111,7 @@ function openSlash() {
     return;
   if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
   setPaperMenu(false);
+  setStyleMenu(false);
   setViewsMenu(false);
   if (pagesOpen) setPagesMenu(false);
   if (linkPagePopoverOpen) setLinkPagePopover(false);
@@ -6822,7 +7218,10 @@ function createFrame(anchor) {
     width,
     height,
     z: Math.min(0, ...boundaryZ) - 1,
-    sketch: Boolean(graph.sketch),
+    sketch:
+      normalizeVisualStyle(graph.style) !== "clean"
+        ? false
+        : Boolean(graph.sketch),
     frame: defaultFrameStyle(),
     resize: defaultFrameResize(),
     draggable: true,
@@ -7191,7 +7590,10 @@ function finishInk(stroke, cancel) {
     draggable: true,
     connectable: false,
     resize: { minWidth: 8, minHeight: 8 },
-    sketch: graph.shapes.rectangle.appearance.sketch,
+    sketch:
+      normalizeVisualStyle(graph.style) !== "clean"
+        ? false
+        : graph.shapes.rectangle.appearance.sketch,
     symbol: new XMLSerializer().serializeToString(ink),
   };
   commitStroke(n);
@@ -7292,7 +7694,10 @@ function shapeDraft(box, kind = tool) {
     id: `web-${crypto.randomUUID()}`,
     label: "",
     z: 0,
-    sketch: template.appearance.sketch,
+    sketch:
+      normalizeVisualStyle(graph.style) !== "clean"
+        ? false
+        : template.appearance.sketch,
     draggable: true,
     editableLabel: true,
     textEditable: true,
@@ -8410,6 +8815,7 @@ function setLayoutMenu(open) {
   }
   if (graph?.board !== "architecture") return;
   setPaperMenu(false);
+  setStyleMenu(false);
   setViewsMenu(false);
   if (presentOpen) setPresentMenu(false);
   if (pagesOpen) setPagesMenu(false);
@@ -8754,7 +9160,10 @@ function newNote(point) {
     width,
     height,
     z: 0,
-    sketch: graph.nodes[0]?.sketch ?? true,
+    sketch:
+      normalizeVisualStyle(graph.style) !== "clean"
+        ? false
+        : (graph.nodes[0]?.sketch ?? true),
     draggable: true,
     editableLabel: true,
     textEditable: true,
@@ -8834,6 +9243,7 @@ function openEditor({
   if (textStyle != null) {
     const style = normalizeTextStyle(textStyle);
     field.classList.add("editor");
+    if (note) field.classList.add("note");
     field.style.fontFamily = textFontFamily(style.font);
     field.style.fontSize = `${textFontSize(style.size)}px`;
     field.style.textAlign = style.align;
@@ -10777,6 +11187,7 @@ function openSearch() {
   if (!graph) return;
   if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
   setPaperMenu(false);
+  setStyleMenu(false);
   setViewsMenu(false);
   if (pagesOpen) setPagesMenu(false);
   if (linkPagePopoverOpen) setLinkPagePopover(false);
@@ -10871,6 +11282,7 @@ function controls(message) {
   syncPortsPopover();
   syncLinkPagePopover();
   syncPaperControls();
+  syncStyleControls();
   renderViews();
   renderPresentMenu();
   renderPagesMenu();
@@ -10973,6 +11385,9 @@ async function preview(reflowFrames = null) {
     do {
       version = generation;
       const edits = changes();
+      const resultStyle = normalizeVisualStyle(graph?.style);
+      if (graph?.shapes && resultStyle !== previewedStyle)
+        edits.style = resultStyle;
       const reflow = takeReflowFrames();
       if (reflow) edits.reflow_frames = reflow;
       if (drag?.eraser)
@@ -10996,6 +11411,7 @@ async function preview(reflowFrames = null) {
         drag.latestPlacement = result.labelDrag.placement;
       }
       applyTrunksResult(result);
+      applyResultShapes(result);
       if (
         !saving &&
         (!(edits.probe || edits.insert) || version === generation)
@@ -11005,6 +11421,9 @@ async function preview(reflowFrames = null) {
         if (result.arrow) showTarget(result.arrow);
         if (version === generation || drag?.direction) {
           const visibility = applyVisibility(result);
+          if (result.symbols) applyResultSymbols(result.symbols);
+          if (edits.style !== undefined && result.symbols)
+            previewedStyle = resultStyle;
           renderNodes(result, version === generation);
           if (visibility) {
             refreshBoundarySymbols();
@@ -11039,6 +11458,36 @@ async function preview(reflowFrames = null) {
   }
 }
 
+function applyResultShapes(result) {
+  if (
+    result?.shapes &&
+    typeof result.shapes === "object" &&
+    !Array.isArray(result.shapes)
+  ) {
+    graph.shapes = result.shapes;
+  }
+}
+function applyResultSymbols(symbols) {
+  if (!symbols || typeof symbols !== "object") return;
+  let changed = false;
+  for (const n of graph.nodes) {
+    if (!Object.hasOwn(symbols, n.id)) continue;
+    const svg = symbols[n.id];
+    if (typeof svg !== "string") continue;
+    n.symbol = svg;
+    n.preview = svg;
+    const button = buttons.get(n.id);
+    if (button) setNodeSymbol(button, n, svg);
+    changed = true;
+  }
+  if (!changed) return;
+  showGrips();
+  renderPorts();
+  renderMinimap();
+  refreshBoundarySymbols();
+  renderLayers();
+  syncSearchAfterChange();
+}
 function renderNodes(result, applyBounds = true) {
   for (const n of graph.nodes) {
     if (n.kind === "Boundary") syncFrameToggle(n, buttons.get(n.id));
@@ -11375,6 +11824,15 @@ function restore(from, to) {
     controls();
     return;
   }
+  if (group.style) {
+    to.push({ style: normalizeVisualStyle(graph.style) });
+    graph.style = normalizeVisualStyle(group.style);
+    applyGrid();
+    syncStyleControls();
+    controls();
+    preview();
+    return;
+  }
   if (group.sweep) {
     clearEdge();
     to.push(group);
@@ -11486,6 +11944,9 @@ function syncSavedBaselines(result) {
     if (!current.has(edge)) removedEdges.set(edge, baseline);
   savedEdges = current;
   savedPaper = { ...graph.paper };
+  savedStyle = normalizeVisualStyle(graph.style);
+  graph.style = savedStyle;
+  previewedStyle = savedStyle;
   savedBookmarks = cloneBookmarks(graph.bookmarks);
   graph.presentation_frames = clonePresentationFrames(
     graph.presentation_frames ?? [],
@@ -11522,7 +11983,10 @@ async function save() {
       );
     graph.connections = result.connections;
     connections(result.connections, result.highlight);
+    applyResultShapes(result);
     applyVisibility(result);
+    if (result.symbols) applyResultSymbols(result.symbols);
+    if (result.symbols) previewedStyle = normalizeVisualStyle(graph.style);
     renderNodes(result, true);
     syncSavedBaselines(result);
     normalizePageNav();
@@ -11654,7 +12118,10 @@ function showTarget(arrow) {
           draggable: true,
           connectable: false,
           resize: { minWidth: 8, minHeight: 8 },
-          sketch: graph.shapes.rectangle.appearance.sketch,
+          sketch:
+            normalizeVisualStyle(graph.style) !== "clean"
+              ? false
+              : graph.shapes.rectangle.appearance.sketch,
           symbol: looseSymbol(toolKind, x, y, width, height, a, b),
         };
         endArrow();
@@ -12426,6 +12893,13 @@ document.onkeydown = (e) => {
     }
     return;
   }
+  if (e.target.closest?.("#style-menu")) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setStyleMenu(false, true);
+    }
+    return;
+  }
   if (e.target.closest?.("#ports-popover")) {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -12525,6 +12999,22 @@ document.onkeydown = (e) => {
     !typingEarly &&
     !focus.on &&
     !editor &&
+    graph?.shapes &&
+    (e.code === "KeyY" || e.key.toLowerCase() === "y")
+  ) {
+    e.preventDefault();
+    cycleVisualStyle();
+    return;
+  }
+  if (
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    e.shiftKey &&
+    !e.repeat &&
+    !typingEarly &&
+    !focus.on &&
+    !editor &&
     (e.code === "KeyL" || e.key.toLowerCase() === "l")
   ) {
     e.preventDefault();
@@ -12576,6 +13066,7 @@ document.onkeydown = (e) => {
     graph?.board === "architecture" &&
     e.key === "Enter" &&
     !paperOpen &&
+    !styleOpen &&
     !viewsOpen &&
     !pagesOpen &&
     !presentOpen &&
@@ -12604,6 +13095,12 @@ document.onkeydown = (e) => {
     return;
   }
   if (e.key === "Escape") {
+    if (styleOpen) {
+      e.preventDefault();
+      setStyleMenu(false);
+      canvas.focus({ preventScroll: true });
+      return;
+    }
     if (layoutOpen || layoutPreview || layoutPending) {
       e.preventDefault();
       cancelLayoutPreview();
@@ -12803,9 +13300,11 @@ document.onkeydown = (e) => {
   if (e.metaKey || e.ctrlKey) {
     if (paperOpen && e.key !== "Meta" && e.key !== "Control")
       setPaperMenu(false);
+    if (styleOpen && e.key !== "Meta" && e.key !== "Control")
+      setStyleMenu(false);
     const inChrome = Boolean(
       e.target.closest?.(
-        "input, textarea, [contenteditable], [role='menu'], [role='dialog'], #present-menu, #views-menu, #pages-menu, #paper-menu, #layout-menu, #ports-popover, #link-page-popover, #search-bar, #layers-panel, #slash-palette, #presenter-bar",
+        "input, textarea, [contenteditable], [role='menu'], [role='dialog'], #present-menu, #style-menu, #views-menu, #pages-menu, #paper-menu, #layout-menu, #ports-popover, #link-page-popover, #search-bar, #layers-panel, #slash-palette, #presenter-bar",
       ),
     );
     if (
@@ -12896,6 +13395,7 @@ document.onkeydown = (e) => {
   ) {
     e.preventDefault();
     setPaperMenu(false);
+    setStyleMenu(false);
     setFocus(!focus.on);
     return;
   }
@@ -12904,6 +13404,7 @@ document.onkeydown = (e) => {
       e.preventDefault();
       if (!e.repeat) {
         if (paperOpen) setPaperMenu(false);
+        if (styleOpen) setStyleMenu(false);
         cycleShape(e.key === "[");
       }
       return;
@@ -12913,6 +13414,7 @@ document.onkeydown = (e) => {
       e.preventDefault();
       if (!e.repeat) {
         if (paperOpen) setPaperMenu(false);
+        if (styleOpen) setStyleMenu(false);
         if (b) chooseTool(b.dataset.tool);
         else keyboardShape();
       }
@@ -13114,12 +13616,14 @@ exitPresent.onclick = () => stopPresentation();
 presentPrev.onclick = () => stepPresentation(-1);
 presentNext.onclick = () => stepPresentation(1);
 presentPause.onclick = () => togglePresentationPause();
+styleBtn.onclick = () => setStyleMenu(!styleOpen);
 $("paper").onclick = () => setPaperMenu(!paperOpen);
 for (const b of paperMenu.querySelectorAll("[data-paper-pattern]"))
   b.onclick = () => setPaper({ pattern: b.dataset.paperPattern });
 for (const b of paperMenu.querySelectorAll("[data-paper-tone]"))
   b.onclick = () => setPaper({ tone: b.dataset.paperTone });
 document.addEventListener("pointerdown", (e) => {
+  if (styleOpen && !e.target.closest?.("#style-wrap")) setStyleMenu(false);
   if (paperOpen && !e.target.closest?.("#paper-wrap")) setPaperMenu(false);
   if (viewsOpen && !e.target.closest?.("#views-wrap")) setViewsMenu(false);
   if (pagesOpen && !e.target.closest?.("#pages-wrap")) setPagesMenu(false);
@@ -13344,6 +13848,9 @@ function mountScene(data, opts = {}) {
   paperOpen = false;
   paperMenu.hidden = true;
   $("paper").setAttribute("aria-expanded", "false");
+  styleOpen = false;
+  styleMenu.hidden = true;
+  styleBtn.setAttribute("aria-expanded", "false");
   viewsOpen = false;
   viewsMenu.hidden = true;
   $("views").setAttribute("aria-expanded", "false");
@@ -13430,7 +13937,7 @@ function mountScene(data, opts = {}) {
   if (
     document.activeElement &&
     document.activeElement.closest?.(
-      "#search-bar, #layers-panel, #views-menu, #pages-menu, #present-menu, #presenter-bar, #exit-present, #ports-popover, #link-page-popover, #paper-wrap, #layout-wrap",
+      "#search-bar, #layers-panel, #views-menu, #pages-menu, #present-menu, #presenter-bar, #exit-present, #ports-popover, #link-page-popover, #style-wrap, #paper-wrap, #layout-wrap",
     )
   )
     document.activeElement.blur?.();
@@ -13458,6 +13965,11 @@ function mountScene(data, opts = {}) {
     tone: graph.paper?.tone ?? "theme",
   };
   savedPaper = { ...graph.paper };
+  graph.style = normalizeVisualStyle(graph.style);
+  savedStyle = graph.style;
+  previewedStyle = graph.style;
+  renderStyleMenu();
+  applyGrid();
   graph.bookmarks = cloneBookmarks(graph.bookmarks ?? []);
   graph.collaborators = Array.isArray(graph.collaborators)
     ? graph.collaborators

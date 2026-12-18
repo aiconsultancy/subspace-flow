@@ -58,9 +58,39 @@ pub(crate) fn normalized(
     n
 }
 
+#[allow(dead_code)]
 pub fn render(n: &FlowNode, default: u32) -> String {
+    render_styled(n, default, gpui_flow::VisualStyle::Clean, false)
+}
+
+pub fn render_styled(
+    n: &FlowNode,
+    default: u32,
+    doc_style: gpui_flow::VisualStyle,
+    dark: bool,
+) -> String {
+    use gpui_flow::VisualStyle;
+    let eff = doc_style.effective(n.sketch);
     let (w, h) = n.dimensions();
-    let color = n.stroke_color.unwrap_or(default);
+    let color = n.stroke_color.unwrap_or(match eff {
+        VisualStyle::Blueprint => 0xe6f4ff,
+        VisualStyle::Notebook => {
+            if dark {
+                0x9ec5ff
+            } else {
+                0x24488a
+            }
+        }
+        VisualStyle::Comic => 0x111827,
+        VisualStyle::Architectural => {
+            if dark {
+                0xd7dee6
+            } else {
+                0x24292f
+            }
+        }
+        _ => default,
+    });
     let mut pts = n.stroke_points.iter().map(|p| (p.x * w, p.y * h));
     let Some((x, y)) = pts.next() else {
         return String::new();
@@ -87,12 +117,29 @@ pub fn render(n: &FlowNode, default: u32) -> String {
             .unwrap();
         }
     }
-    if n.sketch && kind(n) != "pencil" {
-        return sketch::contour(&d, "none", color, &n.id);
+    let hex = format!("#{color:06x}");
+    match eff {
+        VisualStyle::Pencil if kind(n) != "pencil" => sketch::contour(&d, "none", color, &n.id),
+        VisualStyle::Marker if kind(n) != "pencil" => {
+            sketch::marker_contour(&d, "none", &hex, &n.id, 3.4)
+        }
+        VisualStyle::Notebook if kind(n) != "pencil" => {
+            sketch::notebook_contour(&d, "none", &hex, &n.id, 2.0)
+        }
+        _ => {
+            let width = match eff {
+                VisualStyle::Marker => 3.4,
+                VisualStyle::Notebook => 2.0,
+                VisualStyle::Blueprint => 2.0,
+                VisualStyle::Architectural => 1.5,
+                VisualStyle::Comic => 3.0,
+                _ => 2.5,
+            };
+            format!(
+                r##"<path d="{d}" fill="none" stroke="{hex}" stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round"/>"##
+            )
+        }
     }
-    format!(
-        r##"<path d="{d}" fill="none" stroke="#{color:06x}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>"##
-    )
 }
 
 #[cfg(test)]

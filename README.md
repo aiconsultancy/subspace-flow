@@ -44,9 +44,9 @@ Drag a corner to resize both dimensions or a side grip to change one. Hold **Shi
 
 In Mind Map, right-click a topic to edit its branches. **Tidy** lays out the tree. To break links freely, choose **File → Export → Draw**, then open the JSON copy in Draw. The original mind map stays linked.
 
-**Sketch** switches between precise and hand-drawn outlines and connectors. It keeps text and service artwork sharp. JSON preserves the style and SVG includes the pen strokes.
+Use the **Style** menu between Shapes and Paper (or press **⇧Y**) to switch all seven visual styles: **Clean**, **Pencil**, **Marker**, **Notebook**, **Blueprint**, **Architectural** and **Comic**. The active style restyles shapes, C4 cards, boundaries, notes, loose ink and connectors, and is preserved in JSON, multi-page drawings and SVG export.
 
-Use the **Paper** grid menu beside Sketch to choose **Dots**, **Lines** or **Plain** and switch between **Theme paper**, **Warm paper** and **Cool paper**. The grid adapts as you zoom so major intervals stay readable with subtle half-step subdivisions. Paper changes undo with **⌘Z** and save with the drawing JSON and SVG export.
+Use the **Paper** grid menu beside Style to choose **Dots**, **Lines** or **Plain** and switch between **Theme paper**, **Warm paper** and **Cool paper**. The grid adapts as you zoom so major intervals stay readable with subtle half-step subdivisions. Paper changes undo with **⌘Z** and save with the drawing JSON and SVG export.
 
 Press **`/`** on the canvas to open the spatial slash palette at the pointer. Filter basic shapes, notes, starter layouts (**3-step flow**, **Decision branch**, **Hub and spoke**, **2×2 grid**), C4/flow shapes and installed library stencils, then use **↑**/**↓** and **Enter** (or click) to insert them at the anchor dot. Single shapes open inline labelling immediately; layouts insert all connected steps in one **⌘Z** undo step. **Escape** or clicking outside cancels.
 

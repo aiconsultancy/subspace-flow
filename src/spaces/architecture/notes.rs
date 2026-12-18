@@ -1,5 +1,5 @@
 use super::{FlowNode, kind};
-use gpui_flow::{RichSpan, SpanStyle, TextFont};
+use gpui_flow::{RichSpan, SpanStyle, TextFont, VisualStyle};
 use std::sync::LazyLock;
 use ttf_parser::Face;
 use unicode_segmentation::UnicodeSegmentation;
@@ -22,11 +22,20 @@ static JETBRAINS_MONO: LazyLock<Face> = LazyLock::new(|| {
     .unwrap()
 });
 
-fn face(n: &FlowNode) -> &Face<'_> {
-    match font_family(n) {
+fn face_for_family(family: &str) -> &'static Face<'static> {
+    match family {
         "Kalam" => &KALAM,
         "JetBrains Mono" => &JETBRAINS_MONO,
         _ => &INTER,
+    }
+}
+
+fn auto_font_family(doc_style: VisualStyle, sketch: bool) -> &'static str {
+    match doc_style.effective(sketch).auto_font() {
+        TextFont::Sans => "Inter",
+        TextFont::Hand => "Kalam",
+        TextFont::Mono => "JetBrains Mono",
+        TextFont::Auto => "Inter",
     }
 }
 
@@ -41,54 +50,102 @@ fn measure(face: &Face, text: &str, font_size: f32) -> f32 {
         .sum()
 }
 
-pub(super) fn font_family(n: &FlowNode) -> &'static str {
+pub(super) fn font_family_for(n: &FlowNode, doc_style: VisualStyle) -> &'static str {
     match n.text_style.font {
-        TextFont::Auto => {
-            if n.sketch {
-                "Kalam"
-            } else {
-                "Inter"
-            }
-        }
+        TextFont::Auto => auto_font_family(doc_style, n.sketch),
         TextFont::Sans => "Inter",
         TextFont::Hand => "Kalam",
         TextFont::Mono => "JetBrains Mono",
     }
 }
 
-pub(super) fn svg_font_family(font: TextFont, sketch: bool) -> &'static str {
+pub(super) fn font_family(n: &FlowNode) -> &'static str {
+    font_family_for(n, VisualStyle::Clean)
+}
+
+pub(super) fn svg_font_family_for(
+    font: TextFont,
+    sketch: bool,
+    doc_style: VisualStyle,
+) -> &'static str {
     match font {
-        TextFont::Auto => {
-            if sketch {
-                "Kalam, Chalkboard SE, cursive"
-            } else {
-                "Inter, system-ui, sans-serif"
-            }
-        }
+        TextFont::Auto => match doc_style.effective(sketch).auto_font() {
+            TextFont::Sans => "Inter, system-ui, sans-serif",
+            TextFont::Hand => "Kalam, Chalkboard SE, cursive",
+            TextFont::Mono => "JetBrains Mono, ui-monospace, monospace",
+            TextFont::Auto => "Inter, system-ui, sans-serif",
+        },
         TextFont::Sans => "Inter, system-ui, sans-serif",
         TextFont::Hand => "Kalam, Chalkboard SE, cursive",
         TextFont::Mono => "JetBrains Mono, ui-monospace, monospace",
     }
 }
 
-pub(super) fn size(n: &FlowNode) -> f32 {
-    let base = if font_family(n) == "Kalam" { 22. } else { 13. };
-    base * n.text_style.size.scale()
+#[allow(dead_code)]
+pub(super) fn svg_font_family(font: TextFont, sketch: bool) -> &'static str {
+    svg_font_family_for(font, sketch, VisualStyle::Clean)
 }
+
+pub(super) fn note_metrics(family: &str) -> (f32, f32) {
+    match family {
+        "Kalam" => (22., 28.),
+        "JetBrains Mono" => (13., 19.),
+        _ => (13., 18.),
+    }
+}
+
+pub(super) fn shape_metrics(family: &str) -> (f32, f32) {
+    match family {
+        "Kalam" => (17., 22.),
+        "JetBrains Mono" => (12.5, 17.),
+        _ => (13., 17.),
+    }
+}
+
+pub(super) fn size_for(n: &FlowNode, doc_style: VisualStyle) -> f32 {
+    note_metrics(font_family_for(n, doc_style)).0 * n.text_style.size.scale()
+}
+
+#[allow(dead_code)]
+pub(super) fn size(n: &FlowNode) -> f32 {
+    size_for(n, VisualStyle::Clean)
+}
+
+pub(super) fn leading_for(n: &FlowNode, doc_style: VisualStyle) -> f32 {
+    note_metrics(font_family_for(n, doc_style)).1 * n.text_style.size.scale()
+}
+
+#[allow(dead_code)]
 pub(super) fn leading(n: &FlowNode) -> f32 {
-    let base = if font_family(n) == "Kalam" { 28. } else { 18. };
-    base * n.text_style.size.scale()
+    leading_for(n, VisualStyle::Clean)
+}
+
+pub(super) fn width_for(n: &FlowNode, text: &str, doc_style: VisualStyle) -> f32 {
+    measure(
+        face_for_family(font_family_for(n, doc_style)),
+        text,
+        size_for(n, doc_style),
+    )
 }
 
 pub(super) fn width(n: &FlowNode, text: &str) -> f32 {
-    measure(face(n), text, size(n))
+    width_for(n, text, VisualStyle::Clean)
 }
 
-pub(super) fn span_width(n: &FlowNode, span: &RichSpan, font_size: f32) -> f32 {
+pub(super) fn span_width_for(
+    n: &FlowNode,
+    span: &RichSpan,
+    font_size: f32,
+    doc_style: VisualStyle,
+) -> f32 {
     if span.style.code {
         measure(&JETBRAINS_MONO, &span.text, font_size * 0.90) + 8.0
     } else {
-        let width = measure(face(n), &span.text, font_size);
+        let width = measure(
+            face_for_family(font_family_for(n, doc_style)),
+            &span.text,
+            font_size,
+        );
         if span.style.bold || n.text_style.bold {
             width * 1.04
         } else {
@@ -97,11 +154,25 @@ pub(super) fn span_width(n: &FlowNode, span: &RichSpan, font_size: f32) -> f32 {
     }
 }
 
-pub(super) fn rich_line_width(n: &FlowNode, spans: &[RichSpan], font_size: f32) -> f32 {
+#[allow(dead_code)]
+pub(super) fn span_width(n: &FlowNode, span: &RichSpan, font_size: f32) -> f32 {
+    span_width_for(n, span, font_size, VisualStyle::Clean)
+}
+
+pub(super) fn rich_line_width_for(
+    n: &FlowNode,
+    spans: &[RichSpan],
+    font_size: f32,
+    doc_style: VisualStyle,
+) -> f32 {
     spans
         .iter()
-        .map(|span| span_width(n, span, font_size))
+        .map(|span| span_width_for(n, span, font_size, doc_style))
         .sum()
+}
+
+pub(super) fn rich_line_width(n: &FlowNode, spans: &[RichSpan], font_size: f32) -> f32 {
+    rich_line_width_for(n, spans, font_size, VisualStyle::Clean)
 }
 
 fn slice_spans(
@@ -160,16 +231,22 @@ fn slice_width(
     start: usize,
     end: usize,
     font_size: f32,
+    doc_style: VisualStyle,
 ) -> f32 {
     if start >= end {
         return 0.;
     }
-    rich_line_width(n, &slice_spans(full, segments, start, end), font_size)
+    rich_line_width_for(
+        n,
+        &slice_spans(full, segments, start, end),
+        font_size,
+        doc_style,
+    )
 }
 
-pub(super) fn rich_lines(n: &FlowNode) -> Vec<Vec<RichSpan>> {
+pub(super) fn rich_lines_for(n: &FlowNode, doc_style: VisualStyle) -> Vec<Vec<RichSpan>> {
     let limit = (n.dimensions().0 - 16.).max(1.);
-    let font_size = size(n);
+    let font_size = size_for(n, doc_style);
     let mut lines = Vec::new();
     for paragraph in n.label.split('\n') {
         let paragraph = paragraph.trim_end_matches('\r');
@@ -205,8 +282,8 @@ pub(super) fn rich_lines(n: &FlowNode) -> Vec<Vec<RichSpan>> {
         let mut start = 0;
         for (at, word) in full.split_word_bound_indices() {
             let word_end = at + word.len();
-            let candidate = slice_width(n, &full, &segments, start, word_end, font_size);
-            let word_advance = slice_width(n, &full, &segments, at, word_end, font_size);
+            let candidate = slice_width(n, &full, &segments, start, word_end, font_size, doc_style);
+            let word_advance = slice_width(n, &full, &segments, at, word_end, font_size, doc_style);
             if candidate > limit && at > start && !word.trim().is_empty() {
                 push_line(&mut lines, (start, at), true);
                 start = at;
@@ -216,7 +293,7 @@ pub(super) fn rich_lines(n: &FlowNode) -> Vec<Vec<RichSpan>> {
             }
             for (offset, cluster) in word.grapheme_indices(true) {
                 let end = at + offset + cluster.len();
-                let candidate = slice_width(n, &full, &segments, start, end, font_size);
+                let candidate = slice_width(n, &full, &segments, start, end, font_size, doc_style);
                 if candidate > limit && at + offset > start {
                     push_line(&mut lines, (start, at + offset), false);
                     start = at + offset;
@@ -228,9 +305,14 @@ pub(super) fn rich_lines(n: &FlowNode) -> Vec<Vec<RichSpan>> {
     lines
 }
 
+#[allow(dead_code)]
+pub(super) fn rich_lines(n: &FlowNode) -> Vec<Vec<RichSpan>> {
+    rich_lines_for(n, VisualStyle::Clean)
+}
+
 // Wrap in world coordinates so zoom and the host's installed fonts cannot
 // change the breaks between native Draw, the browser scene and SVG export.
-pub(super) fn lines(n: &FlowNode) -> Vec<&str> {
+pub(super) fn lines_for(n: &FlowNode, doc_style: VisualStyle) -> Vec<&str> {
     let limit = (n.dimensions().0 - 16.).max(1.);
     let mut lines = Vec::new();
     for paragraph in n.label.split('\n') {
@@ -238,7 +320,7 @@ pub(super) fn lines(n: &FlowNode) -> Vec<&str> {
         let mut start = 0;
         let mut used = 0.;
         for (at, word) in paragraph.split_word_bound_indices() {
-            let advance = width(n, word);
+            let advance = width_for(n, word, doc_style);
             if used + advance > limit && at > start && !word.trim().is_empty() {
                 lines.push(paragraph[start..at].trim_end());
                 start = at;
@@ -249,7 +331,7 @@ pub(super) fn lines(n: &FlowNode) -> Vec<&str> {
                 continue;
             }
             for (offset, cluster) in word.grapheme_indices(true) {
-                let advance = width(n, cluster);
+                let advance = width_for(n, cluster, doc_style);
                 if used + advance > limit && at + offset > start {
                     lines.push(&paragraph[start..at + offset]);
                     start = at + offset;
@@ -263,11 +345,19 @@ pub(super) fn lines(n: &FlowNode) -> Vec<&str> {
     lines
 }
 
-pub(crate) fn grow(n: &mut FlowNode) {
-    let required = rich_lines(n).len() as f32 * leading(n) + 12.;
+pub(super) fn lines(n: &FlowNode) -> Vec<&str> {
+    lines_for(n, VisualStyle::Clean)
+}
+
+pub(crate) fn grow_for(n: &mut FlowNode, doc_style: VisualStyle) {
+    let required = rich_lines_for(n, doc_style).len() as f32 * leading_for(n, doc_style) + 12.;
     if required > n.dimensions().1 {
         n.height = Some(required);
     }
+}
+
+pub(crate) fn grow(n: &mut FlowNode) {
+    grow_for(n, VisualStyle::Clean);
 }
 
 pub(crate) fn resizable(n: &FlowNode) -> bool {
@@ -295,20 +385,26 @@ pub(crate) fn replacement(n: &FlowNode, value: &str) -> String {
     value.to_owned()
 }
 
-pub(crate) fn fit(n: &mut FlowNode) {
+pub(crate) fn fit_for(n: &mut FlowNode, doc_style: VisualStyle) {
     if kind(n) != "text" {
         return;
     }
     if !n.label.contains('\n') {
         let current = n.dimensions().0;
         let spans = gpui_flow::parse_rich_line(&n.label);
-        let desired = (rich_line_width(n, &spans, size(n)).ceil() + 16.).min(420.);
+        let desired = (rich_line_width_for(n, &spans, size_for(n, doc_style), doc_style).ceil()
+            + 16.)
+            .min(420.);
         if desired > current {
             n.position.x -= (desired - current) / 2.;
             n.width = Some(desired);
         }
     }
-    grow(n);
+    grow_for(n, doc_style);
+}
+
+pub(crate) fn fit(n: &mut FlowNode) {
+    fit_for(n, VisualStyle::Clean);
 }
 
 #[cfg(test)]
