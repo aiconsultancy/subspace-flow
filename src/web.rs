@@ -160,6 +160,9 @@ impl Server {
                 if save && layout.history_preview.is_some() {
                     return Ok(error(400, "History preview is a preview-only probe"));
                 }
+                if save && layout.arrange_preview.is_some() {
+                    return Ok(error(400, "Arrange preview is a preview-only probe"));
+                }
                 if !save && layout.history_action.is_some() {
                     return Ok(error(400, "History actions require saving"));
                 }
@@ -210,6 +213,7 @@ impl Server {
             + usize::from(layout.pick_edge.is_some())
             + usize::from(layout.drag_label.is_some())
             + usize::from(layout.layout_preview.is_some())
+            + usize::from(layout.arrange_preview.is_some())
             + usize::from(layout.history_preview.is_some())
             + usize::from(layout.generate_presentation == Some(true));
         if probes > 1
@@ -289,13 +293,15 @@ impl Server {
             || has_semantic_roles;
         let page_action = layout.page_action.take();
         let layout_preview = layout.layout_preview.take();
+        let arrange_preview = layout.arrange_preview.take();
         let history_preview = layout.history_preview.take();
         let history_action = layout.history_action.take();
         let generate_presentation = layout.generate_presentation.take() == Some(true);
         let style_requested = layout.style.is_some();
         let has_layout_edits = layout.has_edits();
         let preview_only =
-            (layout_preview.is_some() || history_preview.is_some()) && !has_layout_edits;
+            (layout_preview.is_some() || arrange_preview.is_some() || history_preview.is_some())
+                && !has_layout_edits;
         let mut painted = if preview_only
             || ((page_action.is_some() || generate_presentation || history_action.is_some())
                 && !has_layout_edits)
@@ -386,6 +392,10 @@ impl Server {
                 response["scene"] = scene::describe(&diagram, &name);
             }
             return Ok(json_reply(200, response));
+        }
+        let mut arrange_preview_response = None;
+        if let Some(probe) = arrange_preview {
+            arrange_preview_response = Some(diagram.preview_arrange(&probe)?);
         }
         let mut layout_preview_response = None;
         if let Some(probe) = layout_preview {
@@ -510,6 +520,9 @@ impl Server {
         }
         if let Some(label_drag) = label_drag {
             response["labelDrag"] = label_drag;
+        }
+        if let Some(arrange_preview) = arrange_preview_response {
+            response["arrangePreview"] = arrange_preview;
         }
         if let Some(layout_preview) = layout_preview_response {
             response["layoutPreview"] = layout_preview;
@@ -2310,5 +2323,178 @@ mod tests {
             }))))
             .unwrap_err();
         assert_eq!(error, "Version history is only supported in Draw");
+    }
+
+    fn http_call(server: &Server, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (client, server_io) = tokio::io::duplex(256 * 1024);
+            let config = server.clone();
+            let connection = tokio::spawn(async move {
+                let service = hyper::service::service_fn(move |req| config.clone().respond(req));
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(server_io), service)
+                    .await;
+            });
+            let mut client = client;
+            let payload = body.map(|value| value.to_string()).unwrap_or_default();
+            let request = format!(
+                "{method} {path} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                server.host,
+                payload.len()
+            );
+            client.write_all(request.as_bytes()).await.unwrap();
+            let mut response = Vec::new();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                client.read_to_end(&mut response),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            connection.await.unwrap();
+            let split = response
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+                .expect("HTTP header terminator");
+            let header = std::str::from_utf8(&response[..split]).unwrap();
+            let status = header
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .and_then(|code| code.parse::<u16>().ok())
+                .expect("HTTP status code");
+            let body = if response[split + 4..].is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_slice(&response[split + 4..]).unwrap_or(Value::Null)
+            };
+            (status, body)
+        })
+    }
+
+    #[test]
+    fn api_task_tray_arrange_preview_rejects_save_and_round_trips_styled_strokes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("task-tray.json");
+        let mut nodes = vec![
+            card("a", "Orders", "rectangle"),
+            card("b", "Payments", "rectangle"),
+            card("c", "Ledger", "rectangle"),
+        ];
+        nodes[0].position = FlowPoint::new(40., 80.);
+        nodes[1].position = FlowPoint::new(300., 30.);
+        nodes[2].position = FlowPoint::new(520., 180.);
+        let state = FlowState::new(nodes, vec![]);
+        let original = Drawing::snapshot(&state, &Library::new()).encode().unwrap();
+        std::fs::write(&path, &original).unwrap();
+        let server = Server {
+            host: "127.0.0.1:7332".into(),
+            board: Board::Architecture,
+            path: path.clone(),
+            history: Default::default(),
+        };
+
+        let (status, scene) = http_call(&server, "GET", "/api/scene", None);
+        assert_eq!(status, 200);
+        let tray = &scene["taskTray"];
+        assert_eq!(tray["routes"], json!(["Straight", "Elbow", "Curve"]));
+        assert_eq!(tray["shapeWidths"][0]["value"], json!(1));
+        assert_eq!(tray["alignActions"][4]["id"], json!("row"));
+        assert_eq!(tray["defaults"]["arrowEndMarker"], json!("ArrowClosed"));
+        assert_eq!(tray["defaults"]["pencilWidth"], Value::Null);
+
+        let revision = Diagram::load(Board::Architecture, &path).unwrap().revision;
+        let preview = json!({
+            "revision": revision,
+            "positions": {"b": {"x": 640.0, "y": 240.0}},
+            "arrange_preview": {
+                "node_ids": ["a", "b", "c"],
+                "action": "row"
+            }
+        });
+        let (status, reply) = http_call(&server, "POST", "/api/preview", Some(preview));
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(
+            reply["arrangePreview"],
+            json!({
+                "moved": 2,
+                "positions": {
+                    "b": {"x": 640.0, "y": 80.0},
+                    "c": {"x": 340.0, "y": 80.0}
+                }
+            })
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+        let patch = json!({
+            "revision": revision,
+            "positions": {},
+            "arrange_preview": {
+                "node_ids": ["a", "b"],
+                "action": "left"
+            }
+        });
+        let (status, error) = http_call(&server, "PATCH", "/api/diagram", Some(patch));
+        assert_eq!(status, 400);
+        assert!(error["error"].as_str().unwrap().contains("Arrange preview"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+        let save_body = json!({
+            "revision": revision,
+            "positions": {},
+            "add_nodes": [{
+                "id": "ink-pen",
+                "kind": "pencil",
+                "position": {"x": 20.0, "y": 30.0},
+                "size": [108.0, 58.0],
+                "text": "",
+                "sketch": false,
+                "samples": [
+                    {"x": 20.0, "y": 30.0},
+                    {"x": 60.0, "y": 44.0},
+                    {"x": 100.0, "y": 30.0}
+                ],
+                "stroke_color": 0x147565,
+                "stroke_width": 3
+            }],
+            "add_edges": [{
+                "id": "arrow-styled",
+                "source": "a",
+                "target": "b"
+            }],
+            "edge_routes": {
+                "arrow-styled": {
+                    "edge_type": crate::flow_space::ELBOW,
+                    "waypoints": []
+                }
+            },
+            "dashes": {"arrow-styled": true},
+            "start_markers": {"arrow-styled": "Diamond"},
+            "end_markers": {"arrow-styled": "ArrowOpen"}
+        });
+        let (status, saved) = http_call(&server, "PATCH", "/api/diagram", Some(save_body));
+        assert_eq!(status, 200, "{saved}");
+        let loaded = Diagram::load(Board::Architecture, &path).unwrap();
+        let pen = loaded.state.get_node(&"ink-pen".into()).unwrap();
+        assert_eq!(pen.stroke_color, Some(0x147565));
+        assert_eq!(pen.shape_style.stroke_width, Some(3));
+        let edge = loaded
+            .state
+            .edges
+            .iter()
+            .find(|edge| edge.id == "arrow-styled")
+            .unwrap();
+        assert_eq!(edge.edge_type, crate::flow_space::ELBOW);
+        assert!(edge.dashed);
+        assert_eq!(edge.marker_start, gpui_flow::MarkerType::Diamond);
+        assert_eq!(edge.marker_end, gpui_flow::MarkerType::ArrowOpen);
+        let svg = crate::spaces::architecture::paint::svg(&loaded.state, &Library::new()).unwrap();
+        assert!(svg.contains("stroke=\"#147565\""));
+        assert!(svg.contains("stroke-width=\"3\""));
     }
 }

@@ -31,6 +31,7 @@ mod recovery;
 pub(crate) mod search;
 pub(crate) mod slash;
 pub(crate) mod stencils;
+pub(crate) mod task_tray;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tools;
@@ -94,6 +95,7 @@ pub struct Architecture {
     editing: Option<LabelTarget>,
     draft_text: Option<FlowNode>,
     keep_tool: bool,
+    tool_defaults: task_tray::ToolDefaults,
     space_pan: bool,
     tool: &'static str,
     drag: Option<(FlowPoint, FlowPoint)>,
@@ -255,9 +257,10 @@ fn fit_with_focus(s: &mut FlowState, focus: bool) {
     s.viewport.y += dock;
 }
 /// Edge-reveal hysteresis for the focus-mode tool dock.
-pub(super) fn reveal_dock(currently_revealed: bool, canvas_y: f32) -> bool {
+pub(super) fn reveal_dock(currently_revealed: bool, canvas_y: f32, has_tray: bool) -> bool {
     if currently_revealed {
-        (0.0..=76.0).contains(&canvas_y)
+        let stay_open = if has_tray { 122.0 } else { 76.0 };
+        (0.0..=stay_open).contains(&canvas_y)
     } else {
         (0.0..=18.0).contains(&canvas_y)
     }
@@ -1592,7 +1595,8 @@ impl Render for Architecture {
             s.update_radial_drag(e, cx);
             if s.focus && s.drag.is_none() {
                 let y = e.position.y.as_f32() - s.core.flow.read(cx).canvas_origin().1;
-                let revealed = reveal_dock(s.dock_revealed, y);
+                let has_tray = s.has_task_tray(cx);
+                let revealed = reveal_dock(s.dock_revealed, y, has_tray);
                 if revealed != s.dock_revealed {
                     s.dock_revealed = revealed;
                     cx.notify();
@@ -2573,9 +2577,12 @@ impl Render for Architecture {
                 let mut next = None;
                 let tool = this.tool;
                 let sketch_on = this.sketch_on(cx);
+                let defaults = this.tool_defaults;
                 this.edit(cx, |st| {
                     let id = st.unique_id("shape");
-                    insert(st, card(&id, "", tool).sketch(sketch_on));
+                    let mut n = card(&id, "", tool).sketch(sketch_on);
+                    defaults.apply_to_shape(&mut n);
+                    insert(st, n);
                     next = Some(id);
                 });
                 if let Some(id) = next {
@@ -2632,7 +2639,10 @@ impl Render for Architecture {
         )
         .when(
             (!self.focus || self.dock_revealed) && !self.presenting,
-            |el| el.child(self.dock(cx)),
+            |el| {
+                el.child(self.dock(cx))
+                    .when_some(self.task_tray(cx), |el, tray| el.child(tray))
+            },
         )
         .child(self.design_system_popover(cx))
         .child(self.history_popover(cx))
@@ -3138,6 +3148,7 @@ impl Dashboard for Architecture {
             pen: Vec::new(),
             pause: Default::default(),
             keep_tool: false,
+            tool_defaults: task_tray::ToolDefaults::default(),
             space_pan: false,
             tool: "select",
             drag: None,

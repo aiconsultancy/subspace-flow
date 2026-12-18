@@ -238,6 +238,7 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
         graph["palette"] = palette::browser_palette(state);
         graph["slash"] = crate::spaces::architecture::slash::browser_catalog();
         graph["radial"] = crate::spaces::architecture::radial::browser_catalog();
+        graph["taskTray"] = crate::spaces::architecture::task_tray::browser_catalog();
         graph["search"] = crate::spaces::architecture::search::browser_taxonomy();
         graph["gridBase"] = json!(gpui_flow::GRID_BASE_WORLD);
         graph["cameraTransitionMs"] = json!(gpui_flow::CAMERA_TRANSITION_MS);

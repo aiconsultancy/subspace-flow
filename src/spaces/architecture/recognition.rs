@@ -14,6 +14,9 @@ pub(super) struct Pause {
 
 impl Architecture {
     pub(super) fn pencil_moved(&mut self, point: FlowPoint, cx: &mut Context<Self>) {
+        if !self.tool_defaults.pencil_recognize {
+            return;
+        }
         let zoom = self.core.state.read(cx).viewport.zoom;
         if let Some((anchor, _)) = &self.pause.pending
             && (point.x - anchor.x).hypot(point.y - anchor.y) * zoom < SLOP

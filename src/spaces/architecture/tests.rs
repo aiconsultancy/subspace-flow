@@ -438,19 +438,27 @@ fn install_extra_packs() {
 #[test]
 fn reveal_dock_uses_edge_trigger_and_stay_open_hysteresis() {
     use super::reveal_dock;
-    assert!(reveal_dock(false, 0.0));
-    assert!(reveal_dock(false, 18.0));
-    assert!(!reveal_dock(false, 18.01));
-    assert!(!reveal_dock(false, 25.0));
-    assert!(!reveal_dock(false, -1.0));
-    assert!(!reveal_dock(false, 76.0));
-    assert!(reveal_dock(true, 0.0));
-    assert!(reveal_dock(true, 19.0));
-    assert!(reveal_dock(true, 25.0));
-    assert!(reveal_dock(true, 76.0));
-    assert!(!reveal_dock(true, 76.01));
-    assert!(!reveal_dock(true, 77.0));
-    assert!(!reveal_dock(true, -0.1));
+    assert!(reveal_dock(false, 0.0, false));
+    assert!(reveal_dock(false, 18.0, false));
+    assert!(!reveal_dock(false, 18.01, false));
+    assert!(!reveal_dock(false, 25.0, false));
+    assert!(!reveal_dock(false, -1.0, false));
+    assert!(!reveal_dock(false, 76.0, false));
+    assert!(reveal_dock(true, 0.0, false));
+    assert!(reveal_dock(true, 19.0, false));
+    assert!(reveal_dock(true, 25.0, false));
+    assert!(reveal_dock(true, 76.0, false));
+    assert!(!reveal_dock(true, 76.01, false));
+    assert!(!reveal_dock(true, 77.0, false));
+    assert!(!reveal_dock(true, -0.1, false));
+    assert!(!reveal_dock(false, 76.0, true));
+    assert!(reveal_dock(true, 0.0, true));
+    assert!(reveal_dock(true, 76.0, true));
+    assert!(reveal_dock(true, 106.0, true));
+    assert!(reveal_dock(true, 122.0, true));
+    assert!(!reveal_dock(true, 122.01, true));
+    assert!(!reveal_dock(true, 123.0, true));
+    assert!(!reveal_dock(true, -0.1, true));
 }
 
 #[test]

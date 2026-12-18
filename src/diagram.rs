@@ -97,6 +97,13 @@ pub struct LayoutPreviewProbe {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ArrangePreview {
+    pub node_ids: Vec<String>,
+    pub action: gpui_flow::AlignAction,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HistoryPreviewProbe {
     pub snapshot_id: String,
 }
@@ -259,6 +266,8 @@ pub struct Layout {
     #[serde(default)]
     pub layout_preview: Option<LayoutPreviewProbe>,
     #[serde(default)]
+    pub arrange_preview: Option<ArrangePreview>,
+    #[serde(default)]
     pub history_preview: Option<HistoryPreviewProbe>,
     #[serde(default)]
     pub history_action: Option<HistoryAction>,
@@ -285,6 +294,13 @@ pub struct Layout {
 }
 
 impl Layout {
+    pub(crate) fn has_preview_probe(&self) -> bool {
+        self.layout_preview.is_some()
+            || self.arrange_preview.is_some()
+            || self.history_preview.is_some()
+            || self.generate_presentation == Some(true)
+    }
+
     pub(crate) fn has_edits(&self) -> bool {
         !self.positions.is_empty()
             || !self.styles.is_empty()
@@ -322,8 +338,7 @@ impl Layout {
             || !self.semantic_roles.is_empty()
             || self.bookmarks.is_some()
             || self.expanded_trunks.is_some()
-            || self.layout_preview.is_some()
-            || self.history_preview.is_some()
+            || self.has_preview_probe()
             || self.history_action.is_some()
             || self.presentation_frames.is_some()
             || self.components.is_some()
@@ -625,6 +640,10 @@ struct NewNode {
     pub component_overrides: gpui_flow::ComponentOverrides,
     #[serde(default)]
     pub semantic_role: Option<gpui_flow::SemanticRole>,
+    #[serde(default)]
+    pub stroke_color: Option<u32>,
+    #[serde(default)]
+    pub stroke_width: Option<u8>,
 }
 
 #[derive(Deserialize)]
@@ -2141,6 +2160,10 @@ impl Diagram {
                     || draft.wrap
                     || w < 8.
                     || h < 8.
+                    || draft.stroke_color.is_some_and(|color| color > 0xffffff)
+                    || draft
+                        .stroke_width
+                        .is_some_and(|width| !(1..=12).contains(&width))
                 {
                     return Err("Invalid stroke".into());
                 }
@@ -2160,7 +2183,10 @@ impl Diagram {
                         saved.points.clone(),
                     )
                     .sketch(draft.sketch);
-                    node.stroke_color = saved.stroke;
+                    node.stroke_color = draft.stroke_color.or(saved.stroke);
+                    if let Some(width) = draft.stroke_width {
+                        node.shape_style.stroke_width = Some(width);
+                    }
                     node.z_index = saved.z;
                     node.selected = saved.selected;
                     restored.push((saved.index, node));
@@ -2169,11 +2195,19 @@ impl Diagram {
                         .size(w, h)
                         .sketch(draft.sketch);
                     node.position = draft.position;
+                    node.stroke_color = draft.stroke_color;
+                    if let Some(width) = draft.stroke_width {
+                        node.shape_style.stroke_width = Some(width);
+                    }
                     additions.push(node);
                 }
                 continue;
             }
-            if draft.samples.is_some() || draft.ink.is_some() {
+            if draft.samples.is_some()
+                || draft.ink.is_some()
+                || draft.stroke_color.is_some()
+                || draft.stroke_width.is_some()
+            {
                 return Err("Only strokes accept samples".into());
             }
             let label = if draft.kind == "Boundary" && draft.text.is_empty() {
@@ -2891,6 +2925,42 @@ impl Diagram {
             "constraintsApplied": plan.constraints_applied,
         });
         Ok((painted, preview))
+    }
+
+    pub fn preview_arrange(&mut self, probe: &ArrangePreview) -> Result<Value, String> {
+        if self.board != Board::Architecture {
+            return Err("Arranging is only supported in Draw".into());
+        }
+        if probe.node_ids.is_empty() || probe.node_ids.len() > 2048 {
+            return Err("Invalid arrange selection".into());
+        }
+        let mut requested = HashSet::new();
+        for id in &probe.node_ids {
+            if !self
+                .state
+                .nodes
+                .iter()
+                .any(|node| node.id.as_ref() == id.as_str())
+            {
+                return Err("Unknown arrange node".into());
+            }
+            requested.insert(id.as_str());
+        }
+        let before: Vec<FlowPoint> = self.state.nodes.iter().map(|node| node.position).collect();
+        self.state.clear_selection();
+        for node in &mut self.state.nodes {
+            if requested.contains(node.id.as_ref()) {
+                node.selected = true;
+            }
+        }
+        let moved = self.state.apply_alignment(probe.action);
+        let mut positions = BTreeMap::new();
+        for (node, old) in self.state.nodes.iter().zip(before) {
+            if (node.position.x - old.x).abs() > 1e-4 || (node.position.y - old.y).abs() > 1e-4 {
+                positions.insert(node.id.to_string(), node.position);
+            }
+        }
+        Ok(json!({ "moved": moved, "positions": positions }))
     }
 
     fn apply_link_page_edits(
@@ -9045,5 +9115,222 @@ Handles orders",
                 .is_err()
         );
         assert_eq!(diagram.state.nodes, before);
+    }
+
+    #[test]
+    fn arrange_preview_matches_engine_alignments() {
+        use gpui_flow::AlignAction;
+        let node_ids = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
+        for action in [
+            AlignAction::CenterX,
+            AlignAction::MiddleY,
+            AlignAction::Row,
+            AlignAction::DistributeH,
+            AlignAction::DistributeV,
+        ] {
+            let nodes = vec![
+                shape("a", 40., 80.),
+                shape("b", 300., 30.),
+                shape("c", 520., 180.),
+            ];
+            let mut engine = FlowState::new(nodes.clone(), vec![]);
+            for node in &mut engine.nodes {
+                node.selected = true;
+            }
+            let before: Vec<_> = engine.nodes.iter().map(|node| node.position).collect();
+            let moved = engine.apply_alignment(action);
+            let expected: BTreeMap<String, FlowPoint> = engine
+                .nodes
+                .iter()
+                .zip(before)
+                .filter(|&(node, old)| {
+                    (node.position.x - old.x).abs() > 1e-4 || (node.position.y - old.y).abs() > 1e-4
+                })
+                .map(|(node, _)| (node.id.to_string(), node.position))
+                .collect();
+            let mut diagram = diagram_with(nodes, vec![]);
+            let out = diagram
+                .preview_arrange(&ArrangePreview {
+                    node_ids: node_ids.clone(),
+                    action,
+                })
+                .unwrap();
+            assert_eq!(out["moved"], json!(moved));
+            let positions: BTreeMap<String, FlowPoint> =
+                serde_json::from_value(out["positions"].clone()).unwrap();
+            assert_eq!(positions, expected);
+            assert!(!positions.is_empty());
+        }
+    }
+
+    #[test]
+    fn arrange_preview_reports_collapsed_children_and_respects_layout_positions() {
+        use gpui_flow::AlignAction;
+        let mut frame = card("frame", "Frame", "Boundary").size(400., 300.);
+        frame.position = FlowPoint::new(100., 60.);
+        frame.z_index = 0;
+        let mut child = card("child", "Child", "rectangle").size(100., 50.);
+        child.position = FlowPoint::new(140., 120.);
+        child.parent_id = Some("frame".into());
+        let mut state = FlowState::new(
+            vec![frame, child, shape("a", 40., 80.), shape("b", 400., 220.)],
+            vec![],
+        );
+        assert!(state.set_boundary_collapsed("frame", true));
+        assert!(state.get_node(&"child".into()).unwrap().hidden);
+        let saved = Drawing::snapshot(&state, &Library::new()).encode().unwrap();
+        let mut diagram = Diagram::decode(Board::Architecture, saved.as_bytes()).unwrap();
+        assert!(diagram.state.get_node(&"child".into()).unwrap().hidden);
+        let out = diagram
+            .preview_arrange(&ArrangePreview {
+                node_ids: vec!["frame".into(), "a".into(), "b".into()],
+                action: AlignAction::Left,
+            })
+            .unwrap();
+        assert_eq!(out["moved"], json!(3));
+        assert_eq!(out["positions"]["frame"], json!({"x": 40.0, "y": 60.0}));
+        assert_eq!(out["positions"]["child"], json!({"x": 80.0, "y": 120.0}));
+        assert_eq!(out["positions"]["b"], json!({"x": 40.0, "y": 220.0}));
+        assert!(out["positions"].get("a").is_none());
+
+        let nodes = vec![
+            shape("a", 40., 80.),
+            shape("b", 400., 30.),
+            shape("c", 520., 180.),
+        ];
+        let mut diagram = diagram_with(nodes, vec![]);
+        diagram
+            .apply_layout(layout_edit(json!({
+                "positions": {"b": {"x": 640.0, "y": 240.0}}
+            })))
+            .unwrap();
+        let out = diagram
+            .preview_arrange(&ArrangePreview {
+                node_ids: vec!["a".into(), "b".into(), "c".into()],
+                action: AlignAction::Row,
+            })
+            .unwrap();
+        assert_eq!(out["moved"], json!(2));
+        assert!(out["positions"].get("a").is_none());
+        assert_eq!(out["positions"]["c"], json!({"x": 340.0, "y": 80.0}));
+        assert_eq!(out["positions"]["b"], json!({"x": 640.0, "y": 80.0}));
+    }
+
+    #[test]
+    fn arrange_preview_rejects_unknown_nodes_empty_and_non_draw_boards() {
+        use gpui_flow::AlignAction;
+        let mut diagram = diagram_with(vec![shape("a", 0., 0.), shape("b", 200., 0.)], vec![]);
+        assert!(
+            diagram
+                .preview_arrange(&ArrangePreview {
+                    node_ids: vec![],
+                    action: AlignAction::Left,
+                })
+                .is_err()
+        );
+        assert!(
+            diagram
+                .preview_arrange(&ArrangePreview {
+                    node_ids: vec!["missing".into()],
+                    action: AlignAction::Left,
+                })
+                .is_err()
+        );
+        let too_many: Vec<String> = (0..2049).map(|i| format!("n{i}")).collect();
+        assert!(
+            diagram
+                .preview_arrange(&ArrangePreview {
+                    node_ids: too_many,
+                    action: AlignAction::Left,
+                })
+                .is_err()
+        );
+        diagram.board = Board::Builder;
+        let error = diagram
+            .preview_arrange(&ArrangePreview {
+                node_ids: vec!["a".into()],
+                action: AlignAction::Left,
+            })
+            .unwrap_err();
+        assert!(error.contains("Draw"));
+    }
+
+    #[test]
+    fn new_pencil_stroke_applies_color_and_width_and_rejects_invalid_width() {
+        let batch = |stroke_width: Option<u8>| -> Layout {
+            let mut node = json!({
+                "id": "ink-weighted",
+                "kind": "pencil",
+                "position": {"x": 20.0, "y": 30.0},
+                "size": [108.0, 58.0],
+                "text": "",
+                "sketch": false,
+                "samples": [
+                    {"x": 20.0, "y": 30.0},
+                    {"x": 60.0, "y": 44.0},
+                    {"x": 100.0, "y": 30.0}
+                ],
+                "stroke_color": 0x147565
+            });
+            if let Some(width) = stroke_width {
+                node["stroke_width"] = json!(width);
+            }
+            layout_edit(json!({"add_nodes": [node]}))
+        };
+        let mut diagram = diagram_with(vec![], vec![]);
+        diagram.apply_layout(batch(Some(3))).unwrap();
+        let node = &diagram.state.nodes[0];
+        assert_eq!(node.stroke_color, Some(0x147565));
+        assert_eq!(node.shape_style.stroke_width, Some(3));
+        let svg = paint::svg(&diagram.state, &Library::new()).unwrap();
+        assert!(svg.contains("stroke=\"#147565\""));
+        assert!(svg.contains("stroke-width=\"3\""));
+        let before = diagram.state.nodes.clone();
+        for width in [0, 13, 99] {
+            assert!(diagram.apply_layout(batch(Some(width))).is_err());
+            assert_eq!(diagram.state.nodes, before);
+        }
+
+        let restore = layout_edit(json!({
+            "add_nodes": [{
+                "id": "ink-restored",
+                "kind": "line",
+                "position": {"x": 0.0, "y": 0.0},
+                "size": [108.0, 20.0],
+                "text": "",
+                "sketch": false,
+                "ink": {
+                    "points": [{"x": 0.25, "y": 0.5}, {"x": 0.75, "y": 0.5}],
+                    "stroke": 0x902152,
+                    "z": 2,
+                    "index": 1,
+                    "selected": false
+                },
+                "stroke_color": 0x1290ab,
+                "stroke_width": 5
+            }]
+        }));
+        diagram.apply_layout(restore).unwrap();
+        let restored = diagram
+            .state
+            .nodes
+            .iter()
+            .find(|node| node.id == "ink-restored")
+            .unwrap();
+        assert_eq!(restored.stroke_color, Some(0x1290ab));
+        assert_eq!(restored.shape_style.stroke_width, Some(5));
+
+        let shape_with_stroke = layout_edit(json!({
+            "add_nodes": [{
+                "id": "web-bad",
+                "kind": "rectangle",
+                "position": {"x": 0.0, "y": 0.0},
+                "size": [176.0, 88.0],
+                "text": "Bad",
+                "sketch": false,
+                "stroke_width": 3
+            }]
+        }));
+        assert!(diagram.apply_layout(shape_with_stroke).is_err());
     }
 }

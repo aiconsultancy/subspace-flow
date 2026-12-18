@@ -118,6 +118,14 @@ pub fn render_styled(
         }
     }
     let hex = format!("#{color:06x}");
+    let default_width = match eff {
+        VisualStyle::Marker => 3.4,
+        VisualStyle::Notebook => 2.0,
+        VisualStyle::Blueprint => 2.0,
+        VisualStyle::Architectural => 1.5,
+        VisualStyle::Comic => 3.0,
+        _ => 2.5,
+    };
     match eff {
         VisualStyle::Pencil if kind(n) != "pencil" => sketch::contour(&d, "none", color, &n.id),
         VisualStyle::Marker if kind(n) != "pencil" => {
@@ -127,14 +135,7 @@ pub fn render_styled(
             sketch::notebook_contour(&d, "none", &hex, &n.id, 2.0)
         }
         _ => {
-            let width = match eff {
-                VisualStyle::Marker => 3.4,
-                VisualStyle::Notebook => 2.0,
-                VisualStyle::Blueprint => 2.0,
-                VisualStyle::Architectural => 1.5,
-                VisualStyle::Comic => 3.0,
-                _ => 2.5,
-            };
+            let width = n.shape_style.width(default_width);
             format!(
                 r##"<path d="{d}" fill="none" stroke="{hex}" stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round"/>"##
             )
@@ -170,5 +171,33 @@ mod tests {
             .unwrap();
         let (doc, _) = Drawing::decode(bytes.as_bytes()).unwrap();
         assert_eq!(resized, super::render(&doc.nodes[0], 0));
+    }
+
+    #[test]
+    fn custom_stroke_color_and_width_render_and_round_trip() {
+        let mut n = stroke(
+            "p",
+            "pencil",
+            &[
+                FlowPoint::new(10., 10.),
+                FlowPoint::new(50., 20.),
+                FlowPoint::new(90., 10.),
+            ],
+        );
+        n.stroke_color = Some(0x147565);
+        n.shape_style.stroke_width = Some(5);
+        let svg = super::render_styled(&n, 0, gpui_flow::VisualStyle::Clean, false);
+        assert!(svg.contains("stroke=\"#147565\""));
+        assert!(svg.contains("stroke-width=\"5\""));
+        let bytes = Drawing::snapshot(&FlowState::new(vec![n], vec![]), &Library::new())
+            .encode()
+            .unwrap();
+        let (doc, _) = Drawing::decode(bytes.as_bytes()).unwrap();
+        assert_eq!(doc.nodes[0].stroke_color, Some(0x147565));
+        assert_eq!(doc.nodes[0].shape_style.stroke_width, Some(5));
+        assert_eq!(
+            super::render_styled(&doc.nodes[0], 0, gpui_flow::VisualStyle::Clean, false),
+            svg
+        );
     }
 }
