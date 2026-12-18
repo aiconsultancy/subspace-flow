@@ -92,6 +92,24 @@ impl Architecture {
             .map(|n| n.id.clone())
             .collect();
         let link_picker = edges == 0 && nodes > 0 && link_nodes.len() == nodes;
+        let component_node = if nodes == 1 && edges == 0 && !locked_selection {
+            selected_nodes
+                .first()
+                .filter(|n| n.can_be_component())
+                .map(|n| (*n).clone())
+        } else {
+            None
+        };
+        let component_master = component_node
+            .as_ref()
+            .and_then(|node| node.component_id.as_ref())
+            .map(|component_id| {
+                state
+                    .components
+                    .iter()
+                    .find(|def| def.id == component_id.as_ref())
+                    .map_or_else(|| component_id.to_string(), |def| def.name.clone())
+            });
         let none_link_active = selected_nodes.iter().all(|n| n.link_page.is_none());
         let selected_link_target = if nodes == 0 {
             None
@@ -433,6 +451,105 @@ impl Architecture {
                     ));
                 }
                 panel = panel.child(actions);
+            }
+            if let Some(node) = component_node.clone() {
+                panel = panel.child(sidebar_heading("Component", true, &t));
+                if let Some(component_id) = node.component_id.clone() {
+                    let master = component_master
+                        .clone()
+                        .unwrap_or_else(|| component_id.to_string());
+                    let overrides = node.component_overrides.count();
+                    let status = if overrides > 0 {
+                        format!(
+                            "{overrides} {}",
+                            if overrides == 1 {
+                                "override"
+                            } else {
+                                "overrides"
+                            }
+                        )
+                    } else {
+                        "Synced".to_owned()
+                    };
+                    panel = panel.child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(0x8b5cf6))
+                                    .child("❖"),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.fg_strong)
+                                    .child(master),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(10.))
+                                    .text_color(if overrides > 0 {
+                                        rgb(0xb45309).into()
+                                    } else {
+                                        t.muted
+                                    })
+                                    .child(status),
+                            ),
+                    );
+                    let mut chips = h_flex().gap_1().flex_wrap();
+                    let comp_id = component_id.to_string();
+                    let anchor = node.clone();
+                    chips = chips.child(Self::button(
+                        "inspector-component-instantiate",
+                        "+ Instance",
+                        false,
+                        cx,
+                        move |s, _, cx| {
+                            s.instantiate_component_at(&comp_id, Some(&anchor), cx);
+                        },
+                    ));
+                    if overrides > 0 {
+                        chips = chips
+                            .child(Self::button(
+                                "inspector-component-push",
+                                "Push to master",
+                                false,
+                                cx,
+                                |s, _, cx| s.push_selected_to_component(cx),
+                            ))
+                            .child(Self::button(
+                                "inspector-component-reset",
+                                "Reset",
+                                false,
+                                cx,
+                                |s, _, cx| s.reset_selected_component_overrides(cx),
+                            ));
+                    }
+                    chips = chips.child(Self::button(
+                        "inspector-component-detach",
+                        "Detach",
+                        false,
+                        cx,
+                        |s, _, cx| s.detach_selected_component(cx),
+                    ));
+                    panel = panel.child(chips);
+                } else {
+                    panel = panel.child(Self::button(
+                        "inspector-make-component",
+                        "Make component",
+                        false,
+                        cx,
+                        |s, _, cx| s.make_component_from_selected(cx),
+                    ));
+                }
             }
             if let Some((node_id, ports)) = node_ports.clone() {
                 panel = panel.child(sidebar_heading("Ports", true, &t));

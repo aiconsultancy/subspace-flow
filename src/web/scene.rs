@@ -183,6 +183,8 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
     graph["pages"] = pages_json(diagram);
     graph["activePage"] = json!(diagram.active_page);
     graph["maxPages"] = json!(gpui_flow::MAX_PAGES);
+    graph["components"] = json!(state.components);
+    graph["maxComponents"] = json!(gpui_flow::MAX_COMPONENTS);
     if diagram.board == Board::Architecture {
         graph["shapeCycle"] = json!(CYCLE);
         graph["semanticZoom"] = json!({
@@ -315,6 +317,15 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
         node["linkEditable"] = json!(link_editable(n));
         node["textEditable"] = json!(notes::editable(n));
         node["textStyle"] = json!(n.text_style);
+        node["componentId"] = json!(n.component_id);
+        node["componentName"] = json!(
+            n.component_id
+                .as_deref()
+                .and_then(|id| state.component(id))
+                .map(|def| def.name.clone())
+        );
+        node["componentOverrides"] = json!(n.component_overrides);
+        node["componentEditable"] = json!(n.can_be_component());
         if node.get("asset").is_some()
             || (diagram.board != Board::Architecture
                 && n.hidden
@@ -433,11 +444,23 @@ pub fn visibility(diagram: &Diagram) -> Value {
             "collapsed": n.collapsed,
             "z": n.z_index,
             "parent": n.parent_id,
+            "label": n.label,
             "linkPage": n.link_page,
             "linkEditable": link_editable(n),
             "textEditable": notes::editable(n),
             "textStyle": n.text_style,
+            "componentId": n.component_id,
+            "componentName": n.component_id
+                .as_deref()
+                .and_then(|id| state.component(id))
+                .map(|def| def.name.clone()),
+            "componentOverrides": n.component_overrides,
+            "componentEditable": n.can_be_component(),
         });
+        if let Some(style) = Appearance::read(n) {
+            info["appearance"] = json!(style);
+            info["resolved"] = json!(style.resolved(n));
+        }
         if kind(n) == "Boundary" {
             info["childCount"] = json!(state.boundary_descendant_count(n.id.as_str()));
             info["proxyCount"] = json!(state.boundary_proxy_edge_count(n.id.as_str()));
@@ -449,6 +472,7 @@ pub fn visibility(diagram: &Diagram) -> Value {
         }
         nodes.insert(n.id.to_string(), info);
     }
+    nodes.insert("components".into(), json!(state.components));
     Value::Object(nodes)
 }
 

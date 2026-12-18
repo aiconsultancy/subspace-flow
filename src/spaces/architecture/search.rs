@@ -424,6 +424,16 @@ pub(crate) fn query(state: &FlowState, lib: &Library, raw: &str) -> Vec<SearchMa
         if kind == "Boundary" && !node.collapsed {
             kind_terms.push("expanded".to_owned());
         }
+        if let Some(component_id) = node.component_id.as_deref() {
+            kind_terms.push("component".to_owned());
+            kind_terms.push("instance".to_owned());
+            if let Some(component) = state.component(component_id) {
+                kind_terms.push(component.name.to_lowercase());
+            }
+            if !node.component_overrides.is_empty() {
+                kind_terms.push("override".to_owned());
+            }
+        }
 
         let mut ancestors = Vec::new();
         let mut seen = HashSet::new();
@@ -749,6 +759,8 @@ impl Architecture {
     pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.slash = None;
         self.views_open = false;
+        self.components_open = false;
+        self.component_renaming = None;
         self.branch = None;
         self.renaming_bookmark = None;
         if self.find_clear_pending {
@@ -780,6 +792,8 @@ impl Architecture {
         }
         self.slash = None;
         self.views_open = false;
+        self.components_open = false;
+        self.component_renaming = None;
         self.branch = None;
         self.renaming_bookmark = None;
         self.find_open = true;

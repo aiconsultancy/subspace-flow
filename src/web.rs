@@ -12,7 +12,7 @@ use hyper::{
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     convert::Infallible,
     path::PathBuf,
     process::ExitCode,
@@ -241,6 +241,16 @@ impl Server {
                 );
             }
         }
+        let has_components = layout.components.is_some() || !layout.component_bindings.is_empty();
+        let bound_node_ids: Vec<String> = layout.component_bindings.keys().cloned().collect();
+        let component_edit = has_components || layout.edits_component_node(&diagram.state);
+        let previous_instance_ids: Vec<String> = diagram
+            .state
+            .nodes
+            .iter()
+            .filter(|node| node.component_id.is_some() || !node.component_overrides.is_empty())
+            .map(|node| node.id.to_string())
+            .collect();
         let has_visibility = !layout.collapsed.is_empty()
             || !layout.user_hidden.is_empty()
             || !layout.locked.is_empty()
@@ -252,7 +262,9 @@ impl Server {
             || !layout.reflow_frames.is_empty()
             || !layout.ports.is_empty()
             || !layout.link_pages.is_empty()
-            || layout.layout_constraints.is_some();
+            || layout.layout_constraints.is_some()
+            || has_components
+            || component_edit;
         let page_action = layout.page_action.take();
         let layout_preview = layout.layout_preview.take();
         let generate_presentation = layout.generate_presentation.take() == Some(true);
@@ -266,6 +278,22 @@ impl Server {
         } else {
             diagram.apply_layout(layout)?
         };
+        if component_edit {
+            let mut ids: HashSet<String> = bound_node_ids.into_iter().collect();
+            ids.extend(previous_instance_ids);
+            for node in &diagram.state.nodes {
+                if node.component_id.is_some() || !node.component_overrides.is_empty() {
+                    ids.insert(node.id.to_string());
+                }
+            }
+            for (index, node) in diagram.state.nodes.iter().enumerate() {
+                if ids.contains(node.id.as_ref()) {
+                    painted.push(index);
+                }
+            }
+            painted.sort_unstable();
+            painted.dedup();
+        }
         let mut page_action_result: Option<(bool, Option<String>)> = None;
         if let Some(action) = page_action {
             let (switched, created) = diagram.apply_page_action(action)?;
@@ -383,6 +411,9 @@ impl Server {
             .as_deref()
             .and_then(|id| scene::highlight(&mut diagram, id));
         let mut response = json!({"revision":revision,"arrow":arrow,"split":split,"connections":connections,"trunks":trunks,"highlight":highlight,"symbols":scene::symbols(&diagram,&painted),"bounds":bounds,"layout_constraints":diagram.state.layout_constraints,"presentation_frames":diagram.state.presentation_frames});
+        if has_components {
+            response["components"] = json!(diagram.state.components);
+        }
         if style_requested {
             response["style"] = json!(diagram.state.active_visual_style().id());
             response["shapes"] = scene::shape_templates(&diagram);
@@ -1212,5 +1243,276 @@ mod tests {
                 .unwrap()
                 .contains("Kalam")
         );
+    }
+
+    #[test]
+    fn components_scene_preview_save_push_and_rollback_over_http() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("components-web.json");
+        let mut a = card("a", "Orders", "rectangle");
+        a.position = FlowPoint::new(0., 0.);
+        let mut locked = card("locked", "Locked", "rectangle");
+        locked.position = FlowPoint::new(320., 0.);
+        locked.locked = true;
+        let state = FlowState::new(vec![a, locked], vec![]);
+        let original = Drawing::snapshot(&state, &Library::new()).encode().unwrap();
+        std::fs::write(&path, &original).unwrap();
+        let server = Server {
+            host: String::new(),
+            board: Board::Architecture,
+            path: path.clone(),
+            history: Default::default(),
+        };
+        let load = || Diagram::load(Board::Architecture, &path).unwrap();
+        let edit = |mut body: Value| {
+            body["revision"] = json!(load().revision);
+            if body.get("positions").is_none() {
+                body["positions"] = json!({});
+            }
+            serde_json::from_value::<Layout>(body).unwrap()
+        };
+
+        let scene = reply_json(server.clone().apply(Operation::Scene).unwrap());
+        assert_eq!(scene["components"], json!([]));
+        assert_eq!(scene["maxComponents"], json!(gpui_flow::MAX_COMPONENTS));
+        let scene_nodes = scene["nodes"].as_array().unwrap();
+        let a_scene = scene_nodes.iter().find(|node| node["id"] == "a").unwrap();
+        assert_eq!(a_scene["componentEditable"], json!(true));
+        assert_eq!(a_scene["componentId"], Value::Null);
+        assert_eq!(a_scene["componentName"], Value::Null);
+        assert_eq!(a_scene["componentOverrides"], json!({}));
+        let locked_scene = scene_nodes
+            .iter()
+            .find(|node| node["id"] == "locked")
+            .unwrap();
+        assert_eq!(locked_scene["componentEditable"], json!(false));
+
+        let master = card("master", "Orders", "rectangle");
+        let def =
+            gpui_flow::ComponentDef::from_node("comp-1".into(), "Orders card".into(), &master);
+        let def_json = serde_json::to_value(&def).unwrap();
+
+        let create_body = json!({
+            "components": [def_json.clone()],
+            "component_bindings": {"a": {"component_id": "comp-1", "overrides": {}}}
+        });
+        let preview = reply_json(
+            server
+                .clone()
+                .apply(Operation::Preview(edit(create_body.clone())))
+                .unwrap(),
+        );
+        assert_eq!(preview["components"][0]["id"], json!("comp-1"));
+        assert_eq!(
+            preview["visibility"]["components"][0]["id"],
+            json!("comp-1")
+        );
+        assert_eq!(preview["visibility"]["a"]["componentId"], json!("comp-1"));
+        assert_eq!(
+            preview["visibility"]["a"]["componentName"],
+            json!("Orders card")
+        );
+        assert_eq!(preview["visibility"]["a"]["componentEditable"], json!(true));
+        let preview_symbol = preview["symbols"]["a"].as_str().unwrap();
+        assert!(preview_symbol.contains(r#"data-component-id="comp-1""#));
+        assert!(preview_symbol.contains(r#"data-component-overrides="0""#));
+        assert!(preview["bounds"].get("a").is_some());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+        let saved = reply_json(
+            server
+                .clone()
+                .apply(Operation::Save(edit(create_body)))
+                .unwrap(),
+        );
+        assert_eq!(saved["components"][0]["id"], json!("comp-1"));
+        let reloaded = load();
+        assert_eq!(reloaded.state.components.len(), 1);
+        assert_eq!(
+            reloaded.state.nodes[0].component_id.as_deref(),
+            Some("comp-1")
+        );
+
+        let add_node = json!({
+            "id": "web-inst",
+            "kind": "rectangle",
+            "position": {"x": 240.0, "y": 80.0},
+            "size": [176.0, 88.0],
+            "text": "Custom card",
+            "sketch": false,
+            "component_id": "comp-1",
+            "component_overrides": {"label": true}
+        });
+        let preview_inst = reply_json(
+            server
+                .clone()
+                .apply(Operation::Preview(edit(json!({
+                    "add_nodes": [add_node.clone()]
+                }))))
+                .unwrap(),
+        );
+        let inst_symbol = preview_inst["symbols"]["web-inst"].as_str().unwrap();
+        assert!(inst_symbol.contains(r#"data-component-id="comp-1""#));
+        assert!(inst_symbol.contains(r#"data-component-overrides="1""#));
+        assert!(preview_inst["bounds"].get("web-inst").is_some());
+
+        let saved_inst = reply_json(
+            server
+                .clone()
+                .apply(Operation::Save(edit(json!({"add_nodes": [add_node]}))))
+                .unwrap(),
+        );
+        assert!(
+            saved_inst["symbols"]["web-inst"]
+                .as_str()
+                .unwrap()
+                .contains(r#"data-component-id="comp-1""#)
+        );
+        let reloaded = load();
+        let inst = reloaded.state.get_node(&"web-inst".into()).unwrap();
+        assert_eq!(inst.component_id.as_deref(), Some("comp-1"));
+        assert!(inst.component_overrides.label);
+        assert_eq!(inst.component_overrides.count(), 1);
+
+        // Desktop master push preserves the sibling's label override while
+        // propagating non-overridden fields, and persists over HTTP.
+        let mut pushed = load();
+        {
+            let source = pushed.state.get_node_mut(&"a".into()).unwrap();
+            source.label = "Orders v2".into();
+            source.fill_color = Some(0x226698);
+        }
+        pushed.state.sync_component_overrides();
+        pushed.state.get_node_mut(&"web-inst".into()).unwrap().label = "Sibling card".into();
+        pushed.state.sync_component_overrides();
+        assert_eq!(pushed.state.push_instance_to_component(&"a".into()), 2);
+        assert_eq!(pushed.state.components[0].label.as_ref(), "Orders v2");
+        assert_eq!(pushed.state.components[0].fill_color, Some(0x226698));
+        let sibling = pushed.state.get_node(&"web-inst".into()).unwrap();
+        assert_eq!(sibling.label.as_ref(), "Sibling card");
+        assert_eq!(sibling.fill_color, Some(0x226698));
+        assert!(sibling.component_overrides.label);
+        assert!(!sibling.component_overrides.fill);
+        pushed.save(&path).unwrap();
+
+        let pushed_scene = reply_json(server.clone().apply(Operation::Scene).unwrap());
+        let pushed_nodes = pushed_scene["nodes"].as_array().unwrap();
+        let a_node = pushed_nodes.iter().find(|node| node["id"] == "a").unwrap();
+        assert_eq!(a_node["label"], json!("Orders v2"));
+        assert_eq!(a_node["componentOverrides"], json!({}));
+        let sibling_node = pushed_nodes
+            .iter()
+            .find(|node| node["id"] == "web-inst")
+            .unwrap();
+        assert_eq!(sibling_node["label"], json!("Sibling card"));
+        assert_eq!(sibling_node["fill"], json!(0x226698));
+        assert_eq!(sibling_node["componentOverrides"]["label"], json!(true));
+        assert!(sibling_node["componentOverrides"].get("fill").is_none());
+        assert!(
+            sibling_node["symbol"]
+                .as_str()
+                .unwrap()
+                .contains(r#"data-component-overrides="1""#)
+        );
+
+        let baseline = std::fs::read_to_string(&path).unwrap();
+        let locked_err = server
+            .clone()
+            .apply(Operation::Save(edit(json!({
+                "positions": {"a": {"x": 900.0, "y": 0.0}},
+                "component_bindings": {"locked": {"component_id": "comp-1"}}
+            }))))
+            .unwrap_err();
+        assert_eq!(locked_err, "Cannot update component binding on locked node");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), baseline);
+        assert_eq!(load().state.nodes[0].position.x, 0.0);
+
+        let mut replacement = def.clone();
+        replacement.name = "Replacement card".into();
+        let replacement_json = serde_json::to_value(&replacement).unwrap();
+        let missing_err = server
+            .clone()
+            .apply(Operation::Save(edit(json!({
+                "positions": {"a": {"x": 40.0, "y": 0.0}},
+                "components": [replacement_json],
+                "component_bindings": {"a": {"component_id": "comp-missing"}}
+            }))))
+            .unwrap_err();
+        assert!(missing_err.contains("Unknown component"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), baseline);
+        let after_missing = load();
+        assert_eq!(after_missing.state.components[0].name, "Orders card");
+        assert_eq!(after_missing.state.nodes[0].position.x, 0.0);
+        assert_eq!(
+            after_missing.state.nodes[0].component_id.as_deref(),
+            Some("comp-1")
+        );
+
+        let mut invalid = def.clone();
+        invalid.id = "bad id".into();
+        let invalid_json = serde_json::to_value(&invalid).unwrap();
+        let invalid_err = server
+            .clone()
+            .apply(Operation::Preview(edit(json!({
+                "positions": {"a": {"x": 20.0, "y": 0.0}},
+                "components": [invalid_json]
+            }))))
+            .unwrap_err();
+        assert_eq!(invalid_err, "Component definition is invalid");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), baseline);
+
+        let orphan_err = server
+            .clone()
+            .apply(Operation::Save(edit(json!({
+                "add_nodes": [{
+                    "id": "web-orphan",
+                    "kind": "rectangle",
+                    "position": {"x": 0.0, "y": 0.0},
+                    "size": [176.0, 88.0],
+                    "text": "Orphan",
+                    "sketch": false,
+                    "component_id": "comp-missing"
+                }]
+            }))))
+            .unwrap_err();
+        assert!(orphan_err.contains("Unknown component"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), baseline);
+    }
+
+    #[test]
+    fn components_are_rejected_on_non_draw_boards() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("builder.json");
+        let document =
+            crate::spaces::builder::document::Document::new(vec![], vec![], Default::default());
+        std::fs::write(&path, document.encode().unwrap()).unwrap();
+        let revision = Diagram::load(Board::Builder, &path).unwrap().revision;
+        let server = Server {
+            host: String::new(),
+            board: Board::Builder,
+            path: path.clone(),
+            history: Default::default(),
+        };
+        let master = card("master", "Orders", "rectangle");
+        let def = gpui_flow::ComponentDef::from_node("comp-1".into(), "Orders".into(), &master);
+        let layout: Layout = serde_json::from_value(json!({
+            "revision": revision,
+            "positions": {},
+            "components": [serde_json::to_value(def).unwrap()]
+        }))
+        .unwrap();
+        let error = server
+            .clone()
+            .apply(Operation::Preview(layout))
+            .unwrap_err();
+        assert_eq!(error, "Components require a Draw document");
+        let layout: Layout = serde_json::from_value(json!({
+            "revision": revision,
+            "positions": {},
+            "component_bindings": {"a": {"component_id": "comp-1"}}
+        }))
+        .unwrap();
+        let error = server.apply(Operation::Preview(layout)).unwrap_err();
+        assert_eq!(error, "Components require a Draw document");
     }
 }

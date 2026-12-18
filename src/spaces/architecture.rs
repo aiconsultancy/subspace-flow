@@ -3,6 +3,7 @@ mod branches;
 pub(crate) mod brush;
 mod canvas_file;
 mod cloud;
+mod components;
 mod direct;
 pub(crate) use direct::{CYCLE, Direction, change_shape};
 pub(crate) mod eraser;
@@ -147,6 +148,9 @@ pub struct Architecture {
     pages_open: bool,
     page_input: Entity<InputState>,
     renaming_page: Option<String>,
+    components_open: bool,
+    component_renaming: Option<String>,
+    component_input: Entity<InputState>,
     present_open: bool,
     presenting: bool,
     present_panels: Option<(bool, bool)>,
@@ -360,6 +364,8 @@ impl Architecture {
             self.renaming_bookmark = None;
             self.pages_open = false;
             self.renaming_page = None;
+            self.components_open = false;
+            self.component_renaming = None;
             self.layers_open = false;
             self.layers_needs_focus = false;
             self.focus_panels = Some((self.show_library, self.properties));
@@ -400,6 +406,7 @@ impl Architecture {
         self.core.state.update(cx, |s, cx| {
             if s.interactive {
                 f(s);
+                s.sync_component_overrides();
                 cx.notify();
             }
         });
@@ -535,6 +542,8 @@ impl Architecture {
         self.port_renaming = None;
         self.pages_open = false;
         self.renaming_page = None;
+        self.components_open = false;
+        self.component_renaming = None;
         self.doc_pages = vec![formats::DrawingPage {
             id: formats::DEFAULT_PAGE_ID.to_owned(),
             name: formats::DEFAULT_PAGE_NAME.to_owned(),
@@ -551,6 +560,7 @@ impl Architecture {
         self.filter(cx);
         let focus = self.focus;
         let presentation_frames = graph.presentation_frames;
+        let components = graph.components;
         let style = graph.style;
         self.edit(cx, |s| {
             s.push_document_undo();
@@ -561,6 +571,7 @@ impl Architecture {
             s.set_expanded_trunks(graph.expanded_trunks);
             s.set_layout_constraints(graph.layout_constraints);
             s.presentation_frames = presentation_frames;
+            s.set_components(components);
             if native {
                 s.viewport = graph.viewport;
             } else {
@@ -1028,6 +1039,8 @@ impl Architecture {
         self.discard_layout_preview(cx);
         self.views_open = false;
         self.renaming_bookmark = None;
+        self.components_open = false;
+        self.component_renaming = None;
         let (ox, oy) = self.core.flow.read(cx).canvas_origin();
         let (anchor, screen) = {
             let state = self.core.state.read(cx);
@@ -1494,6 +1507,11 @@ impl Render for Architecture {
                     s.renaming_page = None;
                     cx.notify();
                 }
+                if s.components_open {
+                    s.components_open = false;
+                    s.component_renaming = None;
+                    cx.notify();
+                }
                 // Only a press on empty graph space starts a marquee.
                 if e.click_count == 2
                     && e.modifiers == Modifiers::default()
@@ -1753,6 +1771,7 @@ impl Render for Architecture {
                 && !this.port_input.focus_handle(cx).is_focused(w)
                 && !this.find_input.focus_handle(cx).is_focused(w)
                 && !this.layers_input.focus_handle(cx).is_focused(w)
+                && !this.component_input.focus_handle(cx).is_focused(w)
                 && !this.slash_input.focus_handle(cx).is_focused(w)
                 && !this.slide_title_input.focus_handle(cx).is_focused(w)
                 && !this.slide_notes_input.focus_handle(cx).is_focused(w);
@@ -1920,6 +1939,56 @@ impl Render for Architecture {
                     this.commit_page_input(w, cx);
                     cx.stop_propagation();
                 }
+                return;
+            }
+            if this.components_open && this.component_input.focus_handle(cx).is_focused(w) {
+                if key.key == "escape" {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        this.cancel_component_rename(w, cx);
+                    }
+                    return;
+                }
+                if key.key == "enter"
+                    && !key.modifiers.platform
+                    && !key.modifiers.control
+                    && !key.modifiers.alt
+                {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        this.commit_component_rename(w, cx);
+                    }
+                    return;
+                }
+                return;
+            }
+            if this.components_open && key.key == "escape" {
+                cx.stop_propagation();
+                if !event.is_held {
+                    this.close_components(w, cx);
+                }
+                return;
+            }
+            if !this.presenting
+                && !key.modifiers.platform
+                && !key.modifiers.control
+                && !key.modifiers.alt
+                && key.modifiers.shift
+                && key.key.eq_ignore_ascii_case("k")
+                && !event.is_held
+                && this.editing.is_none()
+                && this.slash.is_none()
+                && this.file_input.is_none()
+                && !this.search.focus_handle(cx).is_focused(w)
+                && !this.page_input.focus_handle(cx).is_focused(w)
+                && !this.bookmark_input.focus_handle(cx).is_focused(w)
+                && !this.port_input.focus_handle(cx).is_focused(w)
+                && !this.layers_input.focus_handle(cx).is_focused(w)
+                && !this.component_input.focus_handle(cx).is_focused(w)
+                && !this.slash_input.focus_handle(cx).is_focused(w)
+            {
+                cx.stop_propagation();
+                this.toggle_components(w, cx);
                 return;
             }
             if !this.presenting
@@ -2446,6 +2515,48 @@ impl Render for Architecture {
                         return;
                     }
                 }
+                if s.component_input.focus_handle(cx).is_focused(w) {
+                    if k.key == "enter"
+                        && !k.modifiers.platform
+                        && !k.modifiers.alt
+                        && !k.modifiers.control
+                    {
+                        cx.stop_propagation();
+                        if !e.is_held {
+                            s.commit_component_rename(w, cx);
+                        }
+                        return;
+                    } else if k.key == "escape" {
+                        cx.stop_propagation();
+                        s.cancel_component_rename(w, cx);
+                        return;
+                    }
+                }
+                if !s.presenting
+                    && !k.modifiers.platform
+                    && !k.modifiers.control
+                    && !k.modifiers.alt
+                    && k.modifiers.shift
+                    && k.key.eq_ignore_ascii_case("k")
+                    && s.editing.is_none()
+                    && s.slash.is_none()
+                    && s.file_input.is_none()
+                    && !s.search.focus_handle(cx).is_focused(w)
+                    && !s.page_input.focus_handle(cx).is_focused(w)
+                    && !s.bookmark_input.focus_handle(cx).is_focused(w)
+                    && !s.port_input.focus_handle(cx).is_focused(w)
+                    && !s.layers_input.focus_handle(cx).is_focused(w)
+                    && !s.component_input.focus_handle(cx).is_focused(w)
+                    && !s.slash_input.focus_handle(cx).is_focused(w)
+                    && !s.slide_title_input.focus_handle(cx).is_focused(w)
+                    && !s.slide_notes_input.focus_handle(cx).is_focused(w)
+                {
+                    cx.stop_propagation();
+                    if !e.is_held {
+                        s.toggle_components(w, cx);
+                    }
+                    return;
+                }
                 if k.modifiers.platform && !k.modifiers.alt && !k.modifiers.control && k.key == "s"
                 {
                     cx.stop_propagation();
@@ -2708,6 +2819,18 @@ impl Dashboard for Architecture {
             }
         })
         .detach();
+        let component_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Component name…"));
+        cx.subscribe_in(
+            &component_input,
+            window,
+            |s, _, event: &InputEvent, w, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    s.commit_component_rename(w, cx);
+                }
+            },
+        )
+        .detach();
         let slide_title_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Slide title…"));
         cx.subscribe_in(
@@ -2821,6 +2944,9 @@ impl Dashboard for Architecture {
             pages_open: false,
             page_input,
             renaming_page: None,
+            components_open: false,
+            component_renaming: None,
+            component_input,
             present_open: false,
             presenting: false,
             present_panels: None,
@@ -2965,6 +3091,7 @@ impl Dashboard for Architecture {
                 KeyHelp::new("Z", "Cycle semantic zoom"),
                 KeyHelp::new("C", "Collapse or expand boundary"),
                 KeyHelp::new("⇧L", "Toggle layers panel"),
+                KeyHelp::new("⇧K", "Reusable components & instances"),
                 KeyHelp::new("⇧S", "Slides & request journeys"),
                 KeyHelp::new("⇧↵", "Start / exit presentation"),
                 KeyHelp::new("⇧A", "Preview and apply layouts"),

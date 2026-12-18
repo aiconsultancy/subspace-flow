@@ -54,6 +54,8 @@ pub(crate) struct Document {
     pub layout_constraints: Vec<gpui_flow::LayoutConstraint>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub presentation_frames: Vec<gpui_flow::PresentationFrame>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<gpui_flow::ComponentDef>,
 }
 
 impl Document {
@@ -74,6 +76,7 @@ impl Document {
             expanded_trunks: Vec::new(),
             layout_constraints: Vec::new(),
             presentation_frames: Vec::new(),
+            components: Vec::new(),
         }
     }
 
@@ -111,6 +114,11 @@ impl Document {
 
     pub fn with_presentation_frames(mut self, frames: Vec<gpui_flow::PresentationFrame>) -> Self {
         self.presentation_frames = frames;
+        self
+    }
+
+    pub fn with_components(mut self, components: Vec<gpui_flow::ComponentDef>) -> Self {
+        self.components = components;
         self
     }
 
@@ -158,6 +166,33 @@ impl Document {
                 return Err("Node IDs must be non-empty and unique".into());
             }
             validate_node(node)?;
+        }
+        if self.components.len() > gpui_flow::MAX_COMPONENTS {
+            return Err(format!(
+                "At most {} components are allowed",
+                gpui_flow::MAX_COMPONENTS
+            ));
+        }
+        let mut component_ids = HashSet::new();
+        for component in &self.components {
+            if !component.is_valid() {
+                return Err("Component definition is invalid".into());
+            }
+            if !component_ids.insert(component.id.as_str()) {
+                return Err("Component IDs must be unique".into());
+            }
+        }
+        for node in &self.nodes {
+            if let Some(component_id) = node.component_id.as_deref() {
+                if !gpui_flow::is_valid_component_id(component_id) {
+                    return Err("Component ID is invalid".into());
+                }
+                if !component_ids.contains(component_id) {
+                    return Err("Component reference does not exist".into());
+                }
+            } else if !node.component_overrides.is_empty() {
+                return Err("Component overrides require a component instance".into());
+            }
         }
         for node in &self.nodes {
             let mut ancestors = HashSet::new();
@@ -1019,5 +1054,100 @@ id"
             br#"{"version":1,"nodes":[],"edges":[],"viewport":{"x":0.0,"y":0.0,"zoom":1.0}}"#;
         let decoded = Document::decode(legacy).unwrap();
         assert_eq!(decoded.style, gpui_flow::VisualStyle::Clean);
+    }
+
+    #[test]
+    fn components_round_trip_omit_when_empty_and_validate_references() {
+        let master = FlowNode::new("master", 0.0, 0.0)
+            .label("Orders card")
+            .size(176.0, 88.0);
+        let def = gpui_flow::ComponentDef::from_node("comp-1".into(), "Orders".into(), &master);
+        let overrides = gpui_flow::ComponentOverrides {
+            label: true,
+            fill: true,
+            ..Default::default()
+        };
+        let instance = FlowNode::new("instance", 220.0, 0.0)
+            .label("Custom orders")
+            .component_id("comp-1")
+            .component_overrides(overrides);
+        let document = Document::new(vec![instance.clone()], vec![], Viewport::default())
+            .with_components(vec![def.clone()]);
+        let bytes = document.encode().unwrap();
+        let restored = Document::decode(&bytes).unwrap();
+        assert_eq!(restored.components, vec![def.clone()]);
+        assert_eq!(restored.nodes[0].component_id.as_deref(), Some("comp-1"));
+        assert_eq!(restored.nodes[0].component_overrides, overrides);
+
+        let plain = Document::new(
+            vec![FlowNode::new("plain", 0.0, 0.0)],
+            vec![],
+            Viewport::default(),
+        );
+        let plain_json = String::from_utf8(plain.encode().unwrap()).unwrap();
+        assert!(!plain_json.contains(r#""components""#));
+
+        let unknown = Document::new(
+            vec![FlowNode::new("orphan", 0.0, 0.0).component_id("comp-missing")],
+            vec![],
+            Viewport::default(),
+        );
+        assert!(unknown.encode().is_err());
+
+        let invalid_id = Document::new(
+            vec![FlowNode::new("bad", 0.0, 0.0).component_id("bad id")],
+            vec![],
+            Viewport::default(),
+        )
+        .with_components(vec![def.clone()]);
+        assert!(invalid_id.encode().is_err());
+
+        let orphan_overrides = Document::new(
+            vec![FlowNode::new("orphan", 0.0, 0.0).component_overrides(overrides)],
+            vec![],
+            Viewport::default(),
+        );
+        assert!(orphan_overrides.encode().is_err());
+
+        let invalid_def = gpui_flow::ComponentDef {
+            name: " ".into(),
+            ..def.clone()
+        };
+        assert!(
+            Document::new(
+                vec![FlowNode::new("plain", 0.0, 0.0)],
+                vec![],
+                Viewport::default()
+            )
+            .with_components(vec![invalid_def])
+            .encode()
+            .is_err()
+        );
+        assert!(
+            Document::new(
+                vec![FlowNode::new("plain", 0.0, 0.0)],
+                vec![],
+                Viewport::default()
+            )
+            .with_components(vec![def.clone(), def.clone()])
+            .encode()
+            .is_err()
+        );
+        let too_many: Vec<gpui_flow::ComponentDef> = (0..=gpui_flow::MAX_COMPONENTS)
+            .map(|i| gpui_flow::ComponentDef {
+                id: format!("comp-{i}"),
+                ..def.clone()
+            })
+            .collect();
+        assert!(
+            Document::new(
+                vec![FlowNode::new("plain", 0.0, 0.0)],
+                vec![],
+                Viewport::default()
+            )
+            .with_components(too_many)
+            .encode()
+            .is_err()
+        );
     }
 }

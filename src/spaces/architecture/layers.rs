@@ -429,6 +429,10 @@ impl Architecture {
         }
         self.views_open = false;
         self.renaming_bookmark = None;
+        self.pages_open = false;
+        self.renaming_page = None;
+        self.components_open = false;
+        self.component_renaming = None;
         self.present_open = false;
         self.editing_slide_id = None;
         self.slash = None;

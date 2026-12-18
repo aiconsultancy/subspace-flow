@@ -701,6 +701,53 @@ mod tests {
     }
 
     #[test]
+    fn component_changes_mark_dirty_undo_clears_dirty_and_saving_resets_saved_components() {
+        let mut state = FlowState::new(vec![card("a", "Review", "rectangle")], vec![]);
+        let lib = Library::new();
+        let mut session = Session::default();
+        let file = || File {
+            path: "Components review.json".into(),
+            revision: "saved".into(),
+        };
+        session.saved(file(), Drawing::snapshot(&state, &lib).graph);
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert!(session.saved_components.is_empty());
+
+        let component_id = state
+            .create_component_from_node(&"a".into(), Some("Review card"))
+            .expect("component created");
+        session.refresh(&state);
+        assert!(session.dirty);
+        assert!(session.saved_components.is_empty());
+
+        assert!(state.undo());
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert!(state.components.is_empty());
+
+        assert!(state.redo());
+        session.refresh(&state);
+        assert!(session.dirty);
+        assert_eq!(state.components.len(), 1);
+
+        let saved = Drawing::snapshot(&state, &lib);
+        let bytes = saved.encode().unwrap();
+        let (document, _) = Drawing::decode(bytes.as_bytes()).unwrap();
+        assert_eq!(document.components.len(), 1);
+        assert_eq!(document.components[0].id, component_id);
+        session.saved(file(), saved.graph);
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert_eq!(session.saved_components.len(), 1);
+        assert_eq!(session.saved_components[0].name, "Review card");
+
+        assert!(state.rename_component(&component_id, "Renamed card"));
+        session.refresh(&state);
+        assert!(session.dirty);
+    }
+
+    #[test]
     fn fresh_untitled_session_starts_clean_with_default_overview_page() {
         use crate::spaces::architecture::formats::{
             self, DEFAULT_PAGE_ID, DEFAULT_PAGE_NAME, DrawingPage,
@@ -733,6 +780,7 @@ pub(super) struct Session {
     saved_expanded_trunks: Vec<String>,
     saved_layout_constraints: Vec<gpui_flow::LayoutConstraint>,
     saved_presentation_frames: Vec<gpui_flow::PresentationFrame>,
+    saved_components: Vec<gpui_flow::ComponentDef>,
     saved_pages: Vec<formats::DrawingPage>,
     saved_active_page: String,
     pub(super) dirty: bool,
@@ -754,6 +802,7 @@ impl Default for Session {
             saved_expanded_trunks: Vec::new(),
             saved_layout_constraints: Vec::new(),
             saved_presentation_frames: Vec::new(),
+            saved_components: Vec::new(),
             saved_pages: vec![formats::DrawingPage {
                 id: formats::DEFAULT_PAGE_ID.to_owned(),
                 name: formats::DEFAULT_PAGE_NAME.to_owned(),
@@ -826,6 +875,7 @@ fn document_matches(live: &document::Document, saved: &document::Document) -> bo
         && live.expanded_trunks == saved.expanded_trunks
         && live.layout_constraints == saved.layout_constraints
         && live.presentation_frames == saved.presentation_frames
+        && live.components == saved.components
         && nodes_match(&saved.nodes, &live.nodes)
         && edges_match(&saved.edges, &live.edges)
 }
@@ -837,6 +887,7 @@ fn state_matches(state: &FlowState, nodes: &[FlowNode], saved: &document::Docume
         && saved.expanded_trunks == state.expanded_trunks
         && saved.layout_constraints == state.layout_constraints
         && saved.presentation_frames == state.presentation_frames
+        && saved.components == state.components
         && nodes_match(&saved.nodes, nodes)
         && edges_match(&saved.edges, &state.edges)
 }
@@ -939,6 +990,7 @@ impl Session {
         self.saved_expanded_trunks = graph.expanded_trunks.clone();
         self.saved_layout_constraints = graph.layout_constraints.clone();
         self.saved_presentation_frames = graph.presentation_frames.clone();
+        self.saved_components = graph.components.clone();
         self.saved_pages = pages;
         self.saved_active_page = active_page;
         self.dirty = false;
@@ -1177,6 +1229,8 @@ impl Architecture {
         self.port_renaming = None;
         self.pages_open = false;
         self.renaming_page = None;
+        self.components_open = false;
+        self.component_renaming = None;
         self.clear_find_state(cx);
         self.clear_layers_state(cx);
         self.library.borrow_mut().extend(assets);
@@ -1211,6 +1265,7 @@ impl Architecture {
         let expanded_trunks = graph.expanded_trunks;
         let layout_constraints = graph.layout_constraints;
         let presentation_frames = graph.presentation_frames;
+        let components = graph.components;
         self.edit(cx, |st| {
             st.open_document(graph.nodes, graph.edges, graph.viewport);
             st.sync_boundary_collapse();
@@ -1220,6 +1275,7 @@ impl Architecture {
             st.set_expanded_trunks(expanded_trunks);
             st.set_layout_constraints(layout_constraints.clone());
             st.presentation_frames = presentation_frames;
+            st.set_components(components);
         });
         self.sync_active_page(cx);
         let st = self.core.state.read(cx);

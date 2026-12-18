@@ -631,8 +631,46 @@ fn pin_pill(t: Tokens, z: f32) -> AnyElement {
         .child(Icon::new(IconName::Pin).size(px(10.)).text_color(t.accent))
         .into_any_element()
 }
+fn component_pill(overrides: usize, t: Tokens, z: f32) -> AnyElement {
+    let scale = z.max(0.85);
+    let side = (16. * scale).max(13.);
+    let dark = t.bg.l < 0.5;
+    let (fill, border, glyph) = if dark {
+        (rgb(0x2e1065), rgb(0xa78bfa), rgb(0xddd6fe))
+    } else {
+        (rgb(0xf5f3ff), rgb(0x8b5cf6), rgb(0x7c3aed))
+    };
+    let mut pill = h_flex()
+        .relative()
+        .items_center()
+        .justify_center()
+        .size(px(side))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(fill)
+        .border_1()
+        .border_color(border)
+        .shadow_sm()
+        .child(
+            Icon::new(IconName::Diamond)
+                .size(px(9. * scale))
+                .text_color(glyph),
+        );
+    if overrides > 0 {
+        pill = pill.child(
+            div()
+                .absolute()
+                .top(px(-1.))
+                .right(px(-1.))
+                .size(px(5.))
+                .rounded_full()
+                .bg(rgb(0xf59e0b)),
+        );
+    }
+    pill.into_any_element()
+}
 fn corner_badges(n: &FlowNode, t: Tokens, z: f32) -> Option<AnyElement> {
-    if !n.pinned && !n.locked {
+    if n.component_id.is_none() && !n.pinned && !n.locked {
         return None;
     }
     Some(
@@ -641,6 +679,9 @@ fn corner_badges(n: &FlowNode, t: Tokens, z: f32) -> Option<AnyElement> {
             .top(px(4.))
             .right(px(4.))
             .gap(px(4.))
+            .when(n.component_id.is_some(), |row| {
+                row.child(component_pill(n.component_overrides.count(), t, z))
+            })
             .when(n.pinned, |row| row.child(pin_pill(t, z)))
             .when(n.locked, |row| row.child(lock_pill(t, z)))
             .into_any_element(),
@@ -1084,6 +1125,9 @@ pub fn node(
                                 ),
                             )),
                     )
+                    .when(n.component_id.is_some(), |row| {
+                        row.child(component_pill(n.component_overrides.count(), t, z))
+                    })
                     .when(n.pinned, |row| row.child(pin_pill(t, z)))
                     .when(n.locked, |row| row.child(lock_pill(t, z)))
                     .when_some(state, |row, state| {
@@ -1329,6 +1373,9 @@ pub fn node(
             .items_center()
             .gap_2()
             .flex_shrink_0()
+            .when(n.component_id.is_some(), |row| {
+                row.child(component_pill(n.component_overrides.count(), t, z))
+            })
             .when(n.pinned, |row| row.child(pin_pill(t, z)))
             .when(n.locked, |row| row.child(lock_pill(t, z)))
             .when_some(state, |row, state| {
@@ -1764,6 +1811,17 @@ fn lock_svg(x: f32, y: f32) -> String {
 fn pin_svg(x: f32, y: f32) -> String {
     format!(
         r##"<g data-pin="1" transform="translate({x:.1} {y:.1})"><circle cx="8" cy="8" r="7.5" fill="#ffffff" stroke="#00877c" stroke-width="1"/><path d="M5.5 4.5h5l-.7 2.6 1.7 1.7v1H4.5v-1l1.7-1.7z" fill="#00877c" stroke="#006d65" stroke-width="0.8" stroke-linejoin="round"/><path d="M8 10v4" fill="none" stroke="#006d65" stroke-width="1.2" stroke-linecap="round"/></g>"##
+    )
+}
+fn component_badge_svg(x: f32, y: f32, id: &str, overrides_count: usize) -> String {
+    let dot = if overrides_count > 0 {
+        r##"<circle cx="13.2" cy="2.8" r="2.6" fill="#f59e0b" stroke="#ffffff" stroke-width="0.8"/>"##
+    } else {
+        ""
+    };
+    format!(
+        r##"<g data-component-id="{}" data-component-overrides="{overrides_count}" transform="translate({x:.1} {y:.1})"><rect width="16" height="16" rx="8" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1"/><polygon points="8,3.6 12.4,8 8,12.4 3.6,8" fill="#7c3aed"/>{dot}</g>"##,
+        escape(id)
     )
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2661,18 +2719,32 @@ pub(crate) fn fragment_with_pages_styled(
     } else {
         ((w - 20.).max(0.), 4.)
     };
+    let mut slot = lx;
     let lock = if n.locked {
-        lock_svg(lx, ly)
+        let badge = lock_svg(slot.max(0.), ly);
+        slot -= 18.0;
+        badge
     } else {
         String::new()
     };
     let pin = if n.pinned {
-        let px = if n.locked { (lx - 20.).max(0.) } else { lx };
-        pin_svg(px, ly)
+        let badge = pin_svg(slot.max(0.), ly);
+        slot -= 18.0;
+        badge
     } else {
         String::new()
     };
-    format!(r#"<g transform="translate({x} {y})"{font}>{content}{link}{pin}{lock}</g>"#)
+    let component = if let Some(component_id) = n.component_id.as_deref() {
+        component_badge_svg(
+            slot.max(0.),
+            ly,
+            component_id,
+            n.component_overrides.count(),
+        )
+    } else {
+        String::new()
+    };
+    format!(r#"<g transform="translate({x} {y})"{font}>{content}{link}{component}{pin}{lock}</g>"#)
 }
 
 fn link_label(name: &str) -> String {
@@ -2705,6 +2777,25 @@ fn link_svg(
     let pill_w = (label.chars().count() as f32 * 5.8 + 14.0).max(32.0);
     let pill_h = 16.0;
     let (px_, py) = if k == "Boundary" {
+        let badge_slots =
+            usize::from(n.locked) + usize::from(n.pinned) + usize::from(n.component_id.is_some());
+        let rightmost = if n.collapsed {
+            (w - 54.0).max(0.0)
+        } else {
+            (w - 58.0).max(0.0)
+        };
+        let badge_left = if badge_slots == 0 {
+            w
+        } else {
+            (rightmost - 18.0 * (badge_slots - 1) as f32).max(0.0)
+        };
+        let badge_limit = |pill_w: f32| -> f32 {
+            if badge_slots == 0 {
+                (w - pill_w - 8.0).max(0.0)
+            } else {
+                (badge_left - 6.0 - pill_w).max(0.0)
+            }
+        };
         if n.collapsed {
             ((w - pill_w - 10.0).max(0.0), (h - 8.0 - pill_h).max(0.0))
         } else {
@@ -2720,14 +2811,12 @@ fn link_svg(
             match fs.title {
                 FrameTitleStyle::Inline => {
                     let title_x = if n.stroke_color.is_some() { 29.0 } else { 12.0 };
-                    let x =
-                        (title_x + title_w + 8.0 + tag_w + 6.0).min((w - pill_w - 8.0).max(0.0));
+                    let x = (title_x + title_w + 8.0 + tag_w + 6.0).min(badge_limit(pill_w));
                     (x, 8.0)
                 }
                 FrameTitleStyle::Banner => {
                     let title_x = if n.stroke_color.is_some() { 29.0 } else { 12.0 };
-                    let x =
-                        (title_x + title_w + 8.0 + tag_w + 6.0).min((w - pill_w - 8.0).max(0.0));
+                    let x = (title_x + title_w + 8.0 + tag_w + 6.0).min(badge_limit(pill_w));
                     (x, 10.0)
                 }
                 FrameTitleStyle::Pill => {
@@ -2741,15 +2830,16 @@ fn link_svg(
                     };
                     let tag_gap = if tag_w_only > 0.0 { 6.0 } else { 0.0 };
                     let pill_width = (text_x - 10.0) + title_w + tag_gap + tag_w_only + 12.0;
-                    let x = (10.0 + pill_width + 6.0).min((w - pill_w - 8.0).max(0.0));
+                    let x = (10.0 + pill_width + 6.0).min(badge_limit(pill_w));
                     (x, 10.0)
                 }
                 FrameTitleStyle::Hidden => {
-                    let reserve = 8.0
-                        + if n.locked { 20.0 } else { 0.0 }
-                        + if n.pinned { 20.0 } else { 0.0 }
-                        + 24.0;
-                    ((w - pill_w - reserve).max(0.0), 4.0)
+                    let x = if badge_slots == 0 {
+                        (w - pill_w - 32.0).max(0.0)
+                    } else {
+                        badge_limit(pill_w)
+                    };
+                    (x, 4.0)
                 }
             }
         }
@@ -3011,6 +3101,47 @@ mod tests {
         assert!(exported.contains("Details &amp; rules"));
         let plain = svg(&state, &lib).unwrap();
         assert!(plain.contains(r#"data-link-page="page-2""#));
+    }
+
+    #[test]
+    fn component_badges_emit_override_state_and_avoid_pin_and_lock_overlap() {
+        let lib = Library::new();
+        let mut node = card("inst", "Orders", "rectangle").component_id("comp-1");
+        let synced = fragment_with_pages(&node, &lib, 0, 0, None);
+        assert!(synced.contains(r#"data-component-id="comp-1""#));
+        assert!(synced.contains(r#"data-component-overrides="0""#));
+        assert!(synced.contains(r##"fill="#f5f3ff" stroke="#8b5cf6""##));
+        assert!(
+            synced.contains(r##"<polygon points="8,3.6 12.4,8 8,12.4 3.6,8" fill="#7c3aed"/>"##)
+        );
+        assert!(!synced.contains("#f59e0b"));
+
+        node.component_overrides.label = true;
+        node.component_overrides.fill = true;
+        let overridden = fragment_with_pages(&node, &lib, 0, 0, None);
+        assert!(overridden.contains(r#"data-component-overrides="2""#));
+        assert!(overridden.contains(r##"<circle cx="13.2" cy="2.8" r="2.6" fill="#f59e0b""##));
+
+        node.pinned = true;
+        node.locked = true;
+        let all_badges = fragment_with_pages(&node, &lib, 0, 0, None);
+        let translate_x = |marker: &str| -> f32 {
+            let start = all_badges
+                .find(marker)
+                .unwrap_or_else(|| panic!("missing {marker}"));
+            let rest = &all_badges[start..];
+            let offset = rest.find("translate(").unwrap() + "translate(".len();
+            let tail = &rest[offset..];
+            let end = tail.find(' ').unwrap();
+            tail[..end].parse().unwrap()
+        };
+        let component_x = translate_x(r#"data-component-id="comp-1""#);
+        let pin_x = translate_x(r#"data-pin="1""#);
+        let lock_x = translate_x(r#"data-lock="1""#);
+        assert!(component_x < pin_x && pin_x < lock_x);
+        assert_eq!(pin_x - component_x, 18.0);
+        assert_eq!(lock_x - pin_x, 18.0);
+        assert!(component_x + 16.0 <= pin_x && pin_x + 16.0 <= lock_x);
     }
 
     #[test]
