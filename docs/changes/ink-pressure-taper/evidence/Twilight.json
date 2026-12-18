@@ -1,0 +1,13 @@
+{
+  "title": "Ink pressure, taper, velocity smoothing and tablet input in Twilight Two",
+  "panels": [
+    {
+      "image": "Twilight-before.png",
+      "label": "Before (uniform-width pencil strokes only; no pressure dynamics, end tapering, velocity smoothing, or Taper/Smooth controls)"
+    },
+    {
+      "image": "Twilight-after.png",
+      "label": "After (variable-width tapered ink outline with Force Touch + velocity pressure, smoothing, and persistent Taper/Smooth tray toggles)"
+    }
+  ]
+}
