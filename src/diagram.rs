@@ -187,6 +187,10 @@ pub struct Layout {
     #[serde(default)]
     pub layout_preview: Option<LayoutPreviewProbe>,
     #[serde(default)]
+    pub presentation_frames: Option<Vec<gpui_flow::PresentationFrame>>,
+    #[serde(default)]
+    pub generate_presentation: Option<bool>,
+    #[serde(default)]
     pub link_pages: HashMap<String, Option<String>>,
     #[serde(default)]
     pub page_action: Option<PageAction>,
@@ -235,6 +239,7 @@ impl Layout {
             || self.bookmarks.is_some()
             || self.expanded_trunks.is_some()
             || self.layout_preview.is_some()
+            || self.presentation_frames.is_some()
             || !self.link_pages.is_empty()
             || self.page_action.is_some()
             || self.focus_edge.is_some()
@@ -701,6 +706,7 @@ impl Diagram {
                 formats::DEFAULT_PAGE_ID.to_owned(),
             ),
         };
+        let presentation_frames = doc.presentation_frames;
         let mut state = FlowState::new(doc.nodes, doc.edges);
         state.sync_boundary_collapse();
         state.viewport = doc.viewport;
@@ -708,6 +714,7 @@ impl Diagram {
         state.bookmarks = doc.bookmarks;
         state.set_expanded_trunks(doc.expanded_trunks);
         state.set_layout_constraints(doc.layout_constraints);
+        state.presentation_frames = presentation_frames;
         Ok(Self {
             board,
             state,
@@ -762,6 +769,7 @@ impl Diagram {
             "paper":self.state.paper,"bookmarks":self.state.bookmarks,
             "expanded_trunks":self.state.expanded_trunks,
             "layout_constraints":self.state.layout_constraints,
+            "presentation_frames":self.state.presentation_frames,
             "pages":pages,"active_page":self.active_page,
             "trunks":Self::trunks_json(&self.state),
             "collaborators":self.state.collaborators})
@@ -1073,6 +1081,8 @@ impl Diagram {
         let paper = layout.paper.take();
         let bookmarks = layout.bookmarks.take();
         let expanded_trunks = layout.expanded_trunks.take();
+        let presentation_frames = layout.presentation_frames.take();
+        let generate_presentation = layout.generate_presentation.take();
         let link_pages = std::mem::take(&mut layout.link_pages);
         let has_link_pages = !link_pages.is_empty();
         let collapsed = std::mem::take(&mut layout.collapsed);
@@ -1122,6 +1132,12 @@ impl Diagram {
         if layout_constraints.is_some() && self.board != Board::Architecture {
             return Err("Layout constraints require a Draw document".into());
         }
+        if presentation_frames.is_some() && self.board != Board::Architecture {
+            return Err("Presentation frames require a Draw document".into());
+        }
+        if generate_presentation == Some(true) && self.board != Board::Architecture {
+            return Err("Presentation generation requires a Draw document".into());
+        }
         if has_link_pages && self.board != Board::Architecture {
             return Err("Linked pages require a Draw document".into());
         }
@@ -1162,8 +1178,14 @@ impl Diagram {
             || has_link_pages;
         if !has_other_edits
             && !has_pin_edits
-            && (paper.is_some() || bookmarks.is_some() || expanded_trunks.is_some())
+            && (paper.is_some()
+                || bookmarks.is_some()
+                || expanded_trunks.is_some()
+                || presentation_frames.is_some())
         {
+            if let Some(frames) = &presentation_frames {
+                validate_presentation_frames(frames, &self.state.nodes, &self.state.edges)?;
+            }
             if let Some(paper) = paper {
                 self.state.paper = paper;
             }
@@ -1172,6 +1194,9 @@ impl Diagram {
             }
             if let Some(trunks) = expanded_trunks {
                 self.state.set_expanded_trunks(trunks);
+            }
+            if let Some(frames) = presentation_frames {
+                self.state.set_presentation_frames(frames);
             }
             return Ok(Vec::new());
         }
@@ -1185,6 +1210,7 @@ impl Diagram {
             || !frames.is_empty()
             || !reflow_frames.is_empty()
             || has_link_pages
+            || presentation_frames.is_some()
             || (!removed_ids.is_empty() && layout_constraints.is_none()))
         .then(|| {
             (
@@ -1192,6 +1218,7 @@ impl Diagram {
                 self.state.edges.clone(),
                 self.state.layout_constraints.clone(),
                 self.state.isolated_layer.clone(),
+                self.state.presentation_frames.clone(),
             )
         });
         let result = if !layout.add_edges.is_empty()
@@ -1587,17 +1614,29 @@ impl Diagram {
                     existing.contains(&constraint.subject) && existing.contains(&constraint.anchor)
                 });
             }
+            if let Some(frames) = presentation_frames {
+                validate_presentation_frames(&frames, &self.state.nodes, &self.state.edges)?;
+                self.state.set_presentation_frames(frames);
+            } else {
+                prune_presentation_frame_refs(
+                    &mut self.state.presentation_frames,
+                    &self.state.nodes,
+                    &self.state.edges,
+                );
+            }
             changed.sort_unstable();
             changed.dedup();
             Ok(changed)
         });
         if result.is_err()
-            && let Some((nodes, edges, layout_constraints, isolated_layer)) = rollback
+            && let Some((nodes, edges, layout_constraints, isolated_layer, presentation_frames)) =
+                rollback
         {
             self.state.nodes = nodes;
             self.state.edges = edges;
             self.state.layout_constraints = layout_constraints;
             self.state.isolated_layer = isolated_layer;
+            self.state.presentation_frames = presentation_frames;
             self.state.rebuild_lookup();
         }
         if result.is_ok() {
@@ -2455,6 +2494,7 @@ impl Diagram {
         let bookmarks = graph.bookmarks;
         let expanded_trunks = graph.expanded_trunks;
         let layout_constraints = graph.layout_constraints;
+        let presentation_frames = graph.presentation_frames;
         let viewport = graph.viewport;
         let nodes = graph.nodes;
         let edges = graph.edges;
@@ -2465,6 +2505,7 @@ impl Diagram {
         state.bookmarks = bookmarks;
         state.set_expanded_trunks(expanded_trunks);
         state.set_layout_constraints(layout_constraints);
+        state.presentation_frames = presentation_frames;
         Ok(())
     }
 
@@ -2484,6 +2525,7 @@ impl Diagram {
         let backup_bookmarks = self.state.bookmarks.clone();
         let backup_trunks = self.state.expanded_trunks.clone();
         let backup_constraints = self.state.layout_constraints.clone();
+        let backup_presentation = self.state.presentation_frames.clone();
         let result = (|| -> Result<(bool, Option<String>), String> {
             self.flush_active_page()?;
             match action {
@@ -2633,6 +2675,7 @@ impl Diagram {
             state.bookmarks = backup_bookmarks;
             state.set_expanded_trunks(backup_trunks);
             state.set_layout_constraints(backup_constraints);
+            state.presentation_frames = backup_presentation;
         }
         result
     }
@@ -2677,6 +2720,74 @@ fn layer_parent<'a>(
         state
             .get_node(&id.into())
             .and_then(|node| node.parent_id.as_deref())
+    }
+}
+
+fn validate_presentation_frames(
+    frames: &[gpui_flow::PresentationFrame],
+    nodes: &[gpui_flow::FlowNode],
+    edges: &[gpui_flow::FlowEdge],
+) -> Result<(), String> {
+    if frames.len() > gpui_flow::MAX_PRESENTATION_FRAMES {
+        return Err(format!(
+            "At most {} presentation frames are allowed",
+            gpui_flow::MAX_PRESENTATION_FRAMES
+        ));
+    }
+    let node_ids: HashSet<&str> = nodes.iter().map(|node| node.id.as_ref()).collect();
+    let edge_ids: HashSet<&str> = edges.iter().map(|edge| edge.id.as_ref()).collect();
+    let mut ids = HashSet::new();
+    for frame in frames {
+        if !frame.is_valid() {
+            return Err("Presentation frame is invalid".into());
+        }
+        if !ids.insert(frame.id.as_str()) {
+            return Err("Presentation frame IDs must be unique".into());
+        }
+        if let Some(target) = frame.target_node.as_ref()
+            && !node_ids.contains(target.as_ref())
+        {
+            return Err("Presentation frame references an unknown node".into());
+        }
+        if frame
+            .reveal_nodes
+            .iter()
+            .any(|id| !node_ids.contains(id.as_ref()))
+        {
+            return Err("Presentation frame references an unknown node".into());
+        }
+        if frame
+            .journey_edges
+            .iter()
+            .any(|id| !edge_ids.contains(id.as_ref()))
+        {
+            return Err("Presentation frame references an unknown edge".into());
+        }
+    }
+    Ok(())
+}
+
+fn prune_presentation_frame_refs(
+    frames: &mut Vec<gpui_flow::PresentationFrame>,
+    nodes: &[gpui_flow::FlowNode],
+    edges: &[gpui_flow::FlowEdge],
+) {
+    let node_ids: HashSet<&str> = nodes.iter().map(|node| node.id.as_ref()).collect();
+    let edge_ids: HashSet<&str> = edges.iter().map(|edge| edge.id.as_ref()).collect();
+    for frame in frames {
+        frame
+            .reveal_nodes
+            .retain(|id| node_ids.contains(id.as_ref()));
+        if frame
+            .target_node
+            .as_ref()
+            .is_some_and(|id| !node_ids.contains(id.as_ref()))
+        {
+            frame.target_node = None;
+        }
+        frame
+            .journey_edges
+            .retain(|id| edge_ids.contains(id.as_ref()));
     }
 }
 
@@ -6015,6 +6126,204 @@ Handles orders",
         assert_eq!(err, "Layout constraint references an unknown node");
         assert_eq!(explicit.state.nodes, before);
         assert!(explicit.state.layout_constraints.is_empty());
+    }
+
+    #[test]
+    fn presentation_frames_validate_round_trip_rollback_and_prune_dangling_references() {
+        let frame = |id: &str| {
+            json!({
+                "id": id,
+                "title": "Request journey",
+                "notes": "Follow the request",
+                "viewport": {"x": 12.0, "y": -8.0, "zoom": 1.25},
+                "target_node": "b",
+                "reveal_nodes": ["a", "b"],
+                "progressive": true,
+                "journey_edges": ["e"]
+            })
+        };
+        let mut diagram = diagram_with(
+            vec![shape("a", 0., 0.), shape("b", 320., 0.)],
+            vec![gpui_flow::FlowEdge::new("e", "a", "b")],
+        );
+        let default_saved = Drawing::snapshot(&diagram.state, &diagram.assets)
+            .encode()
+            .unwrap();
+        assert!(!default_saved.contains("presentation_frames"));
+        assert_eq!(diagram.describe("draw")["presentation_frames"], json!([]));
+        assert_eq!(
+            scene::describe(&diagram, "draw")["presentation_frames"],
+            json!([])
+        );
+
+        diagram
+            .apply_layout(layout_edit(json!({
+                "presentation_frames": [frame("slide-1")]
+            })))
+            .unwrap();
+        assert_eq!(diagram.state.presentation_frames.len(), 1);
+        assert_eq!(
+            diagram.describe("draw")["presentation_frames"],
+            json!(diagram.state.presentation_frames)
+        );
+        assert_eq!(
+            scene::describe(&diagram, "draw")["presentation_frames"],
+            json!(diagram.state.presentation_frames)
+        );
+        assert_eq!(
+            scene::describe(&diagram, "draw")["maxPresentationFrames"],
+            json!(32)
+        );
+        assert_eq!(
+            scene::describe(&diagram, "draw")["presentationHopDurationMs"],
+            json!(1150)
+        );
+        assert_eq!(
+            scene::describe(&diagram, "draw")["presentationLoopPauseMs"],
+            json!(350)
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("presentation.json");
+        diagram.save(&path).unwrap();
+        let reloaded = Diagram::load(Board::Architecture, &path).unwrap();
+        assert_eq!(
+            reloaded.state.presentation_frames,
+            diagram.state.presentation_frames
+        );
+
+        let saved = diagram.state.presentation_frames.clone();
+        let nodes_before = diagram.state.nodes.clone();
+        let err = diagram
+            .apply_layout(layout_edit(json!({
+                "positions": {"a": {"x": 420.0, "y": 0.0}},
+                "presentation_frames": [{
+                    "id": "slide-bad",
+                    "title": "Broken",
+                    "reveal_nodes": ["missing"]
+                }]
+            })))
+            .unwrap_err();
+        assert_eq!(err, "Presentation frame references an unknown node");
+        assert_eq!(diagram.state.presentation_frames, saved);
+        assert_eq!(diagram.state.nodes, nodes_before);
+
+        let err = diagram
+            .apply_layout(layout_edit(json!({
+                "positions": {"a": {"x": 420.0, "y": 0.0}},
+                "presentation_frames": [{
+                    "id": "slide-bad",
+                    "title": "Broken",
+                    "journey_edges": ["missing"]
+                }]
+            })))
+            .unwrap_err();
+        assert_eq!(err, "Presentation frame references an unknown edge");
+        assert_eq!(diagram.state.presentation_frames, saved);
+        assert_eq!(diagram.state.nodes, nodes_before);
+
+        for bad in [
+            json!([frame("slide-1"), frame("slide-1")]),
+            json!([{"id": "slide-bad", "title": "", "reveal_nodes": ["a"]}]),
+            json!([{"id": "slide-bad", "title": "Broken", "target_node": "missing"}]),
+        ] {
+            assert!(
+                diagram
+                    .apply_layout(layout_edit(json!({
+                        "positions": {"a": {"x": 420.0, "y": 0.0}},
+                        "presentation_frames": bad
+                    })))
+                    .is_err()
+            );
+            assert_eq!(diagram.state.presentation_frames, saved);
+            assert_eq!(diagram.state.nodes, nodes_before);
+        }
+
+        let removable_frame = |id: &str| {
+            json!({
+                "id": id,
+                "title": "Removable journey",
+                "target_node": "web-b",
+                "reveal_nodes": ["web-a", "web-b"],
+                "progressive": true,
+                "journey_edges": ["e"]
+            })
+        };
+        let mut pruning = diagram_with(
+            vec![shape("web-a", 0., 0.), shape("web-b", 320., 0.)],
+            vec![gpui_flow::FlowEdge::new("e", "web-a", "web-b")],
+        );
+        pruning
+            .apply_layout(layout_edit(json!({
+                "presentation_frames": [removable_frame("slide-1")]
+            })))
+            .unwrap();
+        pruning
+            .apply_layout(layout_edit(json!({"remove_edges": ["e"]})))
+            .unwrap();
+        assert!(
+            pruning.state.presentation_frames[0]
+                .journey_edges
+                .is_empty()
+        );
+        assert_eq!(
+            pruning.state.presentation_frames[0].reveal_nodes,
+            vec![
+                gpui_flow::NodeId::from("web-a"),
+                gpui_flow::NodeId::from("web-b")
+            ]
+        );
+        pruning
+            .apply_layout(layout_edit(json!({"remove_nodes": ["web-a"]})))
+            .unwrap();
+        assert_eq!(
+            pruning.state.presentation_frames[0].reveal_nodes,
+            vec![gpui_flow::NodeId::from("web-b")]
+        );
+
+        let mut explicit = diagram_with(
+            vec![shape("web-a", 0., 0.), shape("web-b", 320., 0.)],
+            vec![gpui_flow::FlowEdge::new("e", "web-a", "web-b")],
+        );
+        let frames = explicit
+            .apply_layout(layout_edit(json!({
+                "presentation_frames": [removable_frame("slide-1")]
+            })))
+            .unwrap();
+        assert!(frames.is_empty());
+        let before_nodes = explicit.state.nodes.clone();
+        let before_frames = explicit.state.presentation_frames.clone();
+        let err = explicit
+            .apply_layout(layout_edit(json!({
+                "remove_edges": ["e"],
+                "remove_nodes": ["web-a"],
+                "presentation_frames": [removable_frame("slide-2")]
+            })))
+            .unwrap_err();
+        assert_eq!(err, "Presentation frame references an unknown node");
+        assert_eq!(explicit.state.nodes, before_nodes);
+        assert_eq!(explicit.state.presentation_frames, before_frames);
+
+        let mut builder = Diagram {
+            board: Board::Builder,
+            state: FlowState::new(vec![shape("x", 0., 0.)], vec![]),
+            assets: Library::new(),
+            pages: Vec::new(),
+            active_page: formats::DEFAULT_PAGE_ID.to_owned(),
+            revision: String::new(),
+        };
+        assert_eq!(
+            builder
+                .apply_layout(layout_edit(json!({"presentation_frames": []})))
+                .unwrap_err(),
+            "Presentation frames require a Draw document"
+        );
+        assert_eq!(
+            builder
+                .apply_layout(layout_edit(json!({"generate_presentation": true})))
+                .unwrap_err(),
+            "Presentation generation requires a Draw document"
+        );
     }
 
     #[test]

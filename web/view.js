@@ -39,6 +39,35 @@ const pagesWrap = $("pages-wrap"),
   pagesInput = $("pages-input"),
   pagesSubmit = $("pages-submit"),
   pagesCancel = $("pages-cancel");
+const presentWrap = $("present-wrap"),
+  presentBtn = $("present-btn"),
+  presentCount = $("present-count"),
+  presentMenu = $("present-menu"),
+  presentTotal = $("present-total"),
+  presentStart = $("present-start"),
+  presentAuto = $("present-auto"),
+  presentCapture = $("present-capture"),
+  presentList = $("present-list"),
+  presentForm = $("present-form"),
+  presentTitleInput = $("present-title-input"),
+  presentNotesInput = $("present-notes-input"),
+  presentProgressive = $("present-progressive"),
+  presentUseSelection = $("present-use-selection"),
+  presentUseCamera = $("present-use-camera"),
+  presentSubmit = $("present-submit"),
+  presentCancel = $("present-cancel"),
+  exitPresent = $("exit-present"),
+  presenterBar = $("presenter-bar"),
+  presentPrev = $("present-prev"),
+  presentNext = $("present-next"),
+  presentCounter = $("present-counter"),
+  presentTitle = $("present-title"),
+  presentJourneyBadge = $("present-journey-badge"),
+  presentNotes = $("present-notes"),
+  presentPause = $("present-pause"),
+  presentDots = $("present-dots"),
+  journeyOverlay = $("journey-overlay");
+const SVG_NS = "http://www.w3.org/2000/svg";
 const buttons = new Map();
 const selection = new Set();
 let selectionOrder = [];
@@ -125,10 +154,12 @@ function syncFocusChrome() {
 function setFocus(on) {
   if (!graph || focus.on === on) return;
   if (on) {
+    if (presentState.active) stopPresentation();
     if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
     setPaperMenu(false);
     setViewsMenu(false);
     setPagesMenu(false);
+    if (presentOpen) setPresentMenu(false);
     setLinkPagePopover(false);
     setPortsPopover(false);
     closeSlash(false);
@@ -278,6 +309,25 @@ const undo = [],
 let savedPaper = { pattern: "dots", tone: "theme" };
 let paperOpen = false;
 let savedBookmarks = [];
+let savedPresentationFrames = [];
+let presentOpen = false;
+let editingSlideId = null;
+let presentAutoBusy = false;
+const presentState = {
+  active: false,
+  frameIndex: 0,
+  paused: false,
+  startedAt: 0,
+  raf: 0,
+  revealedNodes: new Set(),
+  focusNodes: new Set(),
+  revealedEdges: new Set(),
+  journeyEdges: [],
+  dimUnrevealed: false,
+  pulseEls: [],
+  pulseHops: [],
+  pulseGroup: null,
+};
 let expandedTrunks = [];
 let savedExpandedTrunks = [];
 let trunks = [];
@@ -476,6 +526,7 @@ function setPaperMenu(open) {
   paperMenu.hidden = !paperOpen;
   $("paper").setAttribute("aria-expanded", String(paperOpen));
   if (open) {
+    if (presentOpen) setPresentMenu(false);
     if (pagesOpen) setPagesMenu(false);
     if (linkPagePopoverOpen) setLinkPagePopover(false);
   }
@@ -529,6 +580,7 @@ function setViewsMenu(open) {
   if (viewsOpen) {
     if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
     setPaperMenu(false);
+    if (presentOpen) setPresentMenu(false);
     if (pagesOpen) setPagesMenu(false);
     if (linkPagePopoverOpen) setLinkPagePopover(false);
     closeSlash(false);
@@ -716,6 +768,1201 @@ function jumpToBookmark(index) {
   animateViewportTo(b.viewport);
   controls("Jumped to " + b.name);
   return true;
+}
+
+function serializePresentationFrame(frame) {
+  if (!frame || typeof frame !== "object") return null;
+  const id = typeof frame.id === "string" ? frame.id : String(frame.id ?? "");
+  const title = String(frame.title ?? "");
+  const out = { id, title };
+  const notes = typeof frame.notes === "string" ? frame.notes : "";
+  if (notes) out.notes = notes;
+  const viewport = frame.viewport;
+  if (
+    viewport &&
+    Number.isFinite(Number(viewport.x)) &&
+    Number.isFinite(Number(viewport.y)) &&
+    Number.isFinite(Number(viewport.zoom)) &&
+    Number(viewport.zoom) > 0
+  ) {
+    out.viewport = {
+      x: Number(viewport.x),
+      y: Number(viewport.y),
+      zoom: Number(viewport.zoom),
+    };
+  }
+  if (typeof frame.target_node === "string" && frame.target_node)
+    out.target_node = frame.target_node;
+  const reveal = Array.isArray(frame.reveal_nodes)
+    ? [
+        ...new Set(
+          frame.reveal_nodes.filter(
+            (item) => typeof item === "string" && item.length > 0,
+          ),
+        ),
+      ]
+    : [];
+  if (reveal.length) out.reveal_nodes = reveal;
+  if (frame.progressive) out.progressive = true;
+  const journey = Array.isArray(frame.journey_edges)
+    ? [
+        ...new Set(
+          frame.journey_edges.filter(
+            (item) => typeof item === "string" && item.length > 0,
+          ),
+        ),
+      ]
+    : [];
+  if (journey.length) out.journey_edges = journey;
+  return out;
+}
+function clonePresentationFrame(frame) {
+  return serializePresentationFrame(frame) ?? { id: "", title: "" };
+}
+function clonePresentationFrames(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((frame) => clonePresentationFrame(frame))
+    .filter((frame) => frame.id);
+}
+function samePresentationFrames(a, b) {
+  return (
+    JSON.stringify(clonePresentationFrames(a)) ===
+    JSON.stringify(clonePresentationFrames(b))
+  );
+}
+function presentationFrameLimit() {
+  const max = Number(graph?.maxPresentationFrames);
+  return Number.isFinite(max) && max > 0 ? Math.floor(max) : 32;
+}
+function presentationFrameId() {
+  return (
+    "slide-" +
+    (crypto.randomUUID?.() ??
+      Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10))
+  );
+}
+
+function prunePresentationFrames() {
+  if (!graph || !Array.isArray(graph.presentation_frames)) return false;
+  const nodeIds = new Set((graph.nodes ?? []).map((node) => node.id));
+  const edgeIds = new Set((graph.edges ?? []).map((edge) => edge.id));
+  let changed = false;
+  const next = clonePresentationFrames(graph.presentation_frames).map(
+    (frame) => {
+      const clean = clonePresentationFrame(frame);
+      if (clean.target_node && !nodeIds.has(clean.target_node)) {
+        delete clean.target_node;
+        changed = true;
+      }
+      if (clean.reveal_nodes) {
+        const kept = clean.reveal_nodes.filter((id) => nodeIds.has(id));
+        if (kept.length !== clean.reveal_nodes.length) {
+          changed = true;
+          if (kept.length) clean.reveal_nodes = kept;
+          else delete clean.reveal_nodes;
+        }
+      }
+      if (clean.journey_edges) {
+        const kept = clean.journey_edges.filter((id) => edgeIds.has(id));
+        if (kept.length !== clean.journey_edges.length) {
+          changed = true;
+          if (kept.length) clean.journey_edges = kept;
+          else delete clean.journey_edges;
+        }
+      }
+      return clean;
+    },
+  );
+  if (!changed) return false;
+  graph.presentation_frames = next;
+  if (editingSlideId && !next.some((frame) => frame.id === editingSlideId)) {
+    editingSlideId = null;
+    resetPresentForm(false);
+  }
+  renderPresentMenu();
+  return true;
+}
+
+function resetPresentForm(render = true) {
+  editingSlideId = null;
+  if (presentTitleInput) presentTitleInput.value = "";
+  if (presentNotesInput) presentNotesInput.value = "";
+  if (presentProgressive) presentProgressive.checked = true;
+  if (presentSubmit) presentSubmit.textContent = "+ Add";
+  if (presentCancel) presentCancel.hidden = true;
+  if (presentUseSelection) presentUseSelection.hidden = true;
+  if (presentUseCamera) presentUseCamera.hidden = true;
+  if (render && graph) renderPresentMenu();
+}
+
+function presentationFrameTrait(frame) {
+  const hops = frame?.journey_edges?.length ?? 0;
+  if (hops)
+    return { label: `${hops} hop${hops === 1 ? "" : "s"}`, cls: "journey" };
+  if (frame?.progressive) return { label: "Reveal", cls: "reveal" };
+  if (frame?.target_node) return { label: "Focus", cls: "focus" };
+  if (frame?.viewport) return { label: "Camera", cls: "camera" };
+  return null;
+}
+
+function renderPresentMenu() {
+  const supported = graph?.board === "architecture";
+  presentWrap.hidden = !supported;
+  if (!supported) {
+    presentOpen = false;
+    presentMenu.hidden = true;
+    presentBtn.setAttribute("aria-expanded", "false");
+    return;
+  }
+  const list = graph.presentation_frames ?? [];
+  const max = presentationFrameLimit();
+  const editLocked = saving || conflict || Boolean(drag);
+  presentCount.textContent = String(list.length);
+  presentCount.hidden = list.length === 0;
+  presentBtn.classList.toggle("has-items", list.length > 0);
+  presentTotal.textContent = `${list.length} / ${max}`;
+  presentStart.disabled = editLocked || presentAutoBusy || !list.length;
+  presentAuto.disabled = editLocked || presentAutoBusy;
+  presentAuto.textContent = presentAutoBusy ? "Building…" : "Auto-build";
+  const atLimit = !editingSlideId && list.length >= max;
+  const busy = editLocked || presentAutoBusy;
+  presentCapture.disabled = editLocked || presentAutoBusy || list.length >= max;
+  presentTitleInput.disabled = busy || atLimit;
+  presentNotesInput.disabled = busy || atLimit;
+  presentProgressive.disabled = busy || atLimit;
+  presentSubmit.disabled = busy || atLimit;
+  presentUseSelection.disabled = busy;
+  presentUseCamera.disabled = busy;
+  presentTitleInput.placeholder =
+    atLimit && list.length >= max ? "Slide limit reached" : "Slide title…";
+  if (presentMenu.hidden) return;
+  const fragment = document.createDocumentFragment();
+  if (!list.length) {
+    const empty = document.createElement("div");
+    empty.className = "present-empty";
+    empty.textContent =
+      "No slides yet. Auto-build or capture the current view.";
+    fragment.append(empty);
+  } else {
+    list.forEach((frame, index) => {
+      const row = document.createElement("div");
+      row.className = "present-row";
+      row.setAttribute("role", "listitem");
+      if (
+        editingSlideId === frame.id ||
+        (presentState.active && presentState.frameIndex === index)
+      )
+        row.classList.add("active");
+      const jump = document.createElement("button");
+      jump.type = "button";
+      jump.className = "present-jump";
+      jump.title = "Preview " + (frame.title || "slide " + (index + 1));
+      const num = document.createElement("span");
+      num.className = "present-num";
+      num.textContent = String(index + 1);
+      num.title = jump.title;
+      num.setAttribute("role", "button");
+      num.tabIndex = 0;
+      num.onclick = () => previewPresentationFrameCamera(index);
+      num.onkeydown = (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          previewPresentationFrameCamera(index);
+        }
+      };
+      const titleEl = document.createElement("span");
+      titleEl.className = "present-title";
+      titleEl.textContent = frame.title || `Slide ${index + 1}`;
+      jump.append(titleEl);
+      const trait = presentationFrameTrait(frame);
+      if (trait) {
+        const chip = document.createElement("span");
+        chip.className = "present-chip " + trait.cls;
+        chip.textContent = trait.label;
+        jump.append(chip);
+      }
+      jump.onclick = () => previewPresentationFrameCamera(index);
+      const acts = document.createElement("div");
+      acts.className = "present-acts";
+      const makeAct = (text, titleText, aria, disabled, action) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "present-act";
+        btn.textContent = text;
+        btn.title = titleText;
+        btn.setAttribute("aria-label", aria);
+        btn.disabled = disabled;
+        btn.onclick = action;
+        return btn;
+      };
+      const name = frame.title || `Slide ${index + 1}`;
+      acts.append(
+        makeAct(
+          "↑",
+          "Move up",
+          "Move " + name + " up",
+          editLocked || index === 0,
+          () => movePresentationFrame(index, -1),
+        ),
+        makeAct(
+          "↓",
+          "Move down",
+          "Move " + name + " down",
+          editLocked || index === list.length - 1,
+          () => movePresentationFrame(index, 1),
+        ),
+        makeAct("✎", "Edit slide", "Edit " + name, editLocked, () =>
+          beginPresentEdit(frame.id),
+        ),
+        makeAct("×", "Delete slide", "Delete " + name, editLocked, () =>
+          deletePresentationFrame(frame.id),
+        ),
+      );
+      row.append(num, jump, acts);
+      fragment.append(row);
+    });
+  }
+  presentList.replaceChildren(fragment);
+}
+
+function setPresentMenu(open, refocus = false) {
+  const supported = graph?.board === "architecture";
+  const next = Boolean(open && supported && !saving && !conflict);
+  if (!next && !presentOpen) {
+    presentMenu.hidden = true;
+    presentBtn.setAttribute("aria-expanded", "false");
+    return;
+  }
+  if (next) {
+    if (layoutOpen || layoutPreview || layoutPending) setLayoutMenu(false);
+    setPaperMenu(false);
+    setViewsMenu(false);
+    if (pagesOpen) setPagesMenu(false);
+    if (layersState.open) setLayersPanel(false);
+    if (portsPopoverOpen) setPortsPopover(false);
+    if (linkPagePopoverOpen) setLinkPagePopover(false);
+    closeSlash(false);
+  }
+  presentOpen = next;
+  presentMenu.hidden = !presentOpen;
+  presentBtn.setAttribute("aria-expanded", String(presentOpen));
+  if (presentOpen) {
+    renderPresentMenu();
+    if (!presentTitleInput.disabled)
+      presentTitleInput.focus({ preventScroll: true });
+  } else {
+    resetPresentForm(false);
+    renderPresentMenu();
+    if (refocus && graph) canvas.focus({ preventScroll: true });
+  }
+}
+
+function commitPresentationFrames(next, statusMsg) {
+  if (!graph || graph.board !== "architecture" || saving || drag || conflict)
+    return false;
+  const before = clonePresentationFrames(graph.presentation_frames ?? []);
+  const after = clonePresentationFrames(next);
+  if (samePresentationFrames(before, after)) {
+    renderPresentMenu();
+    return false;
+  }
+  undo.push({ presentationFrames: { before, after } });
+  redo.length = 0;
+  graph.presentation_frames = after;
+  if (editingSlideId && !after.some((frame) => frame.id === editingSlideId))
+    resetPresentForm(false);
+  renderPresentMenu();
+  controls(statusMsg);
+  preview();
+  return true;
+}
+
+function presentationSelectionDraft() {
+  const reveal = [];
+  const add = (id) => {
+    if (typeof id === "string" && id && !reveal.includes(id)) reveal.push(id);
+  };
+  const nodes = orderedSelectedNodes();
+  for (const node of nodes) add(node.id);
+  const journey = [];
+  if (selectedEdge?.link?.id) {
+    const edge = selectedEdge.link;
+    if (!journey.includes(edge.id)) journey.push(edge.id);
+    add(edge.source);
+    add(edge.target);
+  }
+  return {
+    reveal_nodes: reveal.slice(0, 128),
+    journey_edges: journey.slice(0, 64),
+  };
+}
+
+function buildCapturedPresentationFrame() {
+  const draft = presentationSelectionDraft();
+  const nodes = orderedSelectedNodes();
+  const first = nodes[0];
+  const fallback =
+    (first && firstLine(first.label)) ||
+    `Slide ${(graph?.presentation_frames?.length ?? 0) + 1}`;
+  const title = (presentTitleInput.value.trim() || fallback).slice(0, 80);
+  const notes = presentNotesInput.value.trim().slice(0, 280);
+  const progressive =
+    presentProgressive.checked &&
+    (draft.reveal_nodes.length > 0 || draft.journey_edges.length > 0);
+  return serializePresentationFrame({
+    id: presentationFrameId(),
+    title,
+    notes,
+    viewport: { x: tx, y: ty, zoom },
+    reveal_nodes: draft.reveal_nodes,
+    progressive,
+    journey_edges: draft.journey_edges,
+  });
+}
+
+function capturePresentationFrame() {
+  if (
+    !graph ||
+    graph.board !== "architecture" ||
+    saving ||
+    conflict ||
+    drag ||
+    presentAutoBusy
+  )
+    return;
+  const list = clonePresentationFrames(graph.presentation_frames ?? []);
+  const max = presentationFrameLimit();
+  if (list.length >= max) {
+    status(`Slide limit reached (${max})`);
+    return;
+  }
+  const frame = buildCapturedPresentationFrame();
+  if (
+    commitPresentationFrames(
+      [...list, frame],
+      'Captured slide "' + (frame.title || "Slide") + '"',
+    )
+  ) {
+    resetPresentForm();
+  }
+}
+
+async function autoBuildPresentation() {
+  if (
+    !graph ||
+    graph.board !== "architecture" ||
+    presentAutoBusy ||
+    saving ||
+    conflict
+  )
+    return;
+  const sourceGraph = graph;
+  presentAutoBusy = true;
+  renderPresentMenu();
+  status("Generating presentation slides…");
+  try {
+    const result = await request("/api/preview", "POST", {
+      ...changes(),
+      generate_presentation: true,
+    });
+    if (graph !== sourceGraph) return;
+    const generated = Array.isArray(result?.generatedPresentation)
+      ? result.generatedPresentation
+      : Array.isArray(result?.generated_presentation)
+        ? result.generated_presentation
+        : null;
+    if (!generated) {
+      status("Presentation auto-build unavailable");
+      return;
+    }
+    const next = clonePresentationFrames(generated).slice(
+      0,
+      presentationFrameLimit(),
+    );
+    if (!next.length) {
+      status("No presentation slides generated");
+      return;
+    }
+    commitPresentationFrames(next, `Built ${next.length} presentation slides`);
+  } catch (error) {
+    if (graph === sourceGraph)
+      status(error.message || "Presentation auto-build failed");
+  } finally {
+    if (graph === sourceGraph) {
+      presentAutoBusy = false;
+      renderPresentMenu();
+    }
+  }
+}
+
+function beginPresentEdit(id) {
+  if (!graph || saving || conflict || drag || presentAutoBusy) return;
+  const frame = (graph.presentation_frames ?? []).find(
+    (item) => item.id === id,
+  );
+  if (!frame) return;
+  editingSlideId = id;
+  presentTitleInput.value = frame.title ?? "";
+  presentNotesInput.value = frame.notes ?? "";
+  presentProgressive.checked = Boolean(frame.progressive);
+  presentSubmit.textContent = "Save";
+  presentCancel.hidden = false;
+  presentUseSelection.hidden = false;
+  presentUseCamera.hidden = false;
+  renderPresentMenu();
+  presentTitleInput.focus({ preventScroll: true });
+  presentTitleInput.setSelectionRange(
+    presentTitleInput.value.length,
+    presentTitleInput.value.length,
+  );
+}
+
+function cancelPresentEdit() {
+  resetPresentForm();
+}
+
+function submitPresentForm() {
+  if (
+    !graph ||
+    graph.board !== "architecture" ||
+    saving ||
+    conflict ||
+    drag ||
+    presentAutoBusy
+  )
+    return;
+  if (editingSlideId) {
+    const list = clonePresentationFrames(graph.presentation_frames ?? []);
+    const index = list.findIndex((frame) => frame.id === editingSlideId);
+    if (index < 0) {
+      resetPresentForm();
+      return;
+    }
+    const current = list[index];
+    const title = (
+      presentTitleInput.value.trim() ||
+      current.title ||
+      `Slide ${index + 1}`
+    ).slice(0, 80);
+    const next = clonePresentationFrame({
+      ...current,
+      title,
+      notes: presentNotesInput.value.trim().slice(0, 280),
+      progressive:
+        presentProgressive.checked &&
+        ((current.reveal_nodes?.length ?? 0) > 0 ||
+          (current.journey_edges?.length ?? 0) > 0),
+    });
+    list[index] = next;
+    if (commitPresentationFrames(list, 'Updated slide "' + title + '"'))
+      resetPresentForm();
+    return;
+  }
+  const list = clonePresentationFrames(graph.presentation_frames ?? []);
+  const max = presentationFrameLimit();
+  if (list.length >= max) {
+    status(`Slide limit reached (${max})`);
+    return;
+  }
+  const frame = buildCapturedPresentationFrame();
+  list.push(frame);
+  if (
+    commitPresentationFrames(
+      list,
+      'Added slide "' + (frame.title || "Slide") + '"',
+    )
+  )
+    resetPresentForm();
+}
+
+function useSelectionForEditingSlide() {
+  if (
+    !graph ||
+    !editingSlideId ||
+    saving ||
+    conflict ||
+    drag ||
+    presentAutoBusy
+  )
+    return;
+  const draft = presentationSelectionDraft();
+  if (!draft.reveal_nodes.length && !draft.journey_edges.length) {
+    status("Select shapes or a connector first");
+    return;
+  }
+  const list = clonePresentationFrames(graph.presentation_frames ?? []);
+  const index = list.findIndex((frame) => frame.id === editingSlideId);
+  if (index < 0) {
+    resetPresentForm();
+    return;
+  }
+  const current = list[index];
+  list[index] = clonePresentationFrame({
+    ...current,
+    reveal_nodes: draft.reveal_nodes,
+    journey_edges: draft.journey_edges,
+    progressive:
+      presentProgressive.checked &&
+      (draft.reveal_nodes.length > 0 || draft.journey_edges.length > 0),
+  });
+  commitPresentationFrames(list, "Updated slide selection");
+}
+
+function useCameraForEditingSlide() {
+  if (
+    !graph ||
+    !editingSlideId ||
+    saving ||
+    conflict ||
+    drag ||
+    presentAutoBusy
+  )
+    return;
+  const list = clonePresentationFrames(graph.presentation_frames ?? []);
+  const index = list.findIndex((frame) => frame.id === editingSlideId);
+  if (index < 0) {
+    resetPresentForm();
+    return;
+  }
+  const next = clonePresentationFrame({
+    ...list[index],
+    viewport: { x: tx, y: ty, zoom },
+  });
+  delete next.target_node;
+  list[index] = next;
+  commitPresentationFrames(list, "Updated slide camera");
+}
+
+function movePresentationFrame(index, delta) {
+  if (!graph || saving || conflict || drag || presentAutoBusy) return;
+  const list = clonePresentationFrames(graph.presentation_frames ?? []);
+  const target = index + delta;
+  if (index < 0 || index >= list.length || target < 0 || target >= list.length)
+    return;
+  [list[index], list[target]] = [list[target], list[index]];
+  commitPresentationFrames(list, "Reordered slides");
+}
+
+function deletePresentationFrame(id) {
+  if (!graph || saving || conflict || drag || presentAutoBusy) return;
+  const list = clonePresentationFrames(graph.presentation_frames ?? []);
+  const frame = list.find((item) => item.id === id);
+  if (!frame) return;
+  const next = list.filter((item) => item.id !== id);
+  if (editingSlideId === id) resetPresentForm(false);
+  commitPresentationFrames(
+    next,
+    'Deleted slide "' + (frame.title || "Slide") + '"',
+  );
+}
+
+function computePresentationState(frameIndex) {
+  const frames = graph?.presentation_frames ?? [];
+  const byId = new Map((graph?.nodes ?? []).map((node) => [node.id, node]));
+  const edgesById = new Map(
+    (graph?.edges ?? []).map((edge) => [edge.id, edge]),
+  );
+  const revealedNodes = new Set();
+  const addRevealed = (id) => {
+    const node = byId.get(id);
+    if (!node) return;
+    revealedNodes.add(id);
+    let parentId = node.parent;
+    const seen = new Set([id]);
+    while (parentId && !seen.has(parentId)) {
+      seen.add(parentId);
+      const parent = byId.get(parentId);
+      if (!parent) break;
+      revealedNodes.add(parent.id);
+      parentId = parent.parent;
+    }
+    const proxy = outermostCollapsedProxy(node, byId);
+    if (proxy) revealedNodes.add(proxy);
+  };
+  const clamped = Math.max(0, Math.min(frames.length - 1, frameIndex));
+  for (let i = 0; i <= clamped && i < frames.length; i++) {
+    const item = frames[i];
+    if (!item?.progressive) continue;
+    for (const id of item.reveal_nodes ?? []) addRevealed(id);
+  }
+  const frame = frames[clamped] ?? null;
+  const focusNodes = new Set();
+  const addFocus = (id) => {
+    const node = byId.get(id);
+    if (!node) return;
+    const proxy = outermostCollapsedProxy(node, byId);
+    if (proxy) focusNodes.add(proxy);
+    else focusNodes.add(id);
+  };
+  if (frame) {
+    if (frame.target_node) addFocus(frame.target_node);
+    for (const id of frame.reveal_nodes ?? []) addFocus(id);
+  }
+  const journeyEdges = [];
+  const visibleEdge = (id) => {
+    const edge = edgesById.get(id);
+    return Boolean(edge && !edge.hidden && !edge.temporary);
+  };
+  if (frame) {
+    for (const id of frame.journey_edges ?? []) {
+      const edge = edgesById.get(id);
+      if (edge) {
+        addFocus(edge.source);
+        addFocus(edge.target);
+      }
+      if (visibleEdge(id) && !journeyEdges.includes(id)) journeyEdges.push(id);
+    }
+  }
+  const revealedEdges = new Set(journeyEdges);
+  for (const edge of graph?.edges ?? []) {
+    if (edge.hidden || edge.temporary) continue;
+    if (revealedNodes.has(edge.source) && revealedNodes.has(edge.target))
+      revealedEdges.add(edge.id);
+  }
+  return {
+    revealedNodes,
+    focusNodes,
+    revealedEdges,
+    journeyEdges,
+    dimUnrevealed: Boolean(frame?.progressive),
+  };
+}
+
+function presentationNodeViewport(node) {
+  const width = canvas.clientWidth || window.innerWidth || 1024;
+  const height = canvas.clientHeight || window.innerHeight || 768;
+  let z = zoom;
+  if (node.width > 260 || node.height > 180) {
+    z = Math.min(
+      (width - 96) / Math.max(node.width, 1),
+      (height - 96) / Math.max(node.height, 1),
+    );
+    z = Math.max(0.25, Math.min(1.25, z));
+  } else if (zoom < 0.6 || zoom > 1.6) {
+    z = 1;
+  }
+  return {
+    x: width / 2 - (node.x + node.width / 2) * z,
+    y: height / 2 - (node.y + node.height / 2) * z,
+    zoom: z,
+  };
+}
+
+function presentationBoundsViewport(nodes, padding = 96) {
+  const list = (nodes ?? []).filter(
+    (node) =>
+      node &&
+      !node.hidden &&
+      Number.isFinite(node.x) &&
+      Number.isFinite(node.y) &&
+      Number.isFinite(node.width) &&
+      Number.isFinite(node.height),
+  );
+  if (!list.length) return null;
+  const width = canvas.clientWidth || window.innerWidth || 1024;
+  const height = canvas.clientHeight || window.innerHeight || 768;
+  const x = Math.min(...list.map((node) => node.x));
+  const y = Math.min(...list.map((node) => node.y));
+  const right = Math.max(...list.map((node) => node.x + node.width));
+  const bottom = Math.max(...list.map((node) => node.y + node.height));
+  const w = Math.max(1, right - x);
+  const h = Math.max(1, bottom - y);
+  const pad = Math.max(40, Math.min(160, padding));
+  const availW = Math.max(80, width - 2 * pad);
+  const availH = Math.max(80, height - 2 * pad);
+  const fitZoom = Math.max(0.02, Math.min(5, 1.5, availW / w, availH / h));
+  return {
+    x: width / 2 - (x + w / 2) * fitZoom,
+    y: height / 2 - (y + h / 2) * fitZoom,
+    zoom: fitZoom,
+  };
+}
+
+function computeFitViewport() {
+  if (!graph) return { x: 0, y: 0, zoom: 1 };
+  const nodes = (graph.nodes ?? []).filter((node) => !node.hidden);
+  if (!nodes.length) return { x: 0, y: 0, zoom: 1 };
+  let x = Math.min(...nodes.map((node) => node.x));
+  let y = Math.min(...nodes.map((node) => node.y));
+  let right = Math.max(...nodes.map((node) => node.x + node.width));
+  let bottom = Math.max(...nodes.map((node) => node.y + node.height));
+  for (const edge of graph.edges ?? []) {
+    if (edge.hidden || edge.temporary) continue;
+    for (const point of edge.waypoints ?? []) {
+      x = Math.min(x, point.x);
+      y = Math.min(y, point.y);
+      right = Math.max(right, point.x);
+      bottom = Math.max(bottom, point.y);
+    }
+  }
+  const w = Math.max(1, right - x);
+  const h = Math.max(1, bottom - y);
+  const clearance = graph.shapes ? Math.min(120, canvas.clientHeight / 4) : 0;
+  const sides = graph.shapes ? Math.min(44, canvas.clientWidth / 4) : 0;
+  const fitZoom = Math.min(
+    1.6,
+    canvas.clientWidth / (w + 100),
+    (canvas.clientWidth - 2 * sides) / w,
+    canvas.clientHeight / (h + 100),
+    (canvas.clientHeight - 2 * clearance) / h,
+  );
+  const targetZoom = Math.max(0.02, Math.min(5, fitZoom));
+  return {
+    x: canvas.clientWidth / 2 - (x + w / 2) * targetZoom,
+    y: canvas.clientHeight / 2 - (y + h / 2) * targetZoom,
+    zoom: targetZoom,
+  };
+}
+
+function computePresentationViewport(frame, focusNodes) {
+  if (!frame) return null;
+  if (frame.viewport) {
+    const { x, y, zoom: z } = frame.viewport;
+    if (
+      Number.isFinite(Number(x)) &&
+      Number.isFinite(Number(y)) &&
+      Number.isFinite(Number(z)) &&
+      Number(z) > 0
+    )
+      return { x: Number(x), y: Number(y), zoom: Number(z) };
+  }
+  const byId = new Map((graph?.nodes ?? []).map((node) => [node.id, node]));
+  if (frame.target_node) {
+    let node = byId.get(frame.target_node);
+    if (node?.hidden) {
+      const proxy = outermostCollapsedProxy(node, byId);
+      if (proxy) node = byId.get(proxy);
+    }
+    if (node && !node.hidden) return presentationNodeViewport(node);
+  }
+  if (focusNodes?.size) {
+    const nodes = [...focusNodes]
+      .map((id) => byId.get(id))
+      .filter((node) => node && !node.hidden);
+    const viewport = presentationBoundsViewport(nodes, 96);
+    if (viewport) return viewport;
+  }
+  return null;
+}
+
+function previewPresentationFrameCamera(index) {
+  const frames = graph?.presentation_frames ?? [];
+  const frame = frames[index];
+  if (!frame) return;
+  const state = computePresentationState(index);
+  const target =
+    computePresentationViewport(frame, state.focusNodes) ??
+    computeFitViewport();
+  animateViewportTo(target);
+  status(
+    `Previewing slide ${index + 1}${frame.title ? ": " + frame.title : ""}`,
+  );
+}
+
+function updatePresenterBar() {
+  const frames = graph?.presentation_frames ?? [];
+  const index = presentState.frameIndex;
+  const frame = frames[index];
+  presentCounter.textContent = `${index + 1} / ${Math.max(1, frames.length)}`;
+  presentTitle.textContent = frame?.title || `Slide ${index + 1}`;
+  const notes = frame?.notes ?? "";
+  presentNotes.textContent = notes;
+  presentNotes.hidden = !notes;
+  const hops = presentState.journeyEdges.length;
+  presentJourneyBadge.hidden = hops === 0;
+  presentJourneyBadge.textContent = hops
+    ? `${hops} hop${hops === 1 ? "" : "s"}`
+    : "";
+  presentPause.hidden = hops === 0;
+  presentPause.textContent = presentState.paused ? "▶" : "⏸";
+  presentPause.title = presentState.paused
+    ? "Resume journey (Space)"
+    : "Pause journey (Space)";
+  presentPause.setAttribute(
+    "aria-label",
+    presentState.paused ? "Resume journey" : "Pause journey",
+  );
+  presentPrev.disabled = index <= 0;
+  presentNext.disabled = index >= frames.length - 1;
+  const fragment = document.createDocumentFragment();
+  frames.forEach((item, i) => {
+    const dot = document.createElement("button");
+    dot.type = "button";
+    dot.className = "present-dot" + (i === index ? " active" : "");
+    dot.setAttribute("role", "tab");
+    dot.setAttribute("aria-selected", String(i === index));
+    dot.setAttribute("aria-label", `Slide ${i + 1}: ${item.title || "Slide"}`);
+    dot.title = item.title || `Slide ${i + 1}`;
+    dot.onclick = () => gotoPresentationFrame(i);
+    fragment.append(dot);
+  });
+  presentDots.replaceChildren(fragment);
+}
+
+function startPresentation(frameIndex = 0) {
+  const frames = graph?.presentation_frames ?? [];
+  if (!graph || graph.board !== "architecture" || !frames.length) {
+    if (graph?.board === "architecture") setPresentMenu(true);
+    status("Add or auto-build slides to start presenting");
+    return false;
+  }
+  if (focus.on) setFocus(false);
+  if (presentState.active) {
+    gotoPresentationFrame(frameIndex);
+    return true;
+  }
+  if (layoutOpen || layoutPreview || layoutPending) setLayoutMenu(false);
+  setPaperMenu(false);
+  setViewsMenu(false);
+  if (pagesOpen) setPagesMenu(false);
+  if (layersState.open) setLayersPanel(false);
+  if (portsPopoverOpen) setPortsPopover(false);
+  if (linkPagePopoverOpen) setLinkPagePopover(false);
+  closeSlash(false);
+  setPresentMenu(false);
+  if (searchState.open || searchState.query) {
+    closeSearch();
+    searchState.query = "";
+    searchState.matches = [];
+    const searchInputEl = $("search-input");
+    if (searchInputEl) searchInputEl.value = "";
+    renderSearchResults();
+  }
+  clearEdge();
+  select(null);
+  if (layersState.isolatedId) clearLayerIsolation();
+  cancelCamera();
+  const topBefore = canvas.getBoundingClientRect().top;
+  presentState.active = true;
+  presentState.paused = false;
+  presentState.frameIndex = 0;
+  document.body.classList.add("presenting");
+  exitPresent.hidden = false;
+  presenterBar.hidden = false;
+  const topAfter = canvas.getBoundingClientRect().top;
+  ty += topBefore - topAfter;
+  view();
+  gotoPresentationFrame(frameIndex);
+  return true;
+}
+
+function gotoPresentationFrame(frameIndex) {
+  if (!presentState.active) return;
+  const frames = graph?.presentation_frames ?? [];
+  if (!frames.length) {
+    stopPresentation();
+    return;
+  }
+  const index = Math.max(
+    0,
+    Math.min(
+      frames.length - 1,
+      Number.isFinite(Number(frameIndex)) ? Math.floor(Number(frameIndex)) : 0,
+    ),
+  );
+  presentState.frameIndex = index;
+  const frame = frames[index];
+  const computed = computePresentationState(index);
+  presentState.revealedNodes = computed.revealedNodes;
+  presentState.focusNodes = computed.focusNodes;
+  presentState.revealedEdges = computed.revealedEdges;
+  presentState.journeyEdges = computed.journeyEdges;
+  presentState.dimUnrevealed = computed.dimUnrevealed;
+  presentState.startedAt = performance.now();
+  updatePresenterBar();
+  applySearchHighlight();
+  applySearchLines(true);
+  renderJourneyOverlay();
+  const target = computePresentationViewport(frame, computed.focusNodes);
+  if (target) animateViewportTo(target);
+  else fit();
+}
+
+function stepPresentation(delta) {
+  if (!presentState.active) return;
+  const frames = graph?.presentation_frames ?? [];
+  if (!frames.length) return;
+  const next = Math.max(
+    0,
+    Math.min(frames.length - 1, presentState.frameIndex + delta),
+  );
+  if (next === presentState.frameIndex) return;
+  gotoPresentationFrame(next);
+}
+
+function togglePresentationPause() {
+  if (!presentState.active) return;
+  presentState.paused = !presentState.paused;
+  presentState.startedAt = performance.now();
+  updatePresenterBar();
+  renderJourneyOverlay();
+}
+
+function stopPresentation() {
+  if (presentState.raf) cancelAnimationFrame(presentState.raf);
+  presentState.raf = 0;
+  const wasActive = presentState.active;
+  const hadClass = document.body.classList.contains("presenting");
+  presentState.active = false;
+  presentState.paused = false;
+  presentState.frameIndex = 0;
+  presentState.startedAt = 0;
+  presentState.revealedNodes = new Set();
+  presentState.focusNodes = new Set();
+  presentState.revealedEdges = new Set();
+  presentState.journeyEdges = [];
+  presentState.dimUnrevealed = false;
+  presentState.pulseEls = [];
+  presentState.pulseHops = [];
+  presentState.pulseGroup = null;
+  if (journeyOverlay) {
+    setOverlayHidden(journeyOverlay, true);
+    journeyOverlay.replaceChildren();
+    journeyOverlay.classList.remove("paused", "reduced-motion");
+  }
+  if (exitPresent) exitPresent.hidden = true;
+  if (presenterBar) presenterBar.hidden = true;
+  if (!wasActive && !hadClass) return;
+  const topBefore = canvas.getBoundingClientRect().top;
+  document.body.classList.remove("presenting");
+  const topAfter = canvas.getBoundingClientRect().top;
+  ty += topBefore - topAfter;
+  for (const button of buttons.values())
+    button.classList.remove("present-dim", "present-focus");
+  view();
+  applySearchHighlight();
+  applySearchLines(true);
+  controls();
+  canvas.focus({ preventScroll: true });
+}
+
+function extractJourneyPath(root, edgeId) {
+  const groups = [...root.querySelectorAll("g[data-edge-id]")];
+  const candidates = groups.filter(
+    (group) =>
+      group.getAttribute("data-edge-id") === edgeId &&
+      group.getAttribute("data-edge-label") !== "1",
+  );
+  const group =
+    candidates[0] ??
+    groups.find((item) => item.getAttribute("data-edge-id") === edgeId);
+  if (!group) return null;
+  let best = null;
+  let bestScore = -1;
+  for (const path of group.querySelectorAll("path")) {
+    const d = path.getAttribute("d") ?? "";
+    if (!d) continue;
+    if (d.length > bestScore) {
+      best = path;
+      bestScore = d.length;
+    }
+  }
+  if (!best) return null;
+  const strokeWidth =
+    parseFloat(best.getAttribute("stroke-width")) ||
+    parseFloat(group.getAttribute("stroke-width")) ||
+    2;
+  const transform =
+    best.getAttribute("transform") || group.getAttribute("transform") || "";
+  return {
+    d: best.getAttribute("d"),
+    strokeWidth: Number.isFinite(strokeWidth) ? strokeWidth : 2,
+    transform,
+  };
+}
+
+function setJourneyPulsePoint(x, y) {
+  for (const el of presentState.pulseEls) {
+    el.setAttribute("cx", String(x));
+    el.setAttribute("cy", String(y));
+  }
+}
+
+function stepJourneyPulse(now) {
+  if (!presentState.active || presentState.paused) {
+    presentState.raf = 0;
+    return;
+  }
+  const hops = presentState.pulseHops;
+  if (!hops.length || presentState.pulseEls.length < 2) {
+    presentState.raf = 0;
+    return;
+  }
+  const rawHopMs = Number(graph?.presentationHopDurationMs);
+  const hopMs = Number.isFinite(rawHopMs) && rawHopMs > 0 ? rawHopMs : 1150;
+  const rawPauseMs = Number(graph?.presentationLoopPauseMs);
+  const pauseMs =
+    Number.isFinite(rawPauseMs) && rawPauseMs >= 0 ? rawPauseMs : 350;
+  const cycle = hopMs + pauseMs;
+  const elapsed = Math.max(0, now - presentState.startedAt);
+  const total = hops.length * cycle;
+  const t = elapsed % total;
+  const index = Math.min(hops.length - 1, Math.floor(t / cycle));
+  const local = t - index * cycle;
+  const hop = hops[index];
+  const hopT = Math.max(0, Math.min(1, local / hopMs));
+  const eased =
+    hopT < 0.5 ? 2 * hopT * hopT : 1 - Math.pow(-2 * hopT + 2, 2) / 2;
+  let x = 0;
+  let y = 0;
+  if (hop.length > 0) {
+    try {
+      const point = hop.pathEl.getPointAtLength(eased * hop.length);
+      x = point.x;
+      y = point.y;
+    } catch {
+      // Leave the pulse at the origin if the path cannot be measured.
+    }
+  }
+  setJourneyPulsePoint(x, y);
+  const inPause = pauseMs > 0 && local > hopMs;
+  const visibility = inPause ? "hidden" : "visible";
+  for (const el of presentState.pulseEls) el.style.visibility = visibility;
+  hops.forEach((item, i) => {
+    item.badge.classList.toggle("active", i === index);
+  });
+  presentState.raf = requestAnimationFrame(stepJourneyPulse);
+}
+
+function setOverlayHidden(el, hidden) {
+  if (!el) return;
+  if (hidden) el.setAttribute("hidden", "");
+  else el.removeAttribute("hidden");
+}
+
+function renderJourneyOverlay() {
+  if (presentState.raf) cancelAnimationFrame(presentState.raf);
+  presentState.raf = 0;
+  presentState.pulseEls = [];
+  presentState.pulseHops = [];
+  presentState.pulseGroup = null;
+  const overlay = journeyOverlay;
+  if (!overlay) return;
+  overlay.replaceChildren();
+  overlay.classList.remove("paused", "reduced-motion");
+  if (!presentState.active || !presentState.journeyEdges.length || !linesRaw) {
+    setOverlayHidden(overlay, true);
+    return;
+  }
+  const source = linesRaw.full ?? linesRaw.system;
+  if (!source) {
+    setOverlayHidden(overlay, true);
+    return;
+  }
+  let doc;
+  try {
+    doc = new DOMParser().parseFromString(source, "image/svg+xml");
+  } catch {
+    setOverlayHidden(overlay, true);
+    return;
+  }
+  const root = doc?.documentElement;
+  if (!root || doc.querySelector("parsererror")) {
+    setOverlayHidden(overlay, true);
+    return;
+  }
+  const linesEl = $("lines");
+  const viewBox = root.getAttribute("viewBox") ?? "";
+  const widthAttr = root.getAttribute("width") ?? linesEl.style.width ?? "0";
+  const heightAttr = root.getAttribute("height") ?? linesEl.style.height ?? "0";
+  setOverlayHidden(overlay, false);
+  overlay.style.left = linesEl.style.left || "0px";
+  overlay.style.top = linesEl.style.top || "0px";
+  overlay.style.width = linesEl.style.width || widthAttr;
+  overlay.style.height = linesEl.style.height || heightAttr;
+  if (viewBox) overlay.setAttribute("viewBox", viewBox);
+  if (widthAttr) overlay.setAttribute("width", widthAttr);
+  if (heightAttr) overlay.setAttribute("height", heightAttr);
+  presentState.journeyEdges.forEach((edgeId, idx) => {
+    const found = extractJourneyPath(root, edgeId);
+    if (!found) return;
+    const halo = document.createElementNS(SVG_NS, "path");
+    halo.setAttribute("class", "journey-halo");
+    halo.setAttribute("d", found.d);
+    halo.setAttribute("stroke-width", String(found.strokeWidth + 8));
+    if (found.transform) halo.setAttribute("transform", found.transform);
+    const dash = document.createElementNS(SVG_NS, "path");
+    dash.setAttribute("class", "journey-dash");
+    dash.setAttribute("d", found.d);
+    dash.setAttribute("stroke-width", String(found.strokeWidth + 1.5));
+    if (found.transform) dash.setAttribute("transform", found.transform);
+    overlay.append(halo, dash);
+    let length = 0;
+    try {
+      length = dash.getTotalLength();
+    } catch {
+      length = 0;
+    }
+    if (!Number.isFinite(length) || length < 0) length = 0;
+    const badge = document.createElementNS(SVG_NS, "g");
+    badge.setAttribute("class", "journey-badge");
+    const bg = document.createElementNS(SVG_NS, "circle");
+    bg.setAttribute("class", "journey-badge-bg");
+    bg.setAttribute("r", "9");
+    const text = document.createElementNS(SVG_NS, "text");
+    text.setAttribute("class", "journey-badge-text");
+    text.textContent = String(idx + 1);
+    let bx = 0;
+    let by = 0;
+    if (length > 0) {
+      try {
+        const point = dash.getPointAtLength(length * 0.28);
+        bx = point.x;
+        by = point.y;
+      } catch {
+        bx = 0;
+        by = 0;
+      }
+    }
+    bg.setAttribute("cx", String(bx));
+    bg.setAttribute("cy", String(by));
+    text.setAttribute("x", String(bx));
+    text.setAttribute("y", String(by));
+    badge.append(bg, text);
+    overlay.append(badge);
+    presentState.pulseHops.push({ pathEl: dash, length, badge: bg });
+  });
+  if (!presentState.pulseHops.length) {
+    setOverlayHidden(overlay, true);
+    return;
+  }
+  const pulse = document.createElementNS(SVG_NS, "g");
+  pulse.setAttribute("class", "journey-pulse");
+  const pulseHalo = document.createElementNS(SVG_NS, "circle");
+  pulseHalo.setAttribute("class", "journey-pulse-halo");
+  pulseHalo.setAttribute("r", "10");
+  const pulseCore = document.createElementNS(SVG_NS, "circle");
+  pulseCore.setAttribute("class", "journey-pulse-core");
+  pulseCore.setAttribute("r", "4.2");
+  pulse.append(pulseHalo, pulseCore);
+  overlay.append(pulse);
+  presentState.pulseGroup = pulse;
+  presentState.pulseEls = [pulseHalo, pulseCore];
+  const reduced = prefersReducedMotion();
+  overlay.classList.toggle("paused", presentState.paused);
+  overlay.classList.toggle("reduced-motion", reduced);
+  if (presentState.paused || reduced) {
+    pulse.style.display = "none";
+    for (const el of presentState.pulseEls) {
+      el.style.visibility = "hidden";
+    }
+    presentState.pulseHops.forEach((hop) =>
+      hop.badge.classList.remove("active"),
+    );
+    return;
+  }
+  const first = presentState.pulseHops[0];
+  if (first.length > 0) {
+    try {
+      const point = first.pathEl.getPointAtLength(0);
+      setJourneyPulsePoint(point.x, point.y);
+    } catch {
+      // Ignore unmeasurable paths.
+    }
+  }
+  presentState.startedAt = performance.now();
+  presentState.raf = requestAnimationFrame(stepJourneyPulse);
 }
 
 function hexColor(value) {
@@ -1278,6 +2525,7 @@ function setLayersPanel(open, refocus = false) {
     if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
     setPaperMenu(false);
     setViewsMenu(false);
+    if (presentOpen) setPresentMenu(false);
     if (pagesOpen) setPagesMenu(false);
     if (linkPagePopoverOpen) setLinkPagePopover(false);
     if (slashState) closeSlash(false);
@@ -2797,6 +4045,7 @@ function applyVisibility(result) {
     }
   }
   syncSelectionOrder();
+  prunePresentationFrames();
   renderLayers();
   if (layoutOpen) renderLayoutMenu();
   applySearchHighlight();
@@ -3590,6 +4839,7 @@ function setPortsPopover(open, refocus = false) {
   if (next) {
     setPaperMenu(false);
     setViewsMenu(false);
+    if (presentOpen) setPresentMenu(false);
     if (layoutOpen || layoutPreview || layoutPending) setLayoutMenu(false);
     if (pagesOpen) setPagesMenu(false);
     if (linkPagePopoverOpen) setLinkPagePopover(false);
@@ -3809,6 +5059,10 @@ async function runPageAction(action, navUpdate = null) {
         graph.connections = result.connections;
         connections(result.connections, result.highlight);
       }
+      if (Array.isArray(result.presentation_frames))
+        graph.presentation_frames = clonePresentationFrames(
+          result.presentation_frames,
+        );
       if (result.visibility) applyVisibility(result);
       if (action?.kind === "delete") {
         pageViewports.delete(action.page_id);
@@ -4111,6 +5365,7 @@ function setLinkPagePopover(open, refocus = false) {
   if (next) {
     setPaperMenu(false);
     setViewsMenu(false);
+    if (presentOpen) setPresentMenu(false);
     if (pagesOpen) setPagesMenu(false);
     if (layoutOpen || layoutPreview || layoutPending) setLayoutMenu(false);
     if (layersState.open) setLayersPanel(false);
@@ -4464,6 +5719,7 @@ function setPagesMenu(open, refocus = false) {
   if (next) {
     setPaperMenu(false);
     setViewsMenu(false);
+    if (presentOpen) setPresentMenu(false);
     if (layoutOpen || layoutPreview || layoutPending) setLayoutMenu(false);
     if (layersState.open) setLayersPanel(false);
     closeSlash(false);
@@ -4871,6 +6127,16 @@ function changes() {
     JSON.stringify(graph.bookmarks ?? []) !== JSON.stringify(savedBookmarks)
       ? { bookmarks: cloneBookmarks(graph.bookmarks ?? []) }
       : {};
+  const presentationFrames = !samePresentationFrames(
+    graph.presentation_frames ?? [],
+    savedPresentationFrames,
+  )
+    ? {
+        presentation_frames: clonePresentationFrames(
+          graph.presentation_frames ?? [],
+        ),
+      }
+    : {};
   const trunkEdits = !trunksEqual(expandedTrunks, savedExpandedTrunks)
     ? { expanded_trunks: [...expandedTrunks] }
     : {};
@@ -4883,6 +6149,7 @@ function changes() {
   return {
     ...paper,
     ...bookmarks,
+    ...presentationFrames,
     ...trunkEdits,
     ...layoutEdits,
     ...(Object.keys(collapsed).length ? { collapsed } : {}),
@@ -5040,6 +6307,7 @@ function dirty(edits) {
         : Boolean(group && Object.keys(group).length),
     ) ||
     Object.prototype.hasOwnProperty.call(edits, "bookmarks") ||
+    Object.prototype.hasOwnProperty.call(edits, "presentation_frames") ||
     Object.keys(edits.source_cardinalities ?? {}).length > 0 ||
     Object.keys(edits.target_cardinalities ?? {}).length > 0 ||
     Object.keys(edits.ports ?? {}).length > 0 ||
@@ -5435,6 +6703,7 @@ function applySweep({ nodes, edges }) {
   selectionOrder = [];
   graph.nodes = nodes.slice();
   graph.edges = edges.slice();
+  prunePresentationFrames();
   refreshBoundarySymbols();
   let next = null;
   for (let i = nodes.length - 1; i >= 0; i--) {
@@ -6855,6 +8124,7 @@ function setLayoutMenu(open) {
   if (graph?.board !== "architecture") return;
   setPaperMenu(false);
   setViewsMenu(false);
+  if (presentOpen) setPresentMenu(false);
   if (pagesOpen) setPagesMenu(false);
   if (linkPagePopoverOpen) setLinkPagePopover(false);
   if (layersState.open) setLayersPanel(false);
@@ -8384,7 +9654,8 @@ function applySearchLines(force = false) {
   if (!base) return;
   const searching = Boolean(searchHighlight?.active);
   const isolated = searching ? null : activeIsolation();
-  if (!searching && !isolated) {
+  const presenting = !searching && !isolated && presentState.active;
+  if (!searching && !isolated && !presenting) {
     searchLinesCache = null;
     const next = linesVariants?.[tierKey];
     if (next && linesEl.getAttribute("src") !== next) linesEl.src = next;
@@ -8397,7 +9668,10 @@ function applySearchLines(force = false) {
   const isolatedKey = isolated
     ? `${isolated.id}\u0001${[...isolated.ids].sort().join("\u0001")}`
     : "";
-  const mode = searching ? "search" : "isolated";
+  const mode = searching ? "search" : isolated ? "isolated" : "present";
+  const presentKey = presenting
+    ? `${presentState.frameIndex}|${presentState.dimUnrevealed ? "1" : "0"}|${[...presentState.revealedEdges].sort().join("\u0001")}`
+    : "";
   const cache = searchLinesCache;
   if (
     !force &&
@@ -8408,18 +9682,28 @@ function applySearchLines(force = false) {
     cache.activeEdgeId === activeEdgeId &&
     cache.matchedKey === matchedKey &&
     cache.isolatedKey === isolatedKey &&
+    cache.presentKey === presentKey &&
     cache.uri
   ) {
     if (linesEl.getAttribute("src") !== cache.uri) linesEl.src = cache.uri;
     return;
   }
-  const svg = transformSearchLines(
-    base,
-    tierKey,
-    activeEdgeId,
-    searching ? searchHighlight.matchedEdgeIds : null,
-    isolated,
-  );
+  const svg =
+    mode === "present" && !presentState.dimUnrevealed
+      ? base
+      : transformSearchLines(
+          base,
+          tierKey,
+          activeEdgeId,
+          searching ? searchHighlight.matchedEdgeIds : null,
+          isolated,
+          mode === "present"
+            ? {
+                dimUnrevealed: presentState.dimUnrevealed,
+                revealedEdges: presentState.revealedEdges,
+              }
+            : null,
+        );
   const uri = image(svg);
   searchLinesCache = {
     base,
@@ -8428,6 +9712,7 @@ function applySearchLines(force = false) {
     activeEdgeId,
     matchedKey,
     isolatedKey,
+    presentKey,
     uri,
   };
   if (linesEl.getAttribute("src") !== uri) linesEl.src = uri;
@@ -8439,6 +9724,7 @@ function transformSearchLines(
   activeEdgeId,
   matchedEdgeIds,
   isolation = null,
+  presentation = null,
 ) {
   let doc;
   try {
@@ -8468,6 +9754,16 @@ function transformSearchLines(
       group.setAttribute(
         "opacity",
         sourceIn && targetIn ? "1" : sourceIn || targetIn ? "0.6" : "0.18",
+      );
+    }
+    return new XMLSerializer().serializeToString(doc);
+  }
+  if (presentation) {
+    for (const group of groups) {
+      const id = group.getAttribute("data-edge-id");
+      group.setAttribute(
+        "opacity",
+        presentation.revealedEdges.has(id) ? "1" : "0.14",
       );
     }
     return new XMLSerializer().serializeToString(doc);
@@ -8594,6 +9890,8 @@ function applySearchHighlight() {
       "search-match",
       "search-active",
       "iso-dim",
+      "present-dim",
+      "present-focus",
     );
     if (activeSearch) {
       if (id === activeNodeId) button.classList.add("search-active");
@@ -8601,6 +9899,14 @@ function applySearchHighlight() {
       else button.classList.add("search-dim");
     } else if (isolated && !isolated.ids.has(id)) {
       button.classList.add("iso-dim");
+    } else if (!activeSearch && presentState.active) {
+      if (presentState.focusNodes.has(id))
+        button.classList.add("present-focus");
+      else if (
+        presentState.dimUnrevealed &&
+        !presentState.revealedNodes.has(id)
+      )
+        button.classList.add("present-dim");
     }
   }
   applySearchLines();
@@ -9011,6 +10317,7 @@ function controls(message) {
   syncLinkPagePopover();
   syncPaperControls();
   renderViews();
+  renderPresentMenu();
   renderPagesMenu();
   renderBreadcrumbs();
   renderMinimap();
@@ -9461,6 +10768,23 @@ function restore(from, to) {
     controls();
     return;
   }
+  if (group.presentationFrames) {
+    const edit = group.presentationFrames;
+    const goingBack = from === undo;
+    to.push(group);
+    graph.presentation_frames = clonePresentationFrames(
+      goingBack ? edit.before : edit.after,
+    );
+    if (
+      editingSlideId &&
+      !graph.presentation_frames.some((frame) => frame.id === editingSlideId)
+    )
+      resetPresentForm(false);
+    renderPresentMenu();
+    controls();
+    preview();
+    return;
+  }
   if (group.paper) {
     to.push({ paper: { ...graph.paper } });
     graph.paper = { ...group.paper };
@@ -9512,6 +10836,7 @@ function restore(from, to) {
       }
       for (const edge of edges) graph.edges.push(edge);
     }
+    prunePresentationFrames();
     to.push(group);
     preview();
     controls();
@@ -9536,6 +10861,7 @@ function restore(from, to) {
     }
   }
   if (group.created || group.edge) {
+    prunePresentationFrames();
     to.push(group);
     preview();
   } else {
@@ -9577,6 +10903,10 @@ function syncSavedBaselines(result) {
   savedEdges = current;
   savedPaper = { ...graph.paper };
   savedBookmarks = cloneBookmarks(graph.bookmarks);
+  graph.presentation_frames = clonePresentationFrames(
+    graph.presentation_frames ?? [],
+  );
+  savedPresentationFrames = clonePresentationFrames(graph.presentation_frames);
   savedExpandedTrunks = [...expandedTrunks];
   graph.expanded_trunks = [...expandedTrunks];
   if (Array.isArray(result?.trunks)) trunks = cloneTrunks(result.trunks);
@@ -9602,6 +10932,10 @@ async function save() {
       graph.activePage = result.activePage;
     if (Number.isFinite(Number(result.maxPages)))
       graph.maxPages = Number(result.maxPages);
+    if (Array.isArray(result.presentation_frames))
+      graph.presentation_frames = clonePresentationFrames(
+        result.presentation_frames,
+      );
     graph.connections = result.connections;
     connections(result.connections, result.highlight);
     applyVisibility(result);
@@ -9852,7 +11186,7 @@ canvas.onpointerdown = (e) => {
   editor?.blur();
   if (
     e.target.closest(
-      "#format,#tools,#route,#exit-focus,#slash-palette,#minimap-wrap,#search-bar,#layers-panel,#ports-popover,#link-page-popover,#breadcrumbs-bar,#pages-menu,#link-badges,.page-link-badge",
+      "#format,#tools,#route,#exit-focus,#exit-present,#presenter-bar,#slash-palette,#minimap-wrap,#search-bar,#layers-panel,#ports-popover,#link-page-popover,#breadcrumbs-bar,#pages-menu,#link-badges,.page-link-badge",
     )
   )
     return;
@@ -10456,6 +11790,58 @@ canvas.addEventListener("pointerleave", () => {
   lastPointer = null;
 });
 document.onkeydown = (e) => {
+  if (e.target.closest?.("#present-menu")) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (editingSlideId) cancelPresentEdit();
+      else setPresentMenu(false, true);
+    }
+    return;
+  }
+  if (presentState.active) {
+    if (e.key === "Escape" || (e.shiftKey && e.key === "Enter")) {
+      e.preventDefault();
+      if (!e.repeat) stopPresentation();
+      return;
+    }
+    if (["ArrowRight", "ArrowDown", "PageDown", "Enter"].includes(e.key)) {
+      e.preventDefault();
+      if (!e.repeat) stepPresentation(1);
+      return;
+    }
+    if (["ArrowLeft", "ArrowUp", "PageUp"].includes(e.key)) {
+      e.preventDefault();
+      if (!e.repeat) stepPresentation(-1);
+      return;
+    }
+    if (e.key === " " || e.code === "Space") {
+      e.preventDefault();
+      if (!e.repeat) togglePresentationPause();
+      return;
+    }
+    if (!e.metaKey && !e.ctrlKey && !e.altKey && /^[1-9]$/.test(e.key)) {
+      e.preventDefault();
+      const target = Number(e.key) - 1;
+      if (!e.repeat && target < (graph?.presentation_frames?.length ?? 0))
+        gotoPresentationFrame(target);
+      return;
+    }
+    if (
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      e.shiftKey &&
+      (e.code === "KeyM" || e.key.toLowerCase() === "m")
+    ) {
+      e.preventDefault();
+      if (!e.repeat) {
+        reducedMotionOverride = !prefersReducedMotion();
+        renderJourneyOverlay();
+      }
+      return;
+    }
+    return;
+  }
   if (e.target.closest?.("#ports-popover")) {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -10578,6 +11964,51 @@ document.onkeydown = (e) => {
     setLayoutMenu(!layoutOpen);
     return;
   }
+  if (
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    e.shiftKey &&
+    !e.repeat &&
+    !typingEarly &&
+    !focus.on &&
+    !editor &&
+    graph?.board === "architecture" &&
+    (e.code === "KeyS" || e.key.toLowerCase() === "s")
+  ) {
+    e.preventDefault();
+    setPresentMenu(!presentOpen);
+    return;
+  }
+  if (
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    e.shiftKey &&
+    !e.repeat &&
+    !typingEarly &&
+    !focus.on &&
+    !editor &&
+    graph?.board === "architecture" &&
+    e.key === "Enter" &&
+    !paperOpen &&
+    !viewsOpen &&
+    !pagesOpen &&
+    !presentOpen &&
+    !layersState.open &&
+    !layoutOpen &&
+    !layoutPreview &&
+    !layoutPending &&
+    !portsPopoverOpen &&
+    !linkPagePopoverOpen &&
+    !searchState.open &&
+    !slashState &&
+    !drag
+  ) {
+    e.preventDefault();
+    startPresentation(0);
+    return;
+  }
   if (!graph || saving) return;
   if (selectedEdge && e.key === "Enter" && !e.target.closest("button")) {
     e.preventDefault();
@@ -10611,6 +12042,11 @@ document.onkeydown = (e) => {
     if (paperOpen) {
       setPaperMenu(false);
       canvas.focus({ preventScroll: true });
+      return;
+    }
+    if (presentOpen) {
+      e.preventDefault();
+      setPresentMenu(false, true);
       return;
     }
     if (linkPagePopoverOpen) {
@@ -11053,6 +12489,21 @@ viewNameInput.onkeydown = (e) => {
     canvas.focus({ preventScroll: true });
   }
 };
+presentBtn.onclick = () => setPresentMenu(!presentOpen);
+presentStart.onclick = () => startPresentation(0);
+presentAuto.onclick = () => autoBuildPresentation();
+presentCapture.onclick = () => capturePresentationFrame();
+presentForm.onsubmit = (e) => {
+  e.preventDefault();
+  submitPresentForm();
+};
+presentCancel.onclick = () => cancelPresentEdit();
+presentUseSelection.onclick = () => useSelectionForEditingSlide();
+presentUseCamera.onclick = () => useCameraForEditingSlide();
+exitPresent.onclick = () => stopPresentation();
+presentPrev.onclick = () => stepPresentation(-1);
+presentNext.onclick = () => stepPresentation(1);
+presentPause.onclick = () => togglePresentationPause();
 $("paper").onclick = () => setPaperMenu(!paperOpen);
 for (const b of paperMenu.querySelectorAll("[data-paper-pattern]"))
   b.onclick = () => setPaper({ pattern: b.dataset.paperPattern });
@@ -11062,6 +12513,8 @@ document.addEventListener("pointerdown", (e) => {
   if (paperOpen && !e.target.closest?.("#paper-wrap")) setPaperMenu(false);
   if (viewsOpen && !e.target.closest?.("#views-wrap")) setViewsMenu(false);
   if (pagesOpen && !e.target.closest?.("#pages-wrap")) setPagesMenu(false);
+  if (presentOpen && !e.target.closest?.("#present-wrap"))
+    setPresentMenu(false);
   if (
     linkPagePopoverOpen &&
     !e.target.closest?.("#link-page-popover, #link-page-toggle")
@@ -11248,6 +12701,7 @@ function mountScene(data, opts = {}) {
   previewWaiters = [];
   generation++;
   cancelCamera();
+  stopPresentation();
   pendingReflowFrames.clear();
   picking?.abort();
   picking = null;
@@ -11283,6 +12737,13 @@ function mountScene(data, opts = {}) {
   viewsMenu.hidden = true;
   $("views").setAttribute("aria-expanded", "false");
   renamingBookmarkId = null;
+  presentOpen = false;
+  presentMenu.hidden = true;
+  presentBtn.setAttribute("aria-expanded", "false");
+  presentAutoBusy = false;
+  resetPresentForm(false);
+  setOverlayHidden(journeyOverlay, true);
+  journeyOverlay.replaceChildren();
   pagesOpen = false;
   pagesMenu.hidden = true;
   pagesBtn.setAttribute("aria-expanded", "false");
@@ -11346,7 +12807,7 @@ function mountScene(data, opts = {}) {
   for (const button of buttons.values()) button.remove();
   buttons.clear();
   for (const child of [...world.children])
-    if (child.id !== "lines") child.remove();
+    if (child.id !== "lines" && child.id !== "journey-overlay") child.remove();
   for (const pin of portPins.values()) pin.remove();
   portPins.clear();
   portsLayer.hidden = true;
@@ -11358,7 +12819,7 @@ function mountScene(data, opts = {}) {
   if (
     document.activeElement &&
     document.activeElement.closest?.(
-      "#search-bar, #layers-panel, #views-menu, #pages-menu, #ports-popover, #link-page-popover, #paper-wrap, #layout-wrap",
+      "#search-bar, #layers-panel, #views-menu, #pages-menu, #present-menu, #presenter-bar, #exit-present, #ports-popover, #link-page-popover, #paper-wrap, #layout-wrap",
     )
   )
     document.activeElement.blur?.();
@@ -11400,6 +12861,22 @@ function mountScene(data, opts = {}) {
     graph.activePage = graph.pages[0]?.id ?? "";
   const maxPages = Number(graph.maxPages);
   graph.maxPages = Number.isFinite(maxPages) && maxPages > 0 ? maxPages : 32;
+  graph.presentation_frames = clonePresentationFrames(
+    graph.presentation_frames ?? [],
+  );
+  const maxPresentationFrames = Number(graph.maxPresentationFrames);
+  graph.maxPresentationFrames =
+    Number.isFinite(maxPresentationFrames) && maxPresentationFrames > 0
+      ? Math.floor(maxPresentationFrames)
+      : 32;
+  const hopDurationMs = Number(graph.presentationHopDurationMs);
+  graph.presentationHopDurationMs =
+    Number.isFinite(hopDurationMs) && hopDurationMs > 0 ? hopDurationMs : 1150;
+  const loopPauseMs = Number(graph.presentationLoopPauseMs);
+  graph.presentationLoopPauseMs =
+    Number.isFinite(loopPauseMs) && loopPauseMs >= 0 ? loopPauseMs : 350;
+  prunePresentationFrames();
+  savedPresentationFrames = clonePresentationFrames(graph.presentation_frames);
   savedEdges = rememberEdges();
   syncFocusChrome();
   $("board").textContent = {

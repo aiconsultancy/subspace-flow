@@ -46,6 +46,8 @@ pub(crate) struct Document {
     pub expanded_trunks: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layout_constraints: Vec<gpui_flow::LayoutConstraint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub presentation_frames: Vec<gpui_flow::PresentationFrame>,
 }
 
 impl Document {
@@ -64,6 +66,7 @@ impl Document {
             bookmarks: Vec::new(),
             expanded_trunks: Vec::new(),
             layout_constraints: Vec::new(),
+            presentation_frames: Vec::new(),
         }
     }
 
@@ -91,6 +94,11 @@ impl Document {
         constraints: Vec<gpui_flow::LayoutConstraint>,
     ) -> Self {
         self.layout_constraints = constraints;
+        self
+    }
+
+    pub fn with_presentation_frames(mut self, frames: Vec<gpui_flow::PresentationFrame>) -> Self {
+        self.presentation_frames = frames;
         self
     }
 
@@ -275,6 +283,34 @@ impl Document {
                 constraint.kind,
             )) {
                 return Err("Layout constraints must be unique".into());
+            }
+        }
+        if self.presentation_frames.len() > gpui_flow::MAX_PRESENTATION_FRAMES {
+            return Err(format!(
+                "At most {} presentation frames are allowed",
+                gpui_flow::MAX_PRESENTATION_FRAMES
+            ));
+        }
+        let mut frame_ids = HashSet::new();
+        for frame in &self.presentation_frames {
+            if !frame.is_valid() {
+                return Err("Presentation frame is invalid".into());
+            }
+            if !frame_ids.insert(frame.id.as_str()) {
+                return Err("Presentation frame IDs must be unique".into());
+            }
+            if frame
+                .target_node
+                .as_ref()
+                .is_some_and(|id| !nodes.contains_key(id))
+            {
+                return Err("Presentation frame references an unknown node".into());
+            }
+            if frame.reveal_nodes.iter().any(|id| !nodes.contains_key(id)) {
+                return Err("Presentation frame references an unknown node".into());
+            }
+            if frame.journey_edges.iter().any(|id| !edge_ids.contains(id)) {
+                return Err("Presentation frame references an unknown edge".into());
             }
         }
         Ok(())
@@ -873,5 +909,68 @@ id"
                 .encode()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn presentation_frames_round_trip_omit_when_empty_and_reject_invalid_references() {
+        let nodes = vec![FlowNode::new("a", 0., 0.), FlowNode::new("b", 200., 0.)];
+        let edges = vec![FlowEdge::new("e", "a", "b")];
+        let default = Document::new(nodes.clone(), edges.clone(), Viewport::default());
+        let default_json = String::from_utf8(default.encode().unwrap()).unwrap();
+        assert!(!default_json.contains("presentation_frames"));
+
+        let frame = gpui_flow::PresentationFrame {
+            id: "slide-1".into(),
+            title: "Request journey".into(),
+            notes: "Watch the hop".into(),
+            viewport: Some(Viewport {
+                x: 12.,
+                y: -8.,
+                zoom: 1.25,
+            }),
+            target_node: Some("b".into()),
+            reveal_nodes: vec!["a".into(), "b".into()],
+            progressive: true,
+            journey_edges: vec!["e".into()],
+        };
+        let document = Document::new(nodes.clone(), edges.clone(), Viewport::default())
+            .with_presentation_frames(vec![frame.clone()]);
+        let bytes = document.encode().unwrap();
+        let restored = Document::decode(&bytes).unwrap();
+        assert_eq!(restored.presentation_frames, vec![frame.clone()]);
+
+        let encode = |frames: Vec<gpui_flow::PresentationFrame>| {
+            Document::new(nodes.clone(), edges.clone(), Viewport::default())
+                .with_presentation_frames(frames)
+                .encode()
+        };
+        let mut invalid = frame.clone();
+        invalid.title.clear();
+        assert!(encode(vec![invalid]).is_err());
+        assert!(encode(vec![frame.clone(), frame.clone()]).is_err());
+
+        let mut dangling_node = frame.clone();
+        dangling_node.id = "slide-2".into();
+        dangling_node.target_node = Some("missing".into());
+        assert!(encode(vec![dangling_node]).is_err());
+
+        let mut dangling_reveal = frame.clone();
+        dangling_reveal.id = "slide-2".into();
+        dangling_reveal.reveal_nodes = vec!["missing".into()];
+        assert!(encode(vec![dangling_reveal]).is_err());
+
+        let mut dangling_edge = frame.clone();
+        dangling_edge.id = "slide-2".into();
+        dangling_edge.journey_edges = vec!["missing".into()];
+        assert!(encode(vec![dangling_edge]).is_err());
+
+        let too_many: Vec<gpui_flow::PresentationFrame> = (0..=gpui_flow::MAX_PRESENTATION_FRAMES)
+            .map(|i| {
+                let mut item = frame.clone();
+                item.id = format!("slide-{i}");
+                item
+            })
+            .collect();
+        assert!(encode(too_many).is_err());
     }
 }

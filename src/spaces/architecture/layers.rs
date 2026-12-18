@@ -429,6 +429,8 @@ impl Architecture {
         }
         self.views_open = false;
         self.renaming_bookmark = None;
+        self.present_open = false;
+        self.editing_slide_id = None;
         self.slash = None;
         self.branch = None;
         if self.layers_open {
@@ -508,7 +510,7 @@ impl Architecture {
     }
 
     pub(super) fn layers_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
-        if !self.layers_open || self.focus {
+        if !self.layers_open || self.focus || self.presenting {
             return div().into_any_element();
         }
         let t = flow_tokens(cx);

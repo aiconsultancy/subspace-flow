@@ -454,6 +454,87 @@ mod tests {
     }
 
     #[test]
+    fn presentation_frames_mark_dirty_undo_save_and_reopen() {
+        let mut a = card("a", "Orders API", "rectangle");
+        a.position = gpui_flow::FlowPoint::new(0., 0.);
+        a.selected = true;
+        let mut b = card("b", "Payments", "rectangle");
+        b.position = gpui_flow::FlowPoint::new(260., 0.);
+        b.selected = true;
+        let mut edge = gpui_flow::FlowEdge::new("e", "a", "b");
+        edge.selected = true;
+        let mut state = FlowState::new(vec![a, b], vec![edge]);
+        let lib = Library::new();
+        let mut session = Session::default();
+        let file = || File {
+            path: "Presentation review.json".into(),
+            revision: "saved".into(),
+        };
+        session.saved(file(), Drawing::snapshot(&state, &lib).graph);
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert!(session.saved_presentation_frames.is_empty());
+
+        assert!(
+            state
+                .capture_presentation_frame("Request journey", "Follow the hops", true)
+                .is_some()
+        );
+        session.refresh(&state);
+        assert!(session.dirty);
+        assert!(session.saved_presentation_frames.is_empty());
+        assert_eq!(state.presentation_frames.len(), 1);
+
+        assert!(state.undo());
+        session.refresh(&state);
+        assert!(state.presentation_frames.is_empty());
+        assert!(!session.dirty);
+
+        assert!(
+            state
+                .capture_presentation_frame("Request journey", "Follow the hops", true)
+                .is_some()
+        );
+        session.refresh(&state);
+        assert!(session.dirty);
+        let saved = Drawing::snapshot(&state, &lib);
+        let bytes = saved.encode().unwrap();
+        session.saved(file(), saved.graph);
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert_eq!(session.saved_presentation_frames.len(), 1);
+        assert_eq!(
+            session.saved_presentation_frames[0].title,
+            "Request journey"
+        );
+
+        let (document, _) = Drawing::decode(bytes.as_bytes()).unwrap();
+        assert_eq!(
+            document.presentation_frames,
+            session.saved_presentation_frames
+        );
+        let mut reopened = FlowState::new(vec![], vec![]);
+        reopened.open_document(document.nodes, document.edges, document.viewport);
+        reopened.presentation_frames = document.presentation_frames;
+        assert_eq!(reopened.presentation_frames, state.presentation_frames);
+        assert_eq!(
+            reopened.presentation_frames[0].journey_edges[0].as_ref(),
+            "e"
+        );
+
+        let id = state.presentation_frames[0].id.clone();
+        let mut updated = state.presentation_frames[0].clone();
+        updated.title = "Updated journey".into();
+        assert!(state.update_presentation_frame(&id, updated));
+        session.refresh(&state);
+        assert!(session.dirty);
+        assert!(state.undo());
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert_eq!(state.presentation_frames[0].title, "Request journey");
+    }
+
+    #[test]
     fn layout_preview_does_not_dirty_session_until_applied() {
         let mut a = card("a", "Receive", "rectangle").size(180., 90.);
         a.position = gpui_flow::FlowPoint::new(0., 0.);
@@ -618,6 +699,7 @@ pub(super) struct Session {
     saved_bookmarks: Vec<gpui_flow::ViewportBookmark>,
     saved_expanded_trunks: Vec<String>,
     saved_layout_constraints: Vec<gpui_flow::LayoutConstraint>,
+    saved_presentation_frames: Vec<gpui_flow::PresentationFrame>,
     saved_pages: Vec<formats::DrawingPage>,
     saved_active_page: String,
     pub(super) dirty: bool,
@@ -637,6 +719,7 @@ impl Default for Session {
             saved_bookmarks: Vec::new(),
             saved_expanded_trunks: Vec::new(),
             saved_layout_constraints: Vec::new(),
+            saved_presentation_frames: Vec::new(),
             saved_pages: vec![formats::DrawingPage {
                 id: formats::DEFAULT_PAGE_ID.to_owned(),
                 name: formats::DEFAULT_PAGE_NAME.to_owned(),
@@ -707,6 +790,7 @@ fn document_matches(live: &document::Document, saved: &document::Document) -> bo
         && live.bookmarks == saved.bookmarks
         && live.expanded_trunks == saved.expanded_trunks
         && live.layout_constraints == saved.layout_constraints
+        && live.presentation_frames == saved.presentation_frames
         && nodes_match(&saved.nodes, &live.nodes)
         && edges_match(&saved.edges, &live.edges)
 }
@@ -716,6 +800,7 @@ fn state_matches(state: &FlowState, nodes: &[FlowNode], saved: &document::Docume
         && saved.bookmarks == state.bookmarks
         && saved.expanded_trunks == state.expanded_trunks
         && saved.layout_constraints == state.layout_constraints
+        && saved.presentation_frames == state.presentation_frames
         && nodes_match(&saved.nodes, nodes)
         && edges_match(&saved.edges, &state.edges)
 }
@@ -816,6 +901,7 @@ impl Session {
         self.saved_bookmarks = graph.bookmarks.clone();
         self.saved_expanded_trunks = graph.expanded_trunks.clone();
         self.saved_layout_constraints = graph.layout_constraints.clone();
+        self.saved_presentation_frames = graph.presentation_frames.clone();
         self.saved_pages = pages;
         self.saved_active_page = active_page;
         self.dirty = false;
@@ -1036,6 +1122,9 @@ impl Architecture {
         cx: &mut Context<Self>,
     ) {
         self.discard_layout_preview(cx);
+        self.stop_presentation_mode(None, cx);
+        self.present_open = false;
+        self.editing_slide_id = None;
         self.clear_recovery(cx);
         self.request += 1;
         self.tool = "select";
@@ -1080,6 +1169,7 @@ impl Architecture {
         let bookmarks = graph.bookmarks;
         let expanded_trunks = graph.expanded_trunks;
         let layout_constraints = graph.layout_constraints;
+        let presentation_frames = graph.presentation_frames;
         self.edit(cx, |st| {
             st.open_document(graph.nodes, graph.edges, graph.viewport);
             st.sync_boundary_collapse();
@@ -1087,6 +1177,7 @@ impl Architecture {
             st.bookmarks = bookmarks;
             st.set_expanded_trunks(expanded_trunks);
             st.set_layout_constraints(layout_constraints.clone());
+            st.presentation_frames = presentation_frames;
         });
         self.sync_active_page(cx);
         let st = self.core.state.read(cx);
