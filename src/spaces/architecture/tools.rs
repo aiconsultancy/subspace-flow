@@ -442,9 +442,36 @@ impl Architecture {
         self.pause = Default::default();
         self.branch = None;
         self.pen.clear();
+        self.reset_pen_tracking();
         self.drag = None;
         w.focus(&self.core.flow.focus_handle(cx), cx);
         cx.notify();
+    }
+
+    pub(super) fn reset_pen_tracking(&mut self) {
+        self.pen_samples.clear();
+        self.pen_start = None;
+        self.force_pressure = None;
+    }
+
+    fn build_pencil_stroke(
+        &self,
+        id: &str,
+        defaults: &gpui_flow::ResolvedToolDefaults,
+        sketch_on: bool,
+    ) -> FlowNode {
+        let base_width = defaults.pencil.width.map_or(2.5, f32::from);
+        let (pts, pressures) = gpui_flow::ink::process_stroke_samples(
+            &self.pen_samples,
+            gpui_flow::ink::StrokeOptions {
+                base_width,
+                taper: defaults.pencil.taper,
+                smoothing: defaults.pencil.smoothing,
+            },
+        );
+        let mut node = ink::stroke_with_pressures(id, "pencil", &pts, pressures).sketch(sketch_on);
+        task_tray::apply_to_ink(defaults, &mut node);
+        node
     }
     pub(super) fn file_menu(&self, cx: &mut Context<Self>) -> AnyElement {
         use canvas_file::{Destination, FileAction};
@@ -758,10 +785,12 @@ impl Architecture {
                 )
                 .into_any_element();
         }
-        if self.tool == "pencil" && !self.pen.is_empty() {
-            let mut n = ink::stroke("preview", "pencil", &self.pen);
+        if self.tool == "pencil" {
+            if self.pen_samples.len() < 2 {
+                return div().into_any_element();
+            }
             let defaults = self.effective_tool_defaults(cx);
-            task_tray::apply_to_ink(&defaults, &mut n);
+            let n = self.build_pencil_stroke("preview", &defaults, self.sketch_on(cx));
             let (x, y) = viewport.flow_to_screen(n.position);
             let (w, h) = n.dimensions();
             return div()
@@ -894,6 +923,15 @@ impl Architecture {
                     cx.notify();
                 }
             }))
+            .on_mouse_pressure(cx.listener(|s, e: &MousePressureEvent, _, cx| {
+                if s.tool == "pencil" && s.drag.is_some() {
+                    s.force_pressure = Some(gpui_flow::clamp_stroke_pressure(e.pressure));
+                    if let Some(last) = s.pen_samples.last_mut() {
+                        last.pressure = s.force_pressure;
+                    }
+                    cx.notify();
+                }
+            }))
             .when_some(self.drag, |el, (a, b)| {
                 if let Some(n) = recognized {
                     let (x, y) = state.viewport.flow_to_screen(n.position);
@@ -989,7 +1027,19 @@ impl Architecture {
                         return;
                     }
                     s.pen.clear();
+                    s.pen_samples.clear();
+                    s.force_pressure = None;
                     s.pause = Default::default();
+                    if s.tool == "pencil" {
+                        s.pen_start = Some(std::time::Instant::now());
+                        s.pen_samples.push(gpui_flow::ink::StrokeSample {
+                            point: p,
+                            pressure: None,
+                            time_ms: 0.0,
+                        });
+                    } else {
+                        s.pen_start = None;
+                    }
                     if matches!(s.tool, "pencil" | "eraser") {
                         s.pen.push(p);
                     }
@@ -1008,6 +1058,14 @@ impl Architecture {
                     {
                         s.pen.push(p);
                         if s.tool == "pencil" {
+                            let time_ms = s
+                                .pen_start
+                                .map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+                            s.pen_samples.push(gpui_flow::ink::StrokeSample {
+                                point: p,
+                                pressure: s.force_pressure,
+                                time_ms,
+                            });
                             s.pencil_moved(p, cx);
                         }
                     }
@@ -1020,6 +1078,7 @@ impl Architecture {
                 cx.listener(|s, _, _, cx| {
                     s.drag = None;
                     s.pause = Default::default();
+                    s.reset_pen_tracking();
                     cx.notify();
                 }),
             )
@@ -1031,6 +1090,16 @@ impl Architecture {
                     let drop = link.then(|| link_drop(s.core.state.read(cx), a, b));
                     let pause = std::mem::take(&mut s.pause);
                     let defaults = s.effective_tool_defaults(cx);
+                    if tool == "pencil" {
+                        let time_ms = s
+                            .pen_start
+                            .map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+                        s.pen_samples.push(gpui_flow::ink::StrokeSample {
+                            point: b,
+                            pressure: s.force_pressure,
+                            time_ms,
+                        });
+                    }
                     if tool == "pencil"
                         && !e.modifiers.alt
                         && let Some(shape) = pause.shape
@@ -1050,6 +1119,7 @@ impl Architecture {
                             connect_with_defaults(st, connection, tool, &defaults)
                         });
                     } else if matches!(drop, Some(LinkDrop::Blocked)) {
+                        s.reset_pen_tracking();
                         cx.notify();
                         return;
                     } else if link || tool == "pencil" {
@@ -1058,18 +1128,22 @@ impl Architecture {
                         }
                         s.pen.push(b);
                         if s.pen.len() <= 2 && (a.x - b.x).hypot(a.y - b.y) < 2. {
+                            s.reset_pen_tracking();
                             cx.notify();
                             return;
                         }
-                        let pen = s.pen.clone();
                         let sketch_on = s.sketch_on(cx);
-                        s.edit(cx, |st| {
-                            let mut node =
-                                ink::stroke(&st.unique_id("stroke"), tool, &pen).sketch(sketch_on);
+                        let id = s.core.state.read(cx).unique_id("stroke");
+                        let node = if tool == "pencil" {
+                            s.build_pencil_stroke(&id, &defaults, sketch_on)
+                        } else {
+                            let mut node = ink::stroke(&id, tool, &s.pen).sketch(sketch_on);
                             task_tray::apply_to_ink(&defaults, &mut node);
-                            place(st, node);
-                        });
+                            node
+                        };
+                        s.edit(cx, |st| place(st, node));
                     } else if tool == "text" {
+                        s.reset_pen_tracking();
                         s.start_text(a, b, w, cx);
                         return;
                     } else {

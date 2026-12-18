@@ -481,6 +481,9 @@ fn validate_node(node: &FlowNode) -> Result<(), String> {
             }
         }
     }
+    if !gpui_flow::is_valid_stroke_pressures(&node.stroke_points, &node.stroke_pressures) {
+        return Err(format!("Node {} has invalid stroke pressures", node.id));
+    }
     Ok(())
 }
 
@@ -1326,6 +1329,8 @@ id"
                 color: Some(0x147565),
                 width: Some(5),
                 recognize: Some(false),
+                taper: Some(true),
+                smoothing: Some(false),
             },
             eraser: gpui_flow::EraserToolDefaults { whole: Some(true) },
             note: gpui_flow::NoteToolDefaults {
@@ -1392,5 +1397,46 @@ id"
             br#"{"version":1,"nodes":[],"edges":[],"viewport":{"x":0.0,"y":0.0,"zoom":1.0}}"#;
         let legacy = Document::decode(legacy_json).unwrap();
         assert_eq!(legacy.tool_defaults, gpui_flow::ToolDefaults::default());
+    }
+
+    #[test]
+    fn stroke_pressures_round_trip_omit_when_empty_and_validate() {
+        let mut node = FlowNode::new("ink", 0.0, 0.0).node_type("pencil");
+        node.width = Some(40.0);
+        node.height = Some(20.0);
+        node.stroke_points = vec![FlowPoint::new(0.1, 0.2), FlowPoint::new(0.4, 0.5)];
+
+        let empty_json = String::from_utf8(
+            Document::new(vec![node.clone()], vec![], Viewport::default())
+                .encode()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(!empty_json.contains("stroke_pressures"));
+
+        node.stroke_pressures = vec![0.25, 0.8];
+        let document = Document::new(vec![node.clone()], vec![], Viewport::default());
+        let bytes = document.encode().unwrap();
+        let json = String::from_utf8(bytes.clone()).unwrap();
+        assert!(json.contains("\"stroke_pressures\""));
+        let restored = Document::decode(&bytes).unwrap();
+        assert_eq!(restored.nodes[0].stroke_pressures, vec![0.25, 0.8]);
+        assert_eq!(restored, document);
+
+        for pressures in [
+            vec![0.5],
+            vec![0.5, 0.5, 0.5],
+            vec![f32::NAN, 0.5],
+            vec![f32::INFINITY, 0.5],
+            vec![1.1, 0.5],
+            vec![-0.1, 0.5],
+        ] {
+            let mut invalid = node.clone();
+            invalid.stroke_pressures = pressures;
+            let error = Document::new(vec![invalid], vec![], Viewport::default())
+                .encode()
+                .unwrap_err();
+            assert_eq!(error, "Node ink has invalid stroke pressures");
+        }
     }
 }

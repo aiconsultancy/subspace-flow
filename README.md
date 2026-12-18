@@ -154,6 +154,8 @@ In Draw, choose **Rectangle (R)**, **Diamond (D)**, **Ellipse (O)** or **Triangl
 
 Choose **Pencil (P)** and drag to draw freehand. Close a rectangle, diamond or ellipse and hold still for 420 ms. Release when the preview appears to create an editable shape. Release quickly or hold **Option/Alt** to keep the ink. Move again to continue drawing, or press **Escape** to cancel the stroke.
 
+Pencil ink responds to tablet and Force Touch pressure alongside pointer velocity, tapers stroke ends and smooths hand tremor; toggle **Taper** and **Smooth** in the pencil tray. Partial erasing preserves pressure and stroke width across the resulting pieces.
+
 Pencil stays active between strokes. Each stroke is one undo step. Press **V** to select, then double-click a recognised shape to label it. Click the ink itself to move or resize it. You can still select a shape inside a freehand loop.
 
 Choose **Arrow (A)** or **Line (L)** and drag between shapes to connect them. Both shapes light up when the pointer snaps within ten screen pixels at any zoom. **Line** creates a connector without an arrowhead. Starting on blank canvas or releasing away from a shape draws a loose arrow or line instead. Hold **Shift** for 45° steps. Both tools return to Select after a drop, while blocked or very short drags keep the tool active. **Escape** cancels. Click a loose arrow or line to move or resize it.

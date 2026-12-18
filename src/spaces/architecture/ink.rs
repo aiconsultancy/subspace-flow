@@ -41,6 +41,43 @@ pub fn stroke(id: &str, tool: &str, samples: &[FlowPoint]) -> FlowNode {
     )
 }
 
+pub fn stroke_with_pressures(
+    id: &str,
+    tool: &str,
+    samples: &[FlowPoint],
+    pressures: Vec<f32>,
+) -> FlowNode {
+    if tool != "pencil" || pressures.len() != samples.len() || pressures.is_empty() {
+        return stroke(id, tool, samples);
+    }
+    let first = samples[0];
+    let (mut x, mut y, mut right, mut bottom) = (first.x, first.y, first.x, first.y);
+    for p in samples {
+        x = x.min(p.x);
+        y = y.min(p.y);
+        right = right.max(p.x);
+        bottom = bottom.max(p.y);
+    }
+    let pad = PADDING + 4.0;
+    let (width, height) = (right - x + pad * 2., bottom - y + pad * 2.);
+    let points = samples
+        .iter()
+        .map(|p| FlowPoint::new((p.x - x + pad) / width, (p.y - y + pad) / height))
+        .collect();
+    let mut node = normalized(
+        id,
+        tool,
+        FlowPoint::new(x - pad, y - pad),
+        [width, height],
+        points,
+    );
+    node.stroke_pressures = pressures
+        .into_iter()
+        .map(gpui_flow::clamp_stroke_pressure)
+        .collect();
+    node
+}
+
 pub(crate) fn normalized(
     id: &str,
     tool: &str,
@@ -126,6 +163,22 @@ pub fn render_styled(
         VisualStyle::Comic => 3.0,
         _ => 2.5,
     };
+    let width = n.shape_style.width(default_width);
+    if kind(n) == "pencil"
+        && !n.stroke_pressures.is_empty()
+        && n.stroke_pressures.len() == n.stroke_points.len()
+    {
+        let pts: Vec<FlowPoint> = n
+            .stroke_points
+            .iter()
+            .map(|p| FlowPoint::new(p.x * w, p.y * h))
+            .collect();
+        if let Some(outline) =
+            gpui_flow::ink::variable_width_outline_svg_path(&pts, &n.stroke_pressures, width)
+        {
+            return format!(r##"<path d="{outline}" fill="{hex}" data-variable-ink="1"/>"##);
+        }
+    }
     match eff {
         VisualStyle::Pencil if kind(n) != "pencil" => sketch::contour(&d, "none", color, &n.id),
         VisualStyle::Marker if kind(n) != "pencil" => {
@@ -134,12 +187,9 @@ pub fn render_styled(
         VisualStyle::Notebook if kind(n) != "pencil" => {
             sketch::notebook_contour(&d, "none", &hex, &n.id, 2.0)
         }
-        _ => {
-            let width = n.shape_style.width(default_width);
-            format!(
-                r##"<path d="{d}" fill="none" stroke="{hex}" stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round"/>"##
-            )
-        }
+        _ => format!(
+            r##"<path d="{d}" fill="none" stroke="{hex}" stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round"/>"##
+        ),
     }
 }
 
@@ -198,6 +248,53 @@ mod tests {
         assert_eq!(
             super::render_styled(&doc.nodes[0], 0, gpui_flow::VisualStyle::Clean, false),
             svg
+        );
+    }
+
+    #[test]
+    fn pressure_stroke_renders_variable_outline_and_round_trips() {
+        use super::{render_styled, stroke_with_pressures};
+
+        let samples = [
+            FlowPoint::new(10., 20.),
+            FlowPoint::new(50., 30.),
+            FlowPoint::new(90., 20.),
+        ];
+        let pressures = vec![0.15, 0.9, 0.35];
+        let mut n = stroke_with_pressures("pen", "pencil", &samples, pressures.clone());
+        assert_eq!(n.stroke_pressures, pressures);
+        n.stroke_color = Some(0x147565);
+        n.shape_style.stroke_width = Some(5);
+        let svg = render_styled(&n, 0, gpui_flow::VisualStyle::Clean, false);
+        assert!(svg.contains("data-variable-ink=\"1\""), "{svg}");
+        assert!(svg.contains("fill=\"#147565\""), "{svg}");
+        assert!(!svg.contains("stroke-width="), "{svg}");
+
+        let bytes = Drawing::snapshot(&FlowState::new(vec![n.clone()], vec![]), &Library::new())
+            .encode()
+            .unwrap();
+        let (doc, _) = Drawing::decode(bytes.as_bytes()).unwrap();
+        assert_eq!(doc.nodes[0].stroke_pressures, pressures);
+        assert_eq!(
+            render_styled(&doc.nodes[0], 0, gpui_flow::VisualStyle::Clean, false),
+            svg
+        );
+
+        let uniform = stroke(
+            "uniform",
+            "pencil",
+            &[FlowPoint::new(10., 10.), FlowPoint::new(40., 30.)],
+        );
+        let uniform_svg = render_styled(&uniform, 0, gpui_flow::VisualStyle::Clean, false);
+        assert!(!uniform_svg.contains("data-variable-ink"));
+        assert!(uniform_svg.contains("fill=\"none\""));
+        assert!(uniform_svg.contains("stroke=\"#000000\""), "{uniform_svg}");
+
+        let fallback = stroke_with_pressures("uniform", "pencil", &samples, vec![0.5]);
+        assert!(fallback.stroke_pressures.is_empty());
+        assert_eq!(
+            fallback.stroke_points,
+            stroke("uniform", "pencil", &samples).stroke_points
         );
     }
 }

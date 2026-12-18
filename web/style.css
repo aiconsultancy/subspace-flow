@@ -3141,6 +3141,11 @@ main.drawing .node {
   vector-effect: non-scaling-stroke;
   pointer-events: stroke;
 }
+.ink svg path[data-variable-ink="1"],
+#pencil-preview path[data-variable-ink="1"] {
+  stroke: none;
+  shape-rendering: geometricPrecision;
+}
 #brush[aria-pressed="true"] {
   background: var(--accent);
   color: white;
