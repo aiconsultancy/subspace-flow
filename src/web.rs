@@ -239,6 +239,8 @@ impl Server {
             || !layout.z_indices.is_empty()
             || !layout.parents.is_empty()
             || !layout.pinned.is_empty()
+            || !layout.frames.is_empty()
+            || !layout.reflow_frames.is_empty()
             || layout.layout_constraints.is_some();
         let layout_preview = layout.layout_preview.take();
         let preview_only = layout_preview.is_some() && !layout.has_edits();

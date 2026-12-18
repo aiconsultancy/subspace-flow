@@ -67,6 +67,28 @@ pub struct LayoutPreviewProbe {
     pub preset: gpui_flow::LayoutPreset,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FramePatch {
+    pub padding: u16,
+    pub gap: u16,
+    pub title: gpui_flow::FrameTitleStyle,
+    pub background: gpui_flow::FrameBackground,
+    pub reflow: gpui_flow::FrameReflow,
+    #[serde(default)]
+    pub fill: Option<u32>,
+    #[serde(default)]
+    pub stroke: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrameReflowRequest {
+    pub id: String,
+    #[serde(default)]
+    pub constrain_width: Option<f32>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Layout {
@@ -117,6 +139,10 @@ pub struct Layout {
     #[serde(default)]
     pub pinned: BTreeMap<String, bool>,
     #[serde(default)]
+    pub frames: HashMap<String, FramePatch>,
+    #[serde(default)]
+    pub reflow_frames: Vec<FrameReflowRequest>,
+    #[serde(default)]
     pub layout_constraints: Option<Vec<gpui_flow::LayoutConstraint>>,
     #[serde(default)]
     pub paper: Option<gpui_flow::Paper>,
@@ -161,6 +187,8 @@ impl Layout {
             || !self.z_indices.is_empty()
             || !self.parents.is_empty()
             || !self.pinned.is_empty()
+            || !self.frames.is_empty()
+            || !self.reflow_frames.is_empty()
             || self.layout_constraints.is_some()
             || self.paper.is_some()
             || self.bookmarks.is_some()
@@ -381,11 +409,14 @@ struct NewNode {
     ink: Option<SavedInk>,
     appearance: Option<Appearance>,
     position: FlowPoint,
-    size: [f32; 2],
+    #[serde(default)]
+    size: Option<[f32; 2]>,
     text: String,
     sketch: bool,
     #[serde(default)]
     wrap: bool,
+    #[serde(default)]
+    pub frame: Option<FramePatch>,
 }
 
 #[derive(Deserialize)]
@@ -398,12 +429,19 @@ struct SavedInk {
     selected: bool,
 }
 
+fn valid_browser_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 80 && !id.chars().any(char::is_control)
+}
+
 fn browser_node(id: &str, kind: &str) -> bool {
     if ink::is_stroke(kind) {
         return id.starts_with("ink-") || id.starts_with("stroke-");
     }
     if kind == "text" {
         return id.starts_with("note-");
+    }
+    if kind == "Boundary" {
+        return id.starts_with("frame-") && valid_browser_id(id);
     }
     id.starts_with("web-") && BASIC.iter().any(|(key, _)| *key == kind)
 }
@@ -458,6 +496,39 @@ fn validate_trunks(list: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn frame_style_from_patch(patch: &FramePatch) -> gpui_flow::FrameStyle {
+    gpui_flow::FrameStyle {
+        padding: patch.padding,
+        gap: patch.gap,
+        title: patch.title,
+        background: patch.background,
+        reflow: patch.reflow,
+    }
+}
+
+fn validate_frame_patch(patch: &FramePatch) -> Result<gpui_flow::FrameStyle, String> {
+    let style = frame_style_from_patch(patch);
+    if patch.padding > gpui_flow::MAX_FRAME_PADDING {
+        return Err(format!(
+            "Frame padding must be at most {}",
+            gpui_flow::MAX_FRAME_PADDING
+        ));
+    }
+    if !(gpui_flow::MIN_FRAME_GAP..=gpui_flow::MAX_FRAME_GAP).contains(&patch.gap) {
+        return Err(format!(
+            "Frame gap must be between {} and {}",
+            gpui_flow::MIN_FRAME_GAP,
+            gpui_flow::MAX_FRAME_GAP
+        ));
+    }
+    if patch.fill.is_some_and(|color| color > 0xffffff)
+        || patch.stroke.is_some_and(|color| color > 0xffffff)
+    {
+        return Err("Invalid frame colour".into());
+    }
+    Ok(style)
 }
 
 pub fn trunks_json(state: &gpui_flow::FlowState) -> Vec<Value> {
@@ -524,6 +595,7 @@ impl Diagram {
                 "z":n.z_index,"hidden":n.hidden,"draggable":n.draggable,"connectable":n.connectable,
                 "fill":n.fill_color,"stroke":n.stroke_color,"sketch":n.sketch,
                 "shape_style":n.shape_style,
+                "frame_style":n.frame_style,
                 "user_hidden":n.user_hidden,"locked":n.locked,"pinned":n.pinned,
                 "shape":n.shape,"handles":n.handles,"stroke_points":n.stroke_points
             });
@@ -754,6 +826,10 @@ impl Diagram {
         let z_indices = std::mem::take(&mut layout.z_indices);
         let parents = std::mem::take(&mut layout.parents);
         let pinned = std::mem::take(&mut layout.pinned);
+        let frames = std::mem::take(&mut layout.frames);
+        let reflow_frames = std::mem::take(&mut layout.reflow_frames);
+        let frame_positions = layout.positions.clone();
+        let frame_sizes = layout.sizes.clone();
         let layout_constraints = layout.layout_constraints.take();
         let removed_ids = layout.remove_nodes.clone();
         let has_pin_edits = !pinned.is_empty() || layout_constraints.is_some();
@@ -785,6 +861,9 @@ impl Diagram {
         if !pinned.is_empty() && self.board != Board::Architecture {
             return Err("Layout pins require a Draw document".into());
         }
+        if (!frames.is_empty() || !reflow_frames.is_empty()) && self.board != Board::Architecture {
+            return Err("Frame edits require a Draw document".into());
+        }
         if layout_constraints.is_some() && self.board != Board::Architecture {
             return Err("Layout constraints require a Draw document".into());
         }
@@ -810,6 +889,8 @@ impl Diagram {
             || !layout.sizes.is_empty()
             || !layout.styles.is_empty()
             || !layout.labels.is_empty()
+            || !frames.is_empty()
+            || !reflow_frames.is_empty()
             || layout.probe.is_some()
             || layout.erase.is_some()
             || layout.focus_edge.is_some()
@@ -836,6 +917,8 @@ impl Diagram {
             || has_layers
             || !layout.edge_label_layouts.is_empty()
             || has_pin_edits
+            || !frames.is_empty()
+            || !reflow_frames.is_empty()
             || (!removed_ids.is_empty() && layout_constraints.is_none()))
         .then(|| {
             (
@@ -1092,6 +1175,8 @@ impl Diagram {
         } else if collapsed.is_empty()
             && !has_layers
             && !has_pin_edits
+            && frames.is_empty()
+            && reflow_frames.is_empty()
             && paper.is_none()
             && bookmarks.is_none()
             && expanded_trunks.is_none()
@@ -1110,6 +1195,16 @@ impl Diagram {
             }
             if !pinned.is_empty() {
                 let mut extra = apply_pin_edits(&mut self.state, pinned, &locked)?;
+                changed.append(&mut extra);
+            }
+            if !frames.is_empty() || !reflow_frames.is_empty() {
+                let mut extra = apply_frame_edits(
+                    &mut self.state,
+                    &frames,
+                    &reflow_frames,
+                    &frame_positions,
+                    &frame_sizes,
+                )?;
                 changed.append(&mut extra);
             }
             if let Some(constraints) = layout_constraints {
@@ -1222,12 +1317,32 @@ impl Diagram {
                 || draft.id.len() > 80
                 || !ids.insert(&draft.id)
                 || !valid_position(draft.position)
-                || !valid_size(draft.size)
                 || !valid_text(&draft.text)
             {
                 return Err("Invalid or duplicate node".into());
             }
-            let [w, h] = draft.size;
+            let [w, h] = match draft.size {
+                Some(size) if valid_size(size) => size,
+                None if draft.kind == "Boundary" => [360.0, 240.0],
+                _ => return Err("Invalid or duplicate node".into()),
+            };
+            let [w, h] = if draft.kind == "Boundary" {
+                [
+                    w.max(gpui_flow::MIN_FRAME_WIDTH),
+                    h.max(gpui_flow::MIN_FRAME_HEIGHT),
+                ]
+            } else {
+                [w, h]
+            };
+            let frame_style = match &draft.frame {
+                Some(patch) => {
+                    if draft.kind != "Boundary" {
+                        return Err("Invalid frame style".into());
+                    }
+                    Some(validate_frame_patch(patch)?)
+                }
+                None => None,
+            };
             if ink::is_stroke(&draft.kind) {
                 let samples = match (&draft.samples, &draft.ink) {
                     (Some(samples), None) => samples,
@@ -1263,7 +1378,7 @@ impl Diagram {
                         &draft.id,
                         &draft.kind,
                         draft.position,
-                        draft.size,
+                        [w, h],
                         saved.points.clone(),
                     )
                     .sketch(draft.sketch);
@@ -1283,10 +1398,22 @@ impl Diagram {
             if draft.samples.is_some() || draft.ink.is_some() {
                 return Err("Only strokes accept samples".into());
             }
-            let mut node = card(&draft.id, &draft.text, &draft.kind)
+            let label = if draft.kind == "Boundary" && draft.text.is_empty() {
+                "Frame"
+            } else {
+                draft.text.as_str()
+            };
+            let mut node = card(&draft.id, label, &draft.kind)
                 .size(w, h)
                 .sketch(draft.sketch);
             node.position = draft.position;
+            if let Some(style) = frame_style {
+                node.frame_style = style;
+            }
+            if let Some(frame) = &draft.frame {
+                node.fill_color = frame.fill;
+                node.stroke_color = frame.stroke;
+            }
             if let Some(style) = draft.appearance {
                 style.apply(&mut node);
             }
@@ -1749,13 +1876,16 @@ impl Diagram {
                             child.dimensions().1,
                         )
                     };
+                    let style = self.state.nodes[parent_index].frame_style;
+                    let pad = f32::from(style.padding);
+                    let top_pad = style.top_inset();
                     let parent = &mut self.state.nodes[parent_index];
                     let (px, py) = (parent.position.x, parent.position.y);
                     let (pw, ph) = parent.dimensions();
-                    let desired_left = px.min(cpx - 24.0);
-                    let desired_top = py.min(cpy - 48.0);
-                    let desired_right = (px + pw).max(cpx + cw + 24.0);
-                    let desired_bottom = (py + ph).max(cpy + ch + 24.0);
+                    let desired_left = px.min(cpx - pad);
+                    let desired_top = py.min(cpy - top_pad);
+                    let desired_right = (px + pw).max(cpx + cw + pad);
+                    let desired_bottom = (py + ph).max(cpy + ch + pad);
                     if desired_left != px
                         || desired_top != py
                         || desired_right != px + pw
@@ -1960,6 +2090,134 @@ fn validate_layout_constraints(
         }
     }
     Ok(())
+}
+
+fn apply_frame_edits(
+    state: &mut FlowState,
+    frames: &HashMap<String, FramePatch>,
+    reflow_frames: &[FrameReflowRequest],
+    positions: &HashMap<String, FlowPoint>,
+    sizes: &HashMap<String, [f32; 2]>,
+) -> Result<Vec<usize>, String> {
+    if frames.is_empty() && reflow_frames.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut patches = Vec::with_capacity(frames.len());
+    for (id, patch) in frames {
+        let node = state
+            .get_node(&id.as_str().into())
+            .ok_or_else(|| format!("Unknown frame {id}"))?;
+        if kind(node) != "Boundary" {
+            return Err(format!("Node {id} is not a boundary"));
+        }
+        if node.locked {
+            return Err(format!("Boundary {id} is locked"));
+        }
+        if node.hidden || node.user_hidden {
+            return Err(format!("Boundary {id} is hidden"));
+        }
+        let style = validate_frame_patch(patch)?;
+        patches.push((id.clone(), style, patch.fill, patch.stroke));
+    }
+    let mut requests = Vec::with_capacity(reflow_frames.len());
+    for req in reflow_frames {
+        let node = state
+            .get_node(&req.id.as_str().into())
+            .ok_or_else(|| format!("Unknown frame {}", req.id))?;
+        if kind(node) != "Boundary" {
+            return Err(format!("Node {} is not a boundary", req.id));
+        }
+        if node.locked {
+            return Err(format!("Boundary {} is locked", req.id));
+        }
+        if node.hidden || node.user_hidden {
+            return Err(format!("Boundary {} is hidden", req.id));
+        }
+        if node.collapsed {
+            return Err(format!("Boundary {} is collapsed", req.id));
+        }
+        if let Some(width) = req.constrain_width
+            && (!width.is_finite() || width <= 0.0)
+        {
+            return Err("Invalid frame width".into());
+        }
+        requests.push((req.id.clone(), req.constrain_width));
+    }
+    let before: Vec<_> = state
+        .nodes
+        .iter()
+        .map(|node| {
+            (
+                node.position,
+                node.dimensions(),
+                node.fill_color,
+                node.stroke_color,
+                node.frame_style,
+            )
+        })
+        .collect();
+    for (id, style, fill, stroke) in &patches {
+        if let Some(node) = state.get_node_mut(&id.as_str().into()) {
+            node.frame_style = *style;
+            node.fill_color = *fill;
+            node.stroke_color = *stroke;
+        }
+    }
+    let depth_of = |state: &FlowState, id: &str| -> usize {
+        let mut depth = 0usize;
+        let mut cursor = state
+            .get_node(&id.into())
+            .and_then(|node| node.parent_id.clone());
+        while let Some(parent) = cursor {
+            depth += 1;
+            if depth >= 32 {
+                break;
+            }
+            cursor = state
+                .get_node(&parent)
+                .and_then(|node| node.parent_id.clone());
+        }
+        depth
+    };
+    if !requests.is_empty() {
+        let mut order: Vec<(usize, String, Option<f32>)> = requests
+            .iter()
+            .map(|(id, width)| (depth_of(state, id), id.clone(), *width))
+            .collect();
+        order.sort_by_key(|a| std::cmp::Reverse(a.0));
+        for (_, id, width) in order {
+            state.reflow_frame(&id.as_str().into(), width);
+        }
+    } else if positions.is_empty() && sizes.is_empty() {
+        let mut ids: Vec<String> = patches.iter().map(|(id, ..)| id.clone()).collect();
+        ids.sort_by(|a, b| {
+            depth_of(state, b)
+                .cmp(&depth_of(state, a))
+                .then_with(|| a.cmp(b))
+        });
+        for id in ids {
+            if state
+                .get_node(&id.as_str().into())
+                .is_some_and(|node| !node.collapsed)
+            {
+                state.reflow_frame(&id.as_str().into(), None);
+            }
+        }
+    }
+    state.sync_boundary_collapse();
+    let mut changed = Vec::new();
+    for (index, node) in state.nodes.iter().enumerate() {
+        let (position, dimensions, fill_color, stroke_color, frame_style) = before[index];
+        if node.position != position
+            || node.dimensions() != dimensions
+            || node.fill_color != fill_color
+            || node.stroke_color != stroke_color
+            || node.frame_style != frame_style
+        {
+            changed.push(index);
+        }
+    }
+    Ok(changed)
 }
 
 fn apply_pin_edits(
@@ -3473,7 +3731,14 @@ mod tests {
                 .all(|edge| edge.source == "web-check")
         );
         let scene = scene::describe(&diagram, "slash-layout");
-        assert_eq!(scene["slash"]["shapes"].as_array().unwrap().len(), 5);
+        assert_eq!(scene["slash"]["shapes"].as_array().unwrap().len(), 6);
+        assert!(
+            scene["slash"]["shapes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|shape| shape["title"] == json!("Frame"))
+        );
         assert_eq!(scene["slash"]["layouts"].as_array().unwrap().len(), 4);
         let undo = json!({
             "revision": "test",
@@ -3879,7 +4144,7 @@ Handles orders",
         assert_eq!(boundary_node["proxyCount"], json!(0));
         assert_eq!(
             scene::visibility(&diagram)["group"],
-            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": -1, "parent": null, "childCount": 2, "proxyCount": 0})
+            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": -1, "parent": null, "childCount": 2, "proxyCount": 0, "frame": {"padding": 24, "gap": gpui_flow::DEFAULT_FRAME_GAP, "title": "inline", "background": "tinted", "reflow": "none", "fill": null, "stroke": 0x147eba}, "resize": {"minWidth": 160.0, "minHeight": 96.0, "maxWidth": null, "maxHeight": null, "ratio": false}})
         );
         assert_eq!(
             scene::visibility(&diagram)["a"],
@@ -3934,7 +4199,7 @@ Handles orders",
         assert_eq!(
             scene::visibility(&diagram),
             json!({
-                "group": {"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": true, "z": -1, "parent": null, "childCount": 2, "proxyCount": 1},
+                "group": {"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": true, "z": -1, "parent": null, "childCount": 2, "proxyCount": 1, "frame": {"padding": 24, "gap": gpui_flow::DEFAULT_FRAME_GAP, "title": "inline", "background": "tinted", "reflow": "none", "fill": null, "stroke": 0x147eba}, "resize": {"minWidth": 160.0, "minHeight": 96.0, "maxWidth": null, "maxHeight": null, "ratio": false}},
                 "a": {"hidden": true, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group"},
                 "b": {"hidden": true, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group"},
                 "out": {"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": null}
@@ -4003,7 +4268,7 @@ Handles orders",
         );
         assert_eq!(
             scene::visibility(&reopened)["group"],
-            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": -1, "parent": null, "childCount": 2, "proxyCount": 0})
+            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": -1, "parent": null, "childCount": 2, "proxyCount": 0, "frame": {"padding": 24, "gap": gpui_flow::DEFAULT_FRAME_GAP, "title": "inline", "background": "tinted", "reflow": "none", "fill": null, "stroke": 0x147eba}, "resize": {"minWidth": 160.0, "minHeight": 96.0, "maxWidth": null, "maxHeight": null, "ratio": false}})
         );
         let reopened_scene = scene::describe(&reopened, "boundary");
         let boundary_node = reopened_scene["nodes"]
@@ -5401,5 +5666,465 @@ Handles orders",
             diagram.state.get_node(&"child".into()).unwrap().position,
             FlowPoint::new(130., 130.)
         );
+    }
+
+    #[test]
+    fn frames_patch_applies_style_colours_and_auto_reflows_children() {
+        let mut group = card("group", "Group", "Boundary").size(480., 320.);
+        group.position = FlowPoint::new(0., 0.);
+        let mut a = card("a", "A", "rectangle");
+        a.parent_id = Some("group".into());
+        a.position = FlowPoint::new(30., 50.);
+        let mut b = card("b", "B", "rectangle");
+        b.parent_id = Some("group".into());
+        b.position = FlowPoint::new(260., 50.);
+        let mut diagram = diagram_with(vec![group, a, b], vec![]);
+        let (aw, ah) = diagram.state.get_node(&"a".into()).unwrap().dimensions();
+        let (bw, bh) = diagram.state.get_node(&"b".into()).unwrap().dimensions();
+        let changed = diagram
+            .apply_layout(layout_edit(json!({
+                "frames": {
+                    "group": {
+                        "padding": 40,
+                        "gap": 12,
+                        "title": "banner",
+                        "background": "solid",
+                        "reflow": "column",
+                        "fill": 0x226698,
+                        "stroke": 0x147565
+                    }
+                }
+            })))
+            .unwrap();
+        let group = diagram.state.get_node(&"group".into()).unwrap();
+        let expected_style = gpui_flow::FrameStyle {
+            padding: 40,
+            gap: 12,
+            title: gpui_flow::FrameTitleStyle::Banner,
+            background: gpui_flow::FrameBackground::Solid,
+            reflow: gpui_flow::FrameReflow::Column,
+        };
+        assert_eq!(group.frame_style, expected_style);
+        assert_eq!(group.fill_color, Some(0x226698));
+        assert_eq!(group.stroke_color, Some(0x147565));
+        let top = 38. + 40.;
+        let a_node = diagram.state.get_node(&"a".into()).unwrap();
+        let b_node = diagram.state.get_node(&"b".into()).unwrap();
+        assert_eq!(a_node.position, FlowPoint::new(40., top));
+        assert_eq!(b_node.position, FlowPoint::new(40., top + ah + 12.));
+        assert_eq!(
+            group.dimensions(),
+            (aw.max(bw) + 80., top + ah + 12. + bh + 40.)
+        );
+        assert!(changed.contains(&0));
+        assert!(changed.contains(&1));
+        assert!(changed.contains(&2));
+
+        let saved = Drawing::snapshot(&diagram.state, &diagram.assets)
+            .encode()
+            .unwrap();
+        let reopened = Diagram::decode(Board::Architecture, saved.as_bytes()).unwrap();
+        assert_eq!(
+            reopened
+                .state
+                .get_node(&"group".into())
+                .unwrap()
+                .frame_style,
+            expected_style
+        );
+        let described = reopened.describe("frames");
+        let group_json = described["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == "group")
+            .unwrap();
+        assert_eq!(group_json["frame_style"]["background"], json!("solid"));
+        assert_eq!(group_json["frame_style"]["title"], json!("banner"));
+
+        let mut explicit = diagram_with(
+            vec![
+                {
+                    let mut g = card("group", "Group", "Boundary").size(480., 320.);
+                    g.position = FlowPoint::new(0., 0.);
+                    g
+                },
+                {
+                    let mut a = card("a", "A", "rectangle");
+                    a.parent_id = Some("group".into());
+                    a.position = FlowPoint::new(30., 50.);
+                    a
+                },
+                {
+                    let mut b = card("b", "B", "rectangle");
+                    b.parent_id = Some("group".into());
+                    b.position = FlowPoint::new(260., 50.);
+                    b
+                },
+            ],
+            vec![],
+        );
+        let before_b = explicit.state.get_node(&"b".into()).unwrap().position;
+        explicit
+            .apply_layout(layout_edit(json!({
+                "positions": {"a": {"x": 300., "y": 120.}},
+                "frames": {
+                    "group": {
+                        "padding": 40,
+                        "gap": 12,
+                        "title": "banner",
+                        "background": "solid",
+                        "reflow": "column"
+                    }
+                }
+            })))
+            .unwrap();
+        assert_eq!(
+            explicit.state.get_node(&"a".into()).unwrap().position,
+            FlowPoint::new(300., 120.)
+        );
+        assert_eq!(
+            explicit.state.get_node(&"b".into()).unwrap().position,
+            before_b
+        );
+    }
+
+    #[test]
+    fn reflow_frames_width_constrained_wraps_and_nests_deepest_first() {
+        let mut group = card("group", "Group", "Boundary")
+            .size(500., 300.)
+            .frame_style(gpui_flow::FrameStyle {
+                padding: 24,
+                gap: 20,
+                title: gpui_flow::FrameTitleStyle::Inline,
+                background: gpui_flow::FrameBackground::Tinted,
+                reflow: gpui_flow::FrameReflow::Row,
+            });
+        group.position = FlowPoint::new(0., 0.);
+        let mut children = Vec::new();
+        for id in ["a", "b", "c"] {
+            let mut child = card(id, id, "rectangle").size(160., 88.);
+            child.parent_id = Some("group".into());
+            child.position = FlowPoint::new(300., 300.);
+            children.push(child);
+        }
+        let mut diagram = diagram_with(std::iter::once(group).chain(children).collect(), vec![]);
+        diagram
+            .apply_layout(layout_edit(json!({
+                "reflow_frames": [{"id": "group", "constrain_width": 420.0}]
+            })))
+            .unwrap();
+        let group = diagram.state.get_node(&"group".into()).unwrap();
+        assert_eq!(group.position, FlowPoint::new(0., 0.));
+        assert_eq!(group.dimensions(), (420., 276.));
+        let a = diagram.state.get_node(&"a".into()).unwrap();
+        let b = diagram.state.get_node(&"b".into()).unwrap();
+        let c = diagram.state.get_node(&"c".into()).unwrap();
+        assert_eq!(a.position, FlowPoint::new(24., 56.));
+        assert_eq!(b.position, FlowPoint::new(204., 56.));
+        assert_eq!(c.position, FlowPoint::new(24., 164.));
+
+        let mut outer = card("outer", "Outer", "Boundary")
+            .size(300., 300.)
+            .frame_style(gpui_flow::FrameStyle {
+                reflow: gpui_flow::FrameReflow::Column,
+                ..Default::default()
+            });
+        outer.position = FlowPoint::new(0., 0.);
+        let mut inner = card("inner", "Inner", "Boundary")
+            .size(300., 200.)
+            .frame_style(gpui_flow::FrameStyle {
+                reflow: gpui_flow::FrameReflow::Column,
+                ..Default::default()
+            });
+        inner.parent_id = Some("outer".into());
+        inner.position = FlowPoint::new(0., 0.);
+        let mut child = card("child", "Child", "rectangle").size(176., 88.);
+        child.parent_id = Some("inner".into());
+        child.position = FlowPoint::new(200., 150.);
+        let mut nested = diagram_with(vec![outer, inner, child], vec![]);
+        nested
+            .apply_layout(layout_edit(json!({
+                "reflow_frames": [{"id": "outer"}, {"id": "inner"}]
+            })))
+            .unwrap();
+        let outer = nested.state.get_node(&"outer".into()).unwrap();
+        let inner = nested.state.get_node(&"inner".into()).unwrap();
+        let child = nested.state.get_node(&"child".into()).unwrap();
+        assert_eq!(inner.dimensions(), (224., 168.));
+        assert_eq!(outer.dimensions(), (272., 248.));
+        assert_eq!(
+            child.position,
+            FlowPoint::new(inner.position.x + 24., inner.position.y + 56.)
+        );
+    }
+
+    #[test]
+    fn frame_patches_roll_back_atomically_on_locked_or_invalid_frames() {
+        let mut locked = card("group", "Group", "Boundary").size(300., 200.);
+        locked.position = FlowPoint::new(0., 0.);
+        locked.locked = true;
+        let mut shape_node = shape("a", 50., 50.);
+        shape_node.position = FlowPoint::new(50., 50.);
+        let mut diagram = diagram_with(vec![locked.clone(), shape_node], vec![]);
+        let before = diagram.state.nodes.clone();
+        let err = diagram
+            .apply_layout(layout_edit(json!({
+                "positions": {"a": {"x": 120., "y": 140.}},
+                "frames": {
+                    "group": {
+                        "padding": 40,
+                        "gap": 20,
+                        "title": "inline",
+                        "background": "tinted",
+                        "reflow": "none"
+                    }
+                }
+            })))
+            .unwrap_err();
+        assert_eq!(err, "Boundary group is locked");
+        assert_eq!(diagram.state.nodes, before);
+
+        let mut unlocked = locked.clone();
+        unlocked.locked = false;
+        let mut diagram = diagram_with(vec![unlocked, shape("a", 50., 50.)], vec![]);
+        let before = diagram.state.nodes.clone();
+        for (patch, needle) in [
+            (
+                json!({"padding": 200, "gap": 20, "title": "inline", "background": "tinted", "reflow": "none"}),
+                "padding",
+            ),
+            (
+                json!({"padding": 24, "gap": 2, "title": "inline", "background": "tinted", "reflow": "none"}),
+                "gap",
+            ),
+            (
+                json!({"padding": 24, "gap": 20, "title": "inline", "background": "tinted", "reflow": "none", "fill": 0x1000000}),
+                "colour",
+            ),
+        ] {
+            let err = diagram
+                .apply_layout(layout_edit(json!({
+                    "positions": {"a": {"x": 120., "y": 140.}},
+                    "frames": {"group": patch}
+                })))
+                .unwrap_err();
+            assert!(err.contains(needle), "{err}");
+            assert_eq!(diagram.state.nodes, before);
+        }
+        let err = diagram
+            .apply_layout(layout_edit(json!({
+                "positions": {"a": {"x": 120., "y": 140.}},
+                "frames": {"a": {"padding": 24, "gap": 20, "title": "inline", "background": "tinted", "reflow": "none"}}
+            })))
+            .unwrap_err();
+        assert_eq!(err, "Node a is not a boundary");
+        assert_eq!(diagram.state.nodes, before);
+
+        let mut collapsed = card("group", "Group", "Boundary").size(320., 180.);
+        collapsed.position = FlowPoint::new(0., 0.);
+        let mut collapsed_diagram = diagram_with(vec![collapsed], vec![]);
+        assert!(
+            collapsed_diagram
+                .state
+                .set_boundary_collapsed("group", true)
+        );
+        let before = collapsed_diagram.state.nodes.clone();
+        let err = collapsed_diagram
+            .apply_layout(layout_edit(json!({
+                "reflow_frames": [{"id": "group"}]
+            })))
+            .unwrap_err();
+        assert_eq!(err, "Boundary group is collapsed");
+        assert_eq!(collapsed_diagram.state.nodes, before);
+        let err = collapsed_diagram
+            .apply_layout(layout_edit(json!({
+                "reflow_frames": [{"id": "group", "constrain_width": 0.0}]
+            })))
+            .unwrap_err();
+        assert_eq!(err, "Boundary group is collapsed");
+        assert_eq!(collapsed_diagram.state.nodes, before);
+
+        let mut unlocked_collapsed = diagram_with(
+            vec![{
+                let mut g = card("group", "Group", "Boundary").size(320., 180.);
+                g.position = FlowPoint::new(0., 0.);
+                g
+            }],
+            vec![],
+        );
+        let err = unlocked_collapsed
+            .apply_layout(layout_edit(json!({
+                "reflow_frames": [{"id": "group", "constrain_width": -4.0}]
+            })))
+            .unwrap_err();
+        assert_eq!(err, "Invalid frame width");
+
+        let mut builder = Diagram {
+            board: Board::Builder,
+            state: FlowState::new(vec![], vec![]),
+            assets: Library::new(),
+            revision: String::new(),
+        };
+        let err = builder
+            .apply_layout(layout_edit(json!({
+                "frames": {"group": {"padding": 24, "gap": 20, "title": "inline", "background": "tinted", "reflow": "none"}}
+            })))
+            .unwrap_err();
+        assert_eq!(err, "Frame edits require a Draw document");
+    }
+
+    #[test]
+    fn browser_frames_create_delete_expose_scene_metadata_and_reflow() {
+        let mut diagram = diagram_with(vec![], vec![]);
+        let changed = diagram
+            .apply_layout(layout_edit(json!({
+                "add_nodes": [{
+                    "id": "frame-1",
+                    "kind": "Boundary",
+                    "position": {"x": 40., "y": 60.},
+                    "text": "",
+                    "sketch": false,
+                    "frame": {
+                        "padding": 40,
+                        "gap": 12,
+                        "title": "banner",
+                        "background": "tinted",
+                        "reflow": "none",
+                        "fill": 0x226698,
+                        "stroke": 0x147565
+                    }
+                }]
+            })))
+            .unwrap();
+        assert_eq!(changed, vec![0]);
+        let frame = diagram.state.get_node(&"frame-1".into()).unwrap();
+        assert_eq!(frame.label, "Frame");
+        assert_eq!(frame.dimensions(), (360., 240.));
+        assert_eq!(frame.fill_color, Some(0x226698));
+        assert_eq!(frame.stroke_color, Some(0x147565));
+        assert_eq!(frame.frame_style.padding, 40);
+        assert_eq!(frame.frame_style.gap, 12);
+        assert_eq!(frame.frame_style.title, gpui_flow::FrameTitleStyle::Banner);
+
+        let scene = scene::describe(&diagram, "browser-frame");
+        let node = scene["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == "frame-1")
+            .unwrap();
+        assert_eq!(
+            node["frame"],
+            json!({
+                "padding": 40,
+                "gap": 12,
+                "title": "banner",
+                "background": "tinted",
+                "reflow": "none",
+                "fill": 0x226698,
+                "stroke": 0x147565
+            })
+        );
+        assert_eq!(
+            node["resize"],
+            json!({
+                "minWidth": 160.0,
+                "minHeight": 96.0,
+                "maxWidth": null,
+                "maxHeight": null,
+                "ratio": false
+            })
+        );
+        let shapes = scene["slash"]["shapes"].as_array().unwrap();
+        let frame_entry = shapes.iter().find(|s| s["id"] == "frame").unwrap();
+        assert_eq!(frame_entry["title"], json!("Frame"));
+        assert_eq!(frame_entry["kind"], json!("Boundary"));
+        assert_eq!(frame_entry["width"], json!(360.0));
+        assert_eq!(frame_entry["height"], json!(240.0));
+        assert!(
+            node["symbol"]
+                .as_str()
+                .unwrap()
+                .contains("data-detail=\"system\">Frame</text>")
+        );
+        let described = diagram.describe("browser-frame");
+        assert_eq!(
+            described["nodes"][0]["frame_style"]["title"],
+            json!("banner")
+        );
+        let visibility = scene::visibility(&diagram);
+        assert_eq!(visibility["frame-1"]["frame"]["padding"], json!(40));
+        assert_eq!(visibility["frame-1"]["resize"]["minWidth"], json!(160.0));
+
+        diagram
+            .apply_layout(layout_edit(json!({"remove_nodes": ["frame-1"]})))
+            .unwrap();
+        assert!(diagram.state.nodes.is_empty());
+
+        diagram
+            .apply_layout(layout_edit(json!({
+                "add_nodes": [
+                    {
+                        "id": "frame-2",
+                        "kind": "Boundary",
+                        "position": {"x": 0., "y": 0.},
+                        "text": "Container",
+                        "sketch": false,
+                        "frame": {
+                            "padding": 40,
+                            "gap": 12,
+                            "title": "banner",
+                            "background": "none",
+                            "reflow": "none"
+                        }
+                    },
+                    {
+                        "id": "web-a",
+                        "kind": "rectangle",
+                        "position": {"x": 200., "y": 200.},
+                        "size": [176., 88.],
+                        "text": "A",
+                        "sketch": false
+                    }
+                ]
+            })))
+            .unwrap();
+        diagram
+            .apply_layout(layout_edit(json!({"parents": {"web-a": "frame-2"}})))
+            .unwrap();
+        let frame = diagram.state.get_node(&"frame-2".into()).unwrap();
+        assert_eq!(frame.dimensions(), (416., 328.));
+        assert_eq!(
+            diagram
+                .state
+                .get_node(&"web-a".into())
+                .unwrap()
+                .parent_id
+                .as_deref(),
+            Some("frame-2")
+        );
+
+        let before = diagram.state.nodes.clone();
+        for (add, needle) in [
+            (
+                json!([{"id": "group-1", "kind": "Boundary", "position": {"x": 0., "y": 0.}, "size": [360., 240.], "text": "Frame", "sketch": false}]),
+                "Invalid or duplicate node",
+            ),
+            (
+                json!([{"id": "frame-bad", "kind": "Boundary", "position": {"x": 0., "y": 0.}, "text": "Frame", "sketch": false, "frame": {"padding": 200, "gap": 20, "title": "inline", "background": "tinted", "reflow": "none"}}]),
+                "padding",
+            ),
+            (
+                json!([{"id": "web-bad", "kind": "rectangle", "position": {"x": 0., "y": 0.}, "size": [176., 88.], "text": "Bad", "sketch": false, "frame": {"padding": 24, "gap": 20, "title": "inline", "background": "tinted", "reflow": "none"}}]),
+                "Invalid frame style",
+            ),
+        ] {
+            let err = diagram
+                .apply_layout(layout_edit(json!({"add_nodes": add})))
+                .unwrap_err();
+            assert!(err.contains(needle), "{err}");
+            assert_eq!(diagram.state.nodes, before);
+        }
     }
 }

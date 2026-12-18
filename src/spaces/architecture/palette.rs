@@ -8,7 +8,7 @@ pub(super) const FILLS: [(&str, u32); 5] = [
     ("Coral", 0xfbd9d0),
     ("Lilac", 0xd8c2ff),
 ];
-const STROKES: [(&str, u32); 5] = [
+pub(super) const STROKES: [(&str, u32); 5] = [
     ("Ink", 0x263752),
     ("Teal", 0x147565),
     ("Amber", 0xa55b13),

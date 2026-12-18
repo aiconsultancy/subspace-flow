@@ -94,6 +94,30 @@ pub fn highlight(diagram: &mut Diagram, id: &str) -> Option<Value> {
     Some(json!({"id":id,"center":center,"endpoints":endpoints,"labels":labels,"svg":svg}))
 }
 
+pub(crate) fn frame_json(n: &gpui_flow::FlowNode) -> Value {
+    json!({
+        "padding": n.frame_style.padding,
+        "gap": n.frame_style.gap,
+        "title": n.frame_style.title,
+        "background": n.frame_style.background,
+        "reflow": n.frame_style.reflow,
+        "fill": n.fill_color,
+        "stroke": n.stroke_color,
+    })
+}
+
+pub(crate) fn boundary_resize_json(n: &gpui_flow::FlowNode) -> Option<Value> {
+    (kind(n) == "Boundary" && !n.locked && !n.hidden && n.resizable).then(|| {
+        json!({
+            "minWidth": n.min_width.unwrap_or(gpui_flow::MIN_FRAME_WIDTH),
+            "minHeight": n.min_height.unwrap_or(gpui_flow::MIN_FRAME_HEIGHT),
+            "maxWidth": n.max_width,
+            "maxHeight": n.max_height,
+            "ratio": false,
+        })
+    })
+}
+
 pub fn describe(diagram: &Diagram, name: &str) -> Value {
     let state = &diagram.state;
     let mut graph = diagram.describe(name);
@@ -195,6 +219,10 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
                 if kind(n) == "Boundary" {
                     let child_count = state.boundary_descendant_count(n.id.as_str());
                     let proxy_count = state.boundary_proxy_edge_count(n.id.as_str());
+                    node["frame"] = frame_json(n);
+                    if let Some(resize) = boundary_resize_json(n) {
+                        node["resize"] = resize;
+                    }
                     node["collapsed"] = json!(n.collapsed);
                     node["childCount"] = json!(child_count);
                     node["proxyCount"] = json!(proxy_count);
@@ -265,6 +293,8 @@ pub fn visibility(diagram: &Diagram) -> Value {
         if kind(n) == "Boundary" {
             info["childCount"] = json!(state.boundary_descendant_count(n.id.as_str()));
             info["proxyCount"] = json!(state.boundary_proxy_edge_count(n.id.as_str()));
+            info["frame"] = frame_json(n);
+            info["resize"] = boundary_resize_json(n).unwrap_or(Value::Null);
         }
         nodes.insert(n.id.to_string(), info);
     }

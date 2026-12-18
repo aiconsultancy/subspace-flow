@@ -310,6 +310,19 @@ fn validate_node(node: &FlowNode) -> Result<(), String> {
     {
         return Err("Node expanded size must be finite and positive".into());
     }
+    if node.frame_style.padding > gpui_flow::MAX_FRAME_PADDING {
+        return Err(format!(
+            "Frame padding must be at most {}",
+            gpui_flow::MAX_FRAME_PADDING
+        ));
+    }
+    if !(gpui_flow::MIN_FRAME_GAP..=gpui_flow::MAX_FRAME_GAP).contains(&node.frame_style.gap) {
+        return Err(format!(
+            "Frame gap must be between {} and {}",
+            gpui_flow::MIN_FRAME_GAP,
+            gpui_flow::MAX_FRAME_GAP
+        ));
+    }
     let mut handles = HashSet::new();
     for handle in &node.handles {
         if let Some(id) = &handle.id
@@ -647,5 +660,51 @@ mod tests {
             })
             .collect();
         assert!(with(too_many).is_err());
+    }
+
+    #[test]
+    fn frame_style_round_trips_omits_default_and_rejects_invalid_padding_or_gap() {
+        let style = gpui_flow::FrameStyle {
+            padding: 40,
+            gap: 32,
+            title: gpui_flow::FrameTitleStyle::Banner,
+            background: gpui_flow::FrameBackground::Solid,
+            reflow: gpui_flow::FrameReflow::Grid,
+        };
+        let frame = FlowNode::new("frame", 0., 0.)
+            .node_type("Boundary")
+            .size(360., 240.)
+            .frame_style(style);
+        let plain = FlowNode::new("plain", 400., 0.);
+        let document = Document::new(vec![frame, plain], vec![], Viewport::default());
+        let bytes = document.encode().unwrap();
+        let json = String::from_utf8(bytes.clone()).unwrap();
+        assert!(json.contains("\"frame_style\""));
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(parsed["nodes"][0].get("frame_style").is_some());
+        assert!(parsed["nodes"][1].get("frame_style").is_none());
+        let restored = Document::decode(&bytes).unwrap();
+        assert_eq!(restored.nodes[0].frame_style, style);
+        assert_eq!(
+            restored.nodes[1].frame_style,
+            gpui_flow::FrameStyle::default()
+        );
+
+        let invalid_padding = |padding, gap| {
+            let node = FlowNode::new("frame", 0., 0.)
+                .node_type("Boundary")
+                .frame_style(gpui_flow::FrameStyle {
+                    padding,
+                    gap,
+                    ..Default::default()
+                });
+            Document::new(vec![node], vec![], Viewport::default()).encode()
+        };
+        let padding_error = invalid_padding(gpui_flow::MAX_FRAME_PADDING + 1, 20).unwrap_err();
+        assert!(padding_error.contains("padding"));
+        let gap_error = invalid_padding(24, gpui_flow::MIN_FRAME_GAP - 1).unwrap_err();
+        assert!(gap_error.contains("gap"));
+        assert!(invalid_padding(24, gpui_flow::MAX_FRAME_GAP + 1).is_err());
+        assert!(invalid_padding(gpui_flow::MAX_FRAME_PADDING, gpui_flow::MIN_FRAME_GAP).is_ok());
     }
 }

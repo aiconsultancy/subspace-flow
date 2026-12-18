@@ -2,7 +2,7 @@ use super::{formats::*, notes, stencils::Library};
 use crate::flow_space::flow_tokens;
 use crate::sketch;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use gpui_flow::{DetailLevel, FlowNode, FlowState};
+use gpui_flow::{DetailLevel, FlowNode, FlowState, FrameBackground, FrameReflow, FrameTitleStyle};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{Colorize as _, Icon, h_flex, v_flex},
@@ -308,9 +308,10 @@ pub fn node(
     let base = v_flex().size_full().relative().overflow_hidden();
     if k == "Boundary" {
         let (w, h) = n.dimensions();
+        let fs = n.frame_style;
         let stroke = n
             .stroke_color
-            .unwrap_or_else(|| crate::flow_space::hsla_to_u32(t.muted));
+            .unwrap_or_else(|| crate::flow_space::hsla_to_u32(t.line));
         if n.collapsed {
             let active_ink = super::tools::active_ink(&t);
             let accent_bar = match n.stroke_color {
@@ -426,6 +427,15 @@ pub fn node(
                             )),
                     )
                 });
+            let overlay = if fs.background != FrameBackground::None {
+                match (n.fill_color, n.stroke_color) {
+                    (Some(fill), _) => Some(rgba((fill << 8) | 0x1c)),
+                    (None, Some(stroke)) => Some(rgba((stroke << 8) | 0x12)),
+                    (None, None) => None,
+                }
+            } else {
+                n.stroke_color.map(|stroke| rgba((stroke << 8) | 0x12))
+            };
             return v_flex()
                 .size_full()
                 .relative()
@@ -435,8 +445,8 @@ pub fn node(
                 .border_1()
                 .border_color(border_col)
                 .shadow_sm()
-                .when_some(n.stroke_color, |card, color| {
-                    card.child(div().absolute().inset_0().bg(rgba((color << 8) | 0x12)))
+                .when_some(overlay, |card, color| {
+                    card.child(div().absolute().inset_0().bg(color))
                 })
                 .child(
                     div()
@@ -460,111 +470,181 @@ pub fn node(
                 )
                 .into_any_element();
         }
-        return base
-            .when(!n.sketch && n.stroke_color.is_none(), |b| {
-                b.rounded_lg().border_1().border_color(rgb(stroke))
+        let border_col = match n.stroke_color {
+            Some(color) => rgb(color).into(),
+            None => t.line,
+        };
+        let bg_tint: Option<Hsla> =
+            match frame_paint_tint(fs.background, n.fill_color, n.stroke_color) {
+                FramePaintTint::Fill(fill) => Some(rgba((fill << 8) | 0x24).into()),
+                FramePaintTint::Stroke(stroke) => Some(rgba((stroke << 8) | 0x10).into()),
+                FramePaintTint::Neutral => Some(t.button_hover.opacity(0.24)),
+                FramePaintTint::Solid => Some(t.surface),
+                FramePaintTint::None => None,
+            };
+        let solid_tint = (fs.background == FrameBackground::Solid)
+            .then_some(n.fill_color)
+            .flatten();
+        let dashed = n.parent_id.is_some() && fs.background != FrameBackground::Solid;
+        let outline = if n.sketch {
+            sketch::frame(w, h, "none", stroke, &n.id)
+        } else {
+            frame_outline_svg(w, h, stroke, dashed)
+        };
+        let reflow_tag = (fs.reflow != FrameReflow::None && !system)
+            .then(|| reflow_label(fs.reflow))
+            .flatten()
+            .map(|label| {
+                div()
+                    .px(px(5.0))
+                    .py(px(1.0))
+                    .rounded_full()
+                    .bg(t.surface)
+                    .border_1()
+                    .border_color(t.line)
+                    .text_size(px(10.0 * z.max(0.85)))
+                    .line_height(px(14.0 * z.max(0.85)))
+                    .text_color(t.muted)
+                    .flex_shrink_0()
+                    .child(label)
+            });
+        let title_core = h_flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .when_some(n.stroke_color, |row, c| {
+                row.child(div().bg(rgb(c)).size(px(10. * z)).rounded_sm())
             })
-            .when(!n.sketch && n.stroke_color.is_some(), |b| {
-                b.child(
-                    sketch::image(w, h, scope(w, h, stroke, n))
-                        .absolute()
-                        .inset_0()
-                        .size_full(),
+            .child(text)
+            .when_some(reflow_tag, |row, tag| row.child(tag))
+            .when(system && child_count > 0, |row| {
+                row.child(
+                    div()
+                        .px(px(5.0))
+                        .rounded_full()
+                        .bg(t.button_hover)
+                        .border_1()
+                        .border_color(t.line)
+                        .text_size(px(10.0 * z.max(0.85)))
+                        .line_height(px(14.0 * z.max(0.85)))
+                        .text_color(t.muted)
+                        .flex_shrink_0()
+                        .child(child_count.to_string()),
                 )
-            })
-            .when(n.sketch, |b| {
-                b.child(
-                    sketch::image(w, h, sketch::frame(w, h, "none", stroke, &n.id))
-                        .absolute()
-                        .inset_0()
-                        .size_full(),
+            });
+        let controls = h_flex()
+            .items_center()
+            .gap_2()
+            .flex_shrink_0()
+            .when(n.pinned, |row| row.child(pin_pill(t, z)))
+            .when(n.locked, |row| row.child(lock_pill(t, z)))
+            .when_some(state, |row, state| {
+                let node_id = n.id.to_string();
+                row.child(
+                    div()
+                        .id(format!("boundary-toggle-{}", n.id))
+                        .role(Role::Button)
+                        .aria_label("Collapse boundary")
+                        .focusable()
+                        .tab_stop(true)
+                        .size(px(22.))
+                        .flex_shrink_0()
+                        .rounded_md()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(t.surface)
+                        .border_1()
+                        .border_color(t.line)
+                        .hover(|el| el.bg(t.button_hover))
+                        .cursor_pointer()
+                        .child(
+                            Icon::new(IconName::ChevronDown)
+                                .size(px(12.))
+                                .text_color(t.muted),
+                        )
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, _, cx| {
+                            state.update(cx, |s, cx| {
+                                s.toggle_boundary_collapse(&node_id);
+                                cx.notify();
+                            });
+                            cx.stop_propagation();
+                        }),
                 )
-            })
-            .when(n.stroke_color.is_none(), |b| {
-                b.bg(t.button_hover.opacity(0.24))
-            })
-            .when_some(n.fill_color, |b, fill| b.bg(rgba((fill << 8) | 0x15)))
-            .px_3()
-            .pt_2()
-            .text_color(t.fg)
-            .child(
+            });
+        let heading = match fs.title {
+            FrameTitleStyle::Inline => h_flex()
+                .w_full()
+                .h(px(32. * z))
+                .px(px(12. * z))
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(title_core.flex_1())
+                .child(controls),
+            FrameTitleStyle::Banner => {
+                let band: Hsla = n
+                    .stroke_color
+                    .or(n.fill_color)
+                    .map(|c| rgba((c << 8) | 0x22).into())
+                    .unwrap_or_else(|| t.button_hover.opacity(0.45));
                 h_flex()
                     .w_full()
+                    .h(px(36. * z))
+                    .px(px(12. * z))
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .min_w_0()
-                            .flex_1()
-                            .when_some(n.stroke_color, |row, c| {
-                                row.child(div().bg(rgb(c)).size(px(10. * z)).rounded_sm())
-                            })
-                            .child(text)
-                            .when(system && child_count > 0, |row| {
-                                row.child(
-                                    div()
-                                        .px(px(5.0))
-                                        .rounded_full()
-                                        .bg(t.button_hover)
-                                        .border_1()
-                                        .border_color(t.line)
-                                        .text_size(px(10.0 * z.max(0.85)))
-                                        .line_height(px(14.0 * z.max(0.85)))
-                                        .text_color(t.muted)
-                                        .flex_shrink_0()
-                                        .child(child_count.to_string()),
-                                )
-                            }),
-                    )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .flex_shrink_0()
-                            .when(n.pinned, |row| row.child(pin_pill(t, z)))
-                            .when(n.locked, |row| row.child(lock_pill(t, z)))
-                            .when_some(state, |row, state| {
-                                let node_id = n.id.to_string();
-                                row.child(
-                                    div()
-                                        .id(format!("boundary-toggle-{}", n.id))
-                                        .role(Role::Button)
-                                        .aria_label("Collapse boundary")
-                                        .focusable()
-                                        .tab_stop(true)
-                                        .size(px(22.))
-                                        .flex_shrink_0()
-                                        .rounded_md()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .bg(t.surface)
-                                        .border_1()
-                                        .border_color(t.line)
-                                        .hover(|el| el.bg(t.button_hover))
-                                        .cursor_pointer()
-                                        .child(
-                                            Icon::new(IconName::ChevronDown)
-                                                .size(px(12.))
-                                                .text_color(t.muted),
-                                        )
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .on_click(move |_, _, cx| {
-                                            state.update(cx, |s, cx| {
-                                                s.toggle_boundary_collapse(&node_id);
-                                                cx.notify();
-                                            });
-                                            cx.stop_propagation();
-                                        }),
-                                )
-                            }),
-                    ),
+                    .rounded_t(px(7. * z))
+                    .border_b_1()
+                    .border_color(border_col)
+                    .bg(band)
+                    .child(title_core.flex_1())
+                    .child(controls)
+            }
+            FrameTitleStyle::Pill => h_flex()
+                .w_full()
+                .items_start()
+                .justify_between()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .ml(px(10. * z))
+                        .mt(px(6. * z))
+                        .px(px(9. * z))
+                        .py(px(2. * z))
+                        .rounded_full()
+                        .bg(t.surface)
+                        .border_1()
+                        .border_color(border_col)
+                        .items_center()
+                        .gap_1p5()
+                        .min_w_0()
+                        .child(title_core),
+                )
+                .child(controls.mt(px(6. * z)).mr(px(8. * z))),
+            FrameTitleStyle::Hidden => h_flex()
+                .w_full()
+                .justify_end()
+                .px(px(6. * z))
+                .pt(px(4. * z))
+                .child(controls),
+        };
+        return base
+            .rounded_lg()
+            .text_color(t.fg)
+            .when_some(bg_tint, |b, color| b.bg(color))
+            .when_some(solid_tint, |b, fill| {
+                b.child(div().absolute().inset_0().bg(rgba((fill << 8) | 0x2c)))
+            })
+            .child(
+                sketch::image(w, h, outline)
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
             )
+            .child(heading)
             .into_any_element();
     }
     if let Some(icon) = lib.get(k) {
@@ -660,18 +740,70 @@ fn pin_svg(x: f32, y: f32) -> String {
         r##"<g data-pin="1" transform="translate({x:.1} {y:.1})"><circle cx="8" cy="8" r="7.5" fill="#ffffff" stroke="#00877c" stroke-width="1"/><path d="M5.5 4.5h5l-.7 2.6 1.7 1.7v1H4.5v-1l1.7-1.7z" fill="#00877c" stroke="#006d65" stroke-width="0.8" stroke-linejoin="round"/><path d="M8 10v4" fill="none" stroke="#006d65" stroke-width="1.2" stroke-linecap="round"/></g>"##
     )
 }
-fn scope(w: f32, h: f32, stroke: u32, n: &FlowNode) -> String {
-    let dash = if n.stroke_color.is_some() && n.parent_id.is_some() && n.fill_color.is_none() {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FramePaintTint {
+    Neutral,
+    Fill(u32),
+    Stroke(u32),
+    Solid,
+    None,
+}
+
+fn frame_paint_tint(
+    background: FrameBackground,
+    fill: Option<u32>,
+    stroke: Option<u32>,
+) -> FramePaintTint {
+    match background {
+        FrameBackground::Tinted => match (fill, stroke) {
+            (Some(fill), _) => FramePaintTint::Fill(fill),
+            (None, None) => FramePaintTint::Neutral,
+            (None, Some(stroke)) => FramePaintTint::Stroke(stroke),
+        },
+        FrameBackground::Solid => FramePaintTint::Solid,
+        FrameBackground::None => FramePaintTint::None,
+    }
+}
+
+fn reflow_label(reflow: FrameReflow) -> Option<&'static str> {
+    match reflow {
+        FrameReflow::None => None,
+        FrameReflow::Row => Some("Row"),
+        FrameReflow::Column => Some("Col"),
+        FrameReflow::Grid => Some("Grid"),
+    }
+}
+fn reflow_key(reflow: FrameReflow) -> &'static str {
+    match reflow {
+        FrameReflow::None => "none",
+        FrameReflow::Row => "row",
+        FrameReflow::Column => "column",
+        FrameReflow::Grid => "grid",
+    }
+}
+fn blend_hex(from: u32, to: u32, amount: f32) -> u32 {
+    let mix = |shift: u32| {
+        let a = ((from >> shift) & 0xff) as f32;
+        let b = ((to >> shift) & 0xff) as f32;
+        ((a + (b - a) * amount).round().clamp(0.0, 255.0) as u32) << shift
+    };
+    mix(16) | mix(8) | mix(0)
+}
+fn frame_outline_svg(w: f32, h: f32, stroke: u32, dashed: bool) -> String {
+    let dash = if dashed {
         r#" stroke-dasharray="8 5""#
     } else {
         ""
     };
-    let radius = if n.stroke_color.is_some() { 1 } else { 8 };
     format!(
-        r##"<rect x="1" y="1" width="{}" height="{}" rx="{radius}" fill="none" stroke="#{stroke:06x}" stroke-width="2"{dash}/>"##,
+        r##"<rect x="1" y="1" width="{}" height="{}" rx="8" fill="none" stroke="#{stroke:06x}" stroke-width="1.5"{dash}/>"##,
         (w - 2.).max(0.),
         (h - 2.).max(0.)
     )
+}
+fn svg_title_width(n: &FlowNode, text: &str) -> f32 {
+    let scale = if n.sketch { 17.0 / 22.0 } else { 1.0 };
+    notes::width(n, text) * scale
 }
 pub fn svg(state: &FlowState, lib: &Library) -> Result<String, String> {
     let data = STANDARD.encode(Drawing::snapshot(state, lib).encode()?);
@@ -733,34 +865,140 @@ pub(crate) fn fragment_with_counts(
         let card_w = (w - 1.).max(0.);
         let card_h = (h - 1.).max(0.);
         let bar_h = (h - 2.).max(0.);
+        let fill_wash = if n.frame_style.background != FrameBackground::None {
+            n.fill_color
+                .map(|fill| {
+                    format!(
+                        r##"<rect x="0.5" y="0.5" width="{card_w}" height="{card_h}" rx="10" fill="#{fill:06x}" fill-opacity="0.10"/>"##
+                    )
+                })
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         format!(
-            r##"<rect x="0.5" y="0.5" width="{card_w}" height="{card_h}" rx="10" fill="#ffffff" stroke="#{stroke:06x}" stroke-width="1.5"/><rect x="0.5" y="0.5" width="{card_w}" height="{card_h}" rx="10" fill="#{stroke:06x}" fill-opacity="0.06"/><rect x="1" y="1" width="4" height="{bar_h}" rx="2" fill="#{stroke:06x}"/>{dot}<text x="{title_x}" y="30" text-anchor="start" font-size="13" font-weight="600" fill="#182230" data-detail="system">{text}</text><text x="14" y="58" text-anchor="start" font-size="11" fill="#526479" data-detail="service">{summary}</text>"##
+            r##"<rect x="0.5" y="0.5" width="{card_w}" height="{card_h}" rx="10" fill="#ffffff" stroke="#{stroke:06x}" stroke-width="1.5"/><rect x="0.5" y="0.5" width="{card_w}" height="{card_h}" rx="10" fill="#{stroke:06x}" fill-opacity="0.06"/>{fill_wash}<rect x="1" y="1" width="4" height="{bar_h}" rx="2" fill="#{stroke:06x}"/>{dot}<text x="{title_x}" y="30" text-anchor="start" font-size="13" font-weight="600" fill="#182230" data-detail="system">{text}</text><text x="14" y="58" text-anchor="start" font-size="11" fill="#526479" data-detail="service">{summary}</text>"##
         )
     } else if k == "Boundary" {
+        let fs = n.frame_style;
         let stroke = n.stroke_color.unwrap_or(0x72859b);
+        let dashed = n.parent_id.is_some() && fs.background != FrameBackground::Solid;
         let frame = if n.sketch {
             sketch::frame(w, h, "none", stroke, &n.id)
         } else {
-            scope(w, h, stroke, n)
+            frame_outline_svg(w, h, stroke, dashed)
         };
-        let wash = n
-            .fill_color
-            .map(|color| {
+        let inner_w = (w - 2.).max(0.);
+        let inner_h = (h - 2.).max(0.);
+        let bg = match fs.background {
+            FrameBackground::Tinted => match (n.fill_color, n.stroke_color) {
+                (Some(fill), _) => format!(
+                    r##"<rect x="1" y="1" width="{inner_w}" height="{inner_h}" rx="8" fill="#{fill:06x}" fill-opacity="0.14"/>"##
+                ),
+                (None, Some(stroke)) => format!(
+                    r##"<rect x="1" y="1" width="{inner_w}" height="{inner_h}" rx="8" fill="#{stroke:06x}" fill-opacity="0.06"/>"##
+                ),
+                (None, None) => format!(
+                    r##"<rect x="1" y="1" width="{inner_w}" height="{inner_h}" rx="8" fill="#f8fafc" fill-opacity="0.55"/>"##
+                ),
+            },
+            FrameBackground::Solid => {
+                let solid = n
+                    .fill_color
+                    .map_or(0xffffff, |fill| blend_hex(0xffffff, fill, 0.18));
                 format!(
-                    r##"<rect width="{w}" height="{h}" fill="#{color:06x}" fill-opacity=".08"/>"##
+                    r##"<rect x="1" y="1" width="{inner_w}" height="{inner_h}" rx="8" fill="#{solid:06x}"/>"##
                 )
-            })
-            .unwrap_or_default();
-        let (badge, x) = match n.stroke_color {
-            Some(color) => (
-                format!(r##"<rect x="12" y="12" width="10" height="10" fill="#{color:06x}"/>"##),
-                29,
-            ),
-            None => (String::new(), 12),
+            }
+            FrameBackground::None => String::new(),
         };
-        format!(
-            r#"{wash}{frame}{badge}<text x="{x}" y="22" text-anchor="start" data-detail="system">{text}</text>"#
-        )
+        let label_raw = n.label.lines().next().unwrap_or("");
+        let title_w = svg_title_width(n, label_raw);
+        let reflow_svg = |x: f32, center_y: f32| -> String {
+            if fs.reflow == FrameReflow::None || fs.title == FrameTitleStyle::Hidden {
+                return String::new();
+            }
+            let label = reflow_label(fs.reflow).unwrap_or("");
+            let key = reflow_key(fs.reflow);
+            let pw = label.chars().count() as f32 * 5.6 + 12.0;
+            let ph = 16.0;
+            let py = center_y - ph / 2.0;
+            let tx = x + pw / 2.0;
+            let ty = py + 11.5;
+            format!(
+                r##"<g data-detail="service" data-reflow="{key}"><rect x="{x:.1}" y="{py:.1}" width="{pw:.1}" height="{ph}" rx="8" fill="#e2e8f0" fill-opacity="0.65" stroke="#94a3b8" stroke-width="0.8"/><text x="{tx:.1}" y="{ty:.1}" text-anchor="middle" font-size="10" fill="#475569">{label}</text></g>"##
+            )
+        };
+        let badge_dot = |y: f32| match n.stroke_color {
+            Some(color) => {
+                format!(r##"<rect x="12" y="{y}" width="10" height="10" fill="#{color:06x}"/>"##)
+            }
+            None => String::new(),
+        };
+        let title = match fs.title {
+            FrameTitleStyle::Inline => {
+                let title_x = if n.stroke_color.is_some() { 29.0 } else { 12.0 };
+                let badge = badge_dot(12.0);
+                let tag = reflow_svg(title_x + title_w + 8.0, 17.0);
+                format!(
+                    r#"{badge}<text x="{}" y="22" text-anchor="start" data-detail="system">{text}</text>{tag}"#,
+                    title_x as i32
+                )
+            }
+            FrameTitleStyle::Banner => {
+                let band_fill = match n.stroke_color.or(n.fill_color) {
+                    Some(color) => format!(
+                        r##"<path d="M9 1H{}Q{} 1 {} 9V36H1V9Q1 1 9 1Z" fill="#{color:06x}" fill-opacity="0.15"/>"##,
+                        w - 9.,
+                        w - 1.,
+                        w - 1.
+                    ),
+                    None => format!(
+                        r##"<path d="M9 1H{}Q{} 1 {} 9V36H1V9Q1 1 9 1Z" fill="#e2e8f0" fill-opacity="0.65"/>"##,
+                        w - 9.,
+                        w - 1.,
+                        w - 1.
+                    ),
+                };
+                let divider = format!(
+                    r##"<line x1="1" y1="36" x2="{}" y2="36" stroke="#{stroke:06x}" stroke-width="1" stroke-opacity="0.45"/>"##,
+                    w - 1.
+                );
+                let title_x = if n.stroke_color.is_some() { 29.0 } else { 12.0 };
+                let badge = badge_dot(12.0);
+                let tag = reflow_svg(title_x + title_w + 8.0, 18.0);
+                format!(
+                    r#"{band_fill}{divider}{badge}<text x="{}" y="23" text-anchor="start" data-detail="system">{text}</text>{tag}"#,
+                    title_x as i32
+                )
+            }
+            FrameTitleStyle::Pill => {
+                let has_dot = n.stroke_color.is_some();
+                let text_x = if has_dot { 36.0 } else { 22.0 };
+                let tag_w = if fs.reflow != FrameReflow::None {
+                    let len = reflow_label(fs.reflow).unwrap_or("").chars().count();
+                    len as f32 * 5.6 + 12.0
+                } else {
+                    0.0
+                };
+                let tag_gap = if tag_w > 0.0 { 6.0 } else { 0.0 };
+                let pill_w = (text_x - 10.0) + title_w + tag_gap + tag_w + 12.0;
+                let dot = if let Some(color) = n.stroke_color {
+                    format!(
+                        r##"<rect x="22" y="14" width="8" height="8" rx="2" fill="#{color:06x}"/>"##
+                    )
+                } else {
+                    String::new()
+                };
+                let tag = reflow_svg(text_x + title_w + tag_gap, 18.0);
+                format!(
+                    r##"<rect x="10" y="6" width="{pill_w:.1}" height="24" rx="12" fill="#ffffff" stroke="#{stroke:06x}" stroke-width="1.2"/>{dot}<text x="{:.1}" y="22" text-anchor="middle" data-detail="system">{text}</text>{tag}"##,
+                    text_x + title_w / 2.0
+                )
+            }
+            FrameTitleStyle::Hidden => String::new(),
+        };
+        format!("{bg}{frame}{title}")
     } else if k == "text" {
         let ink = n.fill_color.unwrap_or(0x263752);
         let lines = notes::lines(n);
@@ -861,4 +1099,195 @@ pub(crate) fn fragment_with_counts(
         String::new()
     };
     format!(r#"<g transform="translate({x} {y})"{font}>{content}{pin}{lock}</g>"#)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        FramePaintTint, blend_hex, fragment, fragment_with_counts, frame_outline_svg,
+        frame_paint_tint, reflow_label,
+    };
+    use crate::spaces::architecture::{formats::card, stencils::Library};
+    use gpui_flow::{FlowNode, FrameBackground, FrameReflow, FrameStyle, FrameTitleStyle};
+
+    fn boundary(style: FrameStyle) -> FlowNode {
+        card("frame", "Storefront", "Boundary")
+            .size(360., 240.)
+            .frame_style(style)
+    }
+
+    #[test]
+    fn frame_paint_tint_matches_gpui_background_modes() {
+        assert_eq!(
+            frame_paint_tint(FrameBackground::Tinted, None, None),
+            FramePaintTint::Neutral
+        );
+        assert_eq!(
+            frame_paint_tint(FrameBackground::Tinted, Some(0x226698), None),
+            FramePaintTint::Fill(0x226698)
+        );
+        assert_eq!(
+            frame_paint_tint(FrameBackground::Tinted, None, Some(0x147565)),
+            FramePaintTint::Stroke(0x147565)
+        );
+        assert_eq!(
+            frame_paint_tint(FrameBackground::Solid, Some(0x226698), Some(0x147565)),
+            FramePaintTint::Solid
+        );
+        assert_eq!(
+            frame_paint_tint(FrameBackground::None, Some(0x226698), Some(0x147565)),
+            FramePaintTint::None
+        );
+        assert_eq!(blend_hex(0xffffff, 0x226698, 0.18), 0xd7e3ec);
+        assert_eq!(reflow_label(FrameReflow::Row), Some("Row"));
+        assert_eq!(reflow_label(FrameReflow::Column), Some("Col"));
+        assert_eq!(reflow_label(FrameReflow::Grid), Some("Grid"));
+        assert_eq!(reflow_label(FrameReflow::None), None);
+        assert!(frame_outline_svg(200., 100., 0x147565, true).contains("stroke-dasharray"));
+        assert!(!frame_outline_svg(200., 100., 0x147565, false).contains("stroke-dasharray"));
+        assert!(frame_outline_svg(200., 100., 0x147565, false).contains(r#"rx="8""#));
+        assert!(frame_outline_svg(200., 100., 0x147565, false).contains(r#"stroke-width="1.5""#));
+    }
+
+    #[test]
+    fn svg_frame_backgrounds_titles_and_reflow_badges_cover_all_styles() {
+        let lib = Library::new();
+        let default = fragment(&boundary(FrameStyle::default()), &lib);
+        assert!(default.contains(r##"<rect x="1" y="1" width="358" height="238" rx="8" fill="#f8fafc" fill-opacity="0.55"/>"##));
+        assert!(default.contains(
+            r#"<text x="12" y="22" text-anchor="start" data-detail="system">Storefront</text>"#
+        ));
+        assert!(!default.contains("data-reflow"));
+
+        let mut tinted = boundary(FrameStyle::default());
+        tinted.fill_color = Some(0x226698);
+        tinted.stroke_color = Some(0x147565);
+        let tinted_svg = fragment(&tinted, &lib);
+        assert!(tinted_svg.contains(r##"fill="#226698" fill-opacity="0.14"/"##));
+        assert!(tinted_svg.contains(r##"stroke="#147565" stroke-width="1.5"/"##));
+        assert!(
+            tinted_svg.contains(r##"<rect x="12" y="12" width="10" height="10" fill="#147565"/>"##)
+        );
+        assert!(tinted_svg.contains(r#"<text x="29" y="22""#));
+
+        let mut solid = boundary(FrameStyle {
+            background: FrameBackground::Solid,
+            ..Default::default()
+        });
+        solid.fill_color = Some(0x226698);
+        let solid_svg = fragment(&solid, &lib);
+        assert!(solid_svg.contains(r##"fill="#d7e3ec"/"##));
+        assert!(!solid_svg.contains(r##"fill="#ffffff"/"##));
+        let mut solid_default = boundary(FrameStyle {
+            background: FrameBackground::Solid,
+            ..Default::default()
+        });
+        solid_default.fill_color = None;
+        assert!(fragment(&solid_default, &lib).contains(r##"fill="#ffffff"/"##));
+
+        let mut none = boundary(FrameStyle {
+            background: FrameBackground::None,
+            ..Default::default()
+        });
+        none.fill_color = Some(0x226698);
+        none.stroke_color = Some(0x147565);
+        let none_svg = fragment(&none, &lib);
+        assert!(!none_svg.contains("fill-opacity"));
+        assert!(!none_svg.contains(r##"fill="#226698""##));
+        assert!(none_svg.contains(r##"fill="none" stroke="#147565""##));
+
+        let mut nested = boundary(FrameStyle::default());
+        nested.parent_id = Some("outer".into());
+        assert!(fragment(&nested, &lib).contains(r#"stroke-dasharray="8 5""#));
+        nested.frame_style.background = FrameBackground::Solid;
+        assert!(!fragment(&nested, &lib).contains("stroke-dasharray"));
+    }
+
+    #[test]
+    fn svg_frame_banner_pill_hidden_and_reflow_badges_render() {
+        let lib = Library::new();
+        let mut banner = boundary(FrameStyle {
+            title: FrameTitleStyle::Banner,
+            background: FrameBackground::None,
+            ..Default::default()
+        });
+        banner.stroke_color = Some(0x147565);
+        let banner_svg = fragment(&banner, &lib);
+        assert!(banner_svg.contains(r##"fill="#147565" fill-opacity="0.15"/"##));
+        assert!(banner_svg.contains(r#"<line x1="1" y1="36""#));
+        assert!(
+            banner_svg
+                .contains(r#"y="23" text-anchor="start" data-detail="system">Storefront</text>"#)
+        );
+
+        let pill = boundary(FrameStyle {
+            title: FrameTitleStyle::Pill,
+            background: FrameBackground::None,
+            ..Default::default()
+        });
+        let pill_svg = fragment(&pill, &lib);
+        assert!(pill_svg.contains(r#"<rect x="10" y="6""#));
+        assert!(pill_svg.contains(r##"height="24" rx="12" fill="#ffffff""##));
+        assert!(pill_svg.contains(r#"stroke-width="1.2"/"#));
+        assert!(
+            pill_svg
+                .contains(r#"y="22" text-anchor="middle" data-detail="system">Storefront</text>"#)
+        );
+
+        let mut hidden = boundary(FrameStyle {
+            title: FrameTitleStyle::Hidden,
+            background: FrameBackground::None,
+            reflow: FrameReflow::Row,
+            ..Default::default()
+        });
+        hidden.pinned = true;
+        hidden.locked = true;
+        let hidden_svg = fragment(&hidden, &lib);
+        assert!(!hidden_svg.contains("Storefront"));
+        assert!(!hidden_svg.contains(r#"data-detail="system""#));
+        assert!(!hidden_svg.contains("data-reflow"));
+        assert!(hidden_svg.contains(r#"data-lock="1""#));
+        assert!(hidden_svg.contains(r#"data-pin="1""#));
+
+        for (reflow, title, key, label) in [
+            (FrameReflow::Row, FrameTitleStyle::Inline, "row", "Row"),
+            (
+                FrameReflow::Column,
+                FrameTitleStyle::Banner,
+                "column",
+                "Col",
+            ),
+            (FrameReflow::Grid, FrameTitleStyle::Pill, "grid", "Grid"),
+        ] {
+            let node = boundary(FrameStyle {
+                title,
+                reflow,
+                background: FrameBackground::None,
+                ..Default::default()
+            });
+            let svg = fragment(&node, &lib);
+            assert!(svg.contains(r#"<g data-detail="service" data-reflow=""#));
+            assert!(svg.contains(&format!(r#"data-reflow="{key}""#)));
+            assert!(svg.contains(&format!(r#">{label}</text>"#)));
+        }
+    }
+
+    #[test]
+    fn collapsed_svg_honours_frame_fill_alongside_stroke_and_counts() {
+        let lib = Library::new();
+        let mut node = card("group", "Storefront", "Boundary")
+            .size(
+                gpui_flow::COLLAPSED_BOUNDARY_WIDTH,
+                gpui_flow::COLLAPSED_BOUNDARY_HEIGHT,
+            )
+            .stroke_color(0x147565);
+        node.fill_color = Some(0x226698);
+        node.collapsed = true;
+        let svg = fragment_with_counts(&node, &lib, 2, 1);
+        assert!(svg.contains(r##"fill="#226698" fill-opacity="0.10"/"##));
+        assert!(svg.contains("2 items"));
+        assert!(svg.contains("1 link"));
+        node.frame_style.background = FrameBackground::None;
+        assert!(!fragment_with_counts(&node, &lib, 2, 1).contains(r##"fill="#226698""##));
+    }
 }
