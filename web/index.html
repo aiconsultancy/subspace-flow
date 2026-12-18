@@ -186,6 +186,28 @@
         >E
       </button>
     </div>
+    <nav id="breadcrumbs-bar" hidden aria-label="Page navigation">
+      <button
+        type="button"
+        id="nav-back"
+        disabled
+        title="Back (⌘[)"
+        aria-label="Previous page"
+      >
+        ←
+      </button>
+      <button
+        type="button"
+        id="nav-forward"
+        disabled
+        title="Forward (⌘])"
+        aria-label="Next page"
+      >
+        →
+      </button>
+      <span class="crumb-sep" aria-hidden="true"></span>
+      <ol id="breadcrumbs-list"></ol>
+    </nav>
     <div id="edge-cue" hidden aria-hidden="true"></div>
     <button
       id="exit-focus"
@@ -230,6 +252,7 @@
     <div id="edge-labels" hidden></div>
     <div id="trunks" hidden></div>
     <div id="ports" hidden></div>
+    <div id="link-badges" hidden></div>
     <div id="endpoints" hidden>
       <span data-endpoint="source" title="Drag to change the source"></span>
       <span data-endpoint="target" title="Drag to change the target"></span>
@@ -328,6 +351,16 @@
         title="Edit named ports"
       >
         Ports
+      </button>
+      <button
+        type="button"
+        id="link-page-toggle"
+        hidden
+        aria-expanded="false"
+        aria-controls="link-page-popover"
+        title="Link to page"
+      >
+        Link
       </button>
       <div id="frame-controls" hidden>
         <button
@@ -470,6 +503,22 @@
           <button type="button" id="ports-cancel-edit" hidden>Cancel</button>
         </div>
       </form>
+    </section>
+    <section
+      id="link-page-popover"
+      hidden
+      role="dialog"
+      aria-label="Link to page"
+    >
+      <div class="link-page-header">
+        <span id="link-page-title">Link to page</span>
+        <button type="button" id="link-page-close" aria-label="Close">×</button>
+      </div>
+      <div id="link-page-list" role="listbox"></div>
+      <div class="link-page-footer">
+        <button type="button" id="link-page-create">+ New linked page</button>
+        <button type="button" id="link-page-open" hidden>Open page ↗</button>
+      </div>
     </section>
     <div id="minimap-wrap" hidden>
       <button
@@ -660,6 +709,47 @@
         <span class="detail-prefix">Auto · </span
         ><span id="detail-label">Detail</span>
       </button>
+    </div>
+    <div id="pages-wrap" hidden>
+      <button
+        type="button"
+        id="pages-btn"
+        aria-haspopup="dialog"
+        aria-expanded="false"
+        aria-controls="pages-menu"
+        title="Pages"
+      >
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path
+            d="M4 2.5h5.5L13 6v7.5H4zM9.5 2.5V6H13"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.4"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <span class="pages-label">Pages</span>
+        <span id="pages-count">1</span>
+      </button>
+      <section id="pages-menu" hidden role="dialog" aria-label="Pages">
+        <div class="pages-head">
+          <strong>Pages</strong>
+          <span id="pages-total"></span>
+        </div>
+        <div id="pages-list" role="list"></div>
+        <form id="pages-form">
+          <input
+            id="pages-input"
+            type="text"
+            maxlength="64"
+            placeholder="New page name…"
+            autocomplete="off"
+            aria-label="Page name"
+          />
+          <button type="submit" id="pages-submit">Add</button>
+          <button type="button" id="pages-cancel" hidden>Cancel</button>
+        </form>
+      </section>
     </div>
     <div id="views-wrap" hidden>
       <button

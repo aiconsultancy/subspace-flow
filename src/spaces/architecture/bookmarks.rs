@@ -46,6 +46,54 @@ impl Architecture {
         let mut hud = div().absolute().inset_0();
 
         if !self.focus {
+            let page_count = self.doc_pages.len();
+            let pages_open = self.pages_open;
+            let pages_hover = if pages_open {
+                t.button_on
+            } else {
+                t.button_hover
+            };
+            let pages_icon = if pages_open { t.fg_strong } else { t.muted };
+            let pages_label = if page_count > 1 {
+                format!("Pages · {page_count}")
+            } else {
+                "Pages".to_owned()
+            };
+            let pages_pill = h_flex()
+                .id("draw-pages")
+                .role(Role::Button)
+                .aria_label("Pages · link boards together")
+                .occlude()
+                .h(px(32.))
+                .px(px(10.))
+                .items_center()
+                .gap(px(6.))
+                .flex_shrink_0()
+                .rounded_lg()
+                .border_1()
+                .border_color(t.line)
+                .bg(if pages_open { t.button_on } else { t.surface })
+                .shadow_md()
+                .cursor_pointer()
+                .hover(move |el| el.bg(pages_hover))
+                .tooltip(move |w, cx| Tooltip::new("Pages · link boards together").build(w, cx))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.toggle_pages(w, cx)))
+                .child(
+                    Icon::new(IconName::FileText)
+                        .size(px(13.))
+                        .text_color(pages_icon),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.fg_strong)
+                        .child(pages_label),
+                );
             let label = if count > 0 {
                 format!("Views · {count}")
             } else {
@@ -274,6 +322,7 @@ impl Architecture {
                     .absolute()
                     .bottom(px(16.))
                     .left(px(154.))
+                    .child(pages_pill)
                     .child(views)
                     .child(layers)
                     .child(layout)
@@ -519,6 +568,9 @@ impl Architecture {
         if let Some(layout) = self.layout_popover(cx) {
             hud = hud.child(layout);
         }
+        if let Some(pages) = self.pages_popover(cx) {
+            hud = hud.child(pages);
+        }
         Some(hud.into_any_element())
     }
 
@@ -532,6 +584,8 @@ impl Architecture {
         }
         self.views_open = true;
         self.renaming_bookmark = None;
+        self.pages_open = false;
+        self.renaming_page = None;
         self.slash = None;
         self.bookmark_input
             .update(cx, |input, cx| input.set_value("", w, cx));

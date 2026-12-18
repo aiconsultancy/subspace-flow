@@ -144,7 +144,7 @@ mod tests {
         let source = Drawing::snapshot(&state, &Library::new()).encode().unwrap();
         let original = format!("{source}\n");
         std::fs::write(&path, original).unwrap();
-        let Opened::Json(_, _, opened) = open_path(&path, false).unwrap() else {
+        let Opened::Json(_, opened) = open_path(&path, false).unwrap() else {
             panic!("expected JSON")
         };
         let saved = write(path.clone(), Some(&opened), source.as_bytes()).unwrap();
@@ -494,6 +494,114 @@ mod tests {
         assert!(session.is_dirty_with_nodes(&state, None));
         assert!(session.dirty);
     }
+
+    #[test]
+    fn multi_page_session_tracks_inactive_pages_names_order_and_active_edits() {
+        use crate::spaces::architecture::formats::{
+            self, DEFAULT_PAGE_ID, DEFAULT_PAGE_NAME, DrawingPage,
+        };
+        let lib = Library::new();
+        let live = FlowState::new(vec![card("a", "Overview node", "rectangle")], vec![]);
+        let page2_state = FlowState::new(vec![card("b", "Details node", "diamond")], vec![]);
+        let base_pages = vec![
+            DrawingPage {
+                id: DEFAULT_PAGE_ID.to_owned(),
+                name: DEFAULT_PAGE_NAME.to_owned(),
+                graph: formats::document(&live),
+            },
+            DrawingPage {
+                id: "page-2".to_owned(),
+                name: "Details".to_owned(),
+                graph: formats::document(&page2_state),
+            },
+        ];
+        let drawing = Drawing::snapshot_pages(&live, &lib, &base_pages, DEFAULT_PAGE_ID);
+        let saved_pages = drawing.pages.clone();
+        let mut session = Session::default();
+        let file = || File {
+            path: "Pages review.json".into(),
+            revision: "saved".into(),
+        };
+        session.saved_with_pages(
+            file(),
+            drawing.graph,
+            drawing.pages,
+            DEFAULT_PAGE_ID.to_owned(),
+        );
+        session.refresh_with_nodes(&live, None, &saved_pages, DEFAULT_PAGE_ID);
+        assert!(!session.dirty);
+        assert_eq!(session.saved_active_page, DEFAULT_PAGE_ID);
+        assert_eq!(session.saved_pages.len(), 2);
+
+        let page2_state = FlowState::new(
+            saved_pages[1].graph.nodes.clone(),
+            saved_pages[1].graph.edges.clone(),
+        );
+        session.refresh_with_nodes(&page2_state, None, &saved_pages, "page-2");
+        assert!(!session.dirty);
+
+        let mut edited = FlowState::new(
+            saved_pages[1].graph.nodes.clone(),
+            saved_pages[1].graph.edges.clone(),
+        );
+        edited.nodes[0].label = "Changed active".into();
+        session.refresh_with_nodes(&edited, None, &saved_pages, "page-2");
+        assert!(session.dirty);
+
+        let mut changed = saved_pages.clone();
+        changed[1].graph.nodes[0].label = "Changed inactive".into();
+        session.refresh_with_nodes(&live, None, &changed, DEFAULT_PAGE_ID);
+        assert!(session.dirty);
+
+        let mut changed = saved_pages.clone();
+        changed[1].name = "Renamed".into();
+        session.refresh_with_nodes(&live, None, &changed, DEFAULT_PAGE_ID);
+        assert!(session.dirty);
+
+        session.refresh_with_nodes(&live, None, &saved_pages, DEFAULT_PAGE_ID);
+        assert!(!session.dirty);
+
+        let mut added = saved_pages.clone();
+        added.push(DrawingPage {
+            id: "page-3".to_owned(),
+            name: "New page".to_owned(),
+            graph: formats::empty_page_document(),
+        });
+        session.refresh_with_nodes(&live, None, &added, DEFAULT_PAGE_ID);
+        assert!(session.dirty);
+
+        let mut reordered = saved_pages.clone();
+        reordered.swap(0, 1);
+        session.refresh_with_nodes(&live, None, &reordered, DEFAULT_PAGE_ID);
+        assert!(session.dirty);
+
+        session.refresh_with_nodes(&live, None, &saved_pages[..1], DEFAULT_PAGE_ID);
+        assert!(session.dirty);
+
+        let mut renamed_active = saved_pages.clone();
+        renamed_active[0].name = "Renamed overview".into();
+        session.refresh_with_nodes(&live, None, &renamed_active, DEFAULT_PAGE_ID);
+        assert!(session.dirty);
+
+        session.refresh_with_nodes(&live, None, &saved_pages, DEFAULT_PAGE_ID);
+        assert!(!session.dirty);
+    }
+
+    #[test]
+    fn fresh_untitled_session_starts_clean_with_default_overview_page() {
+        use crate::spaces::architecture::formats::{
+            self, DEFAULT_PAGE_ID, DEFAULT_PAGE_NAME, DrawingPage,
+        };
+        let empty = FlowState::new(vec![], vec![]);
+        let pages = vec![DrawingPage {
+            id: DEFAULT_PAGE_ID.to_owned(),
+            name: DEFAULT_PAGE_NAME.to_owned(),
+            graph: formats::empty_page_document(),
+        }];
+        let mut session = Session::default();
+        session.refresh_with_nodes(&empty, None, &pages, DEFAULT_PAGE_ID);
+        assert!(!session.dirty);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -502,7 +610,6 @@ pub(super) struct File {
     pub revision: String,
 }
 
-#[derive(Default)]
 pub(super) struct Session {
     current: Option<File>,
     saved_nodes: Vec<FlowNode>,
@@ -511,11 +618,106 @@ pub(super) struct Session {
     saved_bookmarks: Vec<gpui_flow::ViewportBookmark>,
     saved_expanded_trunks: Vec<String>,
     saved_layout_constraints: Vec<gpui_flow::LayoutConstraint>,
+    saved_pages: Vec<formats::DrawingPage>,
+    saved_active_page: String,
     pub(super) dirty: bool,
     pub(super) recovered: bool,
     saving: Option<u64>,
     pub error: Option<SharedString>,
     pub save_failed: bool,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            current: None,
+            saved_nodes: Vec::new(),
+            saved_edges: Vec::new(),
+            saved_paper: gpui_flow::Paper::default(),
+            saved_bookmarks: Vec::new(),
+            saved_expanded_trunks: Vec::new(),
+            saved_layout_constraints: Vec::new(),
+            saved_pages: vec![formats::DrawingPage {
+                id: formats::DEFAULT_PAGE_ID.to_owned(),
+                name: formats::DEFAULT_PAGE_NAME.to_owned(),
+                graph: formats::empty_page_document(),
+            }],
+            saved_active_page: formats::DEFAULT_PAGE_ID.to_owned(),
+            dirty: false,
+            recovered: false,
+            saving: None,
+            error: None,
+            save_failed: false,
+        }
+    }
+}
+
+fn normalize_pages(
+    graph: &document::Document,
+    pages: Vec<formats::DrawingPage>,
+    active_page: String,
+) -> (Vec<formats::DrawingPage>, String) {
+    if pages.is_empty() {
+        (
+            vec![formats::DrawingPage {
+                id: formats::DEFAULT_PAGE_ID.to_owned(),
+                name: formats::DEFAULT_PAGE_NAME.to_owned(),
+                graph: graph.clone(),
+            }],
+            formats::DEFAULT_PAGE_ID.to_owned(),
+        )
+    } else {
+        let active = if pages.iter().any(|page| page.id == active_page) {
+            active_page
+        } else {
+            pages[0].id.clone()
+        };
+        (pages, active)
+    }
+}
+
+fn nodes_match(saved: &[FlowNode], live: &[FlowNode]) -> bool {
+    saved.len() == live.len()
+        && saved.iter().zip(live).all(|(old, node)| {
+            if old.dimensions() != node.dimensions() {
+                return false;
+            }
+            let mut old = old.clone();
+            old.selected = node.selected;
+            old.dragging = node.dragging;
+            old.width = node.width;
+            old.height = node.height;
+            old.measured_width = node.measured_width;
+            old.measured_height = node.measured_height;
+            old == *node
+        })
+}
+
+fn edges_match(saved: &[FlowEdge], live: &[FlowEdge]) -> bool {
+    saved.len() == live.len()
+        && saved.iter().zip(live).all(|(old, edge)| {
+            let mut old = old.clone();
+            old.selected = edge.selected;
+            old == *edge
+        })
+}
+
+fn document_matches(live: &document::Document, saved: &document::Document) -> bool {
+    live.paper == saved.paper
+        && live.bookmarks == saved.bookmarks
+        && live.expanded_trunks == saved.expanded_trunks
+        && live.layout_constraints == saved.layout_constraints
+        && nodes_match(&saved.nodes, &live.nodes)
+        && edges_match(&saved.edges, &live.edges)
+}
+
+fn state_matches(state: &FlowState, nodes: &[FlowNode], saved: &document::Document) -> bool {
+    saved.paper.unwrap_or_default() == state.paper
+        && saved.bookmarks == state.bookmarks
+        && saved.expanded_trunks == state.expanded_trunks
+        && saved.layout_constraints == state.layout_constraints
+        && nodes_match(&saved.nodes, nodes)
+        && edges_match(&saved.edges, &state.edges)
 }
 
 impl Session {
@@ -527,54 +729,67 @@ impl Session {
         self.current.is_none() && self.saving.is_none()
     }
 
+    #[cfg(test)]
     pub(super) fn refresh(&mut self, state: &FlowState) {
-        self.refresh_with_nodes(state, None);
+        let active = if self.saved_active_page.is_empty() {
+            formats::DEFAULT_PAGE_ID.to_owned()
+        } else {
+            self.saved_active_page.clone()
+        };
+        let pages = vec![formats::DrawingPage {
+            id: active.clone(),
+            name: formats::DEFAULT_PAGE_NAME.to_owned(),
+            graph: formats::document(state),
+        }];
+        self.refresh_with_nodes(state, None, &pages, &active);
     }
 
     pub(super) fn refresh_with_nodes(
         &mut self,
         state: &FlowState,
         preview_baseline: Option<&[gpui_flow::FlowNode]>,
+        pages: &[formats::DrawingPage],
+        active_page: &str,
     ) {
         let nodes = preview_baseline.unwrap_or(&state.nodes);
         // Selection, layout measurements and camera navigation are transient
         // and do not constitute a drawing edit. Layer order is explicit state.
-        self.dirty = self.recovered
-            || self.saved_paper != state.paper
-            || self.saved_bookmarks != state.bookmarks
-            || self.saved_expanded_trunks != state.expanded_trunks
-            || self.saved_layout_constraints != state.layout_constraints
-            || self.saved_nodes.len() != nodes.len()
-            || self.saved_edges.len() != state.edges.len()
-            || self.saved_nodes.iter_mut().zip(nodes).any(|(old, n)| {
-                old.selected = n.selected;
-                old.dragging = n.dragging;
-                // JSON materialises measured sizes as explicit dimensions.
-                if old.dimensions() != n.dimensions() {
-                    return true;
+        let saved_active = self.saved_pages.iter().find(|page| page.id == active_page);
+        let mut pages_dirty = self.saved_pages.len() != pages.len() || saved_active.is_none();
+        if !pages_dirty {
+            for (page, saved) in pages.iter().zip(&self.saved_pages) {
+                if page.id != saved.id || page.name != saved.name {
+                    pages_dirty = true;
+                    break;
                 }
-                old.width = n.width;
-                old.height = n.height;
-                old.measured_width = n.measured_width;
-                old.measured_height = n.measured_height;
-                old != n
-            })
-            || self
-                .saved_edges
-                .iter_mut()
-                .zip(&state.edges)
-                .any(|(old, e)| {
-                    old.selected = e.selected;
-                    old != e
-                });
+                if page.id != active_page && !document_matches(&page.graph, &saved.graph) {
+                    pages_dirty = true;
+                    break;
+                }
+            }
+        }
+        let active_dirty =
+            saved_active.is_some_and(|saved| !state_matches(state, nodes, &saved.graph));
+        self.dirty = self.recovered || pages_dirty || active_dirty;
     }
 
+    #[cfg(test)]
     pub(super) fn is_dirty_with_nodes(
         &mut self,
         state: &FlowState,
         preview_baseline: Option<&[gpui_flow::FlowNode]>,
     ) -> bool {
-        self.refresh_with_nodes(state, preview_baseline);
+        let active = if self.saved_active_page.is_empty() {
+            formats::DEFAULT_PAGE_ID.to_owned()
+        } else {
+            self.saved_active_page.clone()
+        };
+        let pages = vec![formats::DrawingPage {
+            id: active.clone(),
+            name: formats::DEFAULT_PAGE_NAME.to_owned(),
+            graph: formats::document(state),
+        }];
+        self.refresh_with_nodes(state, preview_baseline, &pages, &active);
         self.dirty
     }
 
@@ -588,16 +803,39 @@ impl Session {
             .map_or_else(|| "Untitled".into(), |n| n.to_string_lossy().into_owned())
     }
 
+    fn reset_untitled(
+        &mut self,
+        graph: document::Document,
+        pages: Vec<formats::DrawingPage>,
+        active_page: String,
+    ) {
+        let (pages, active_page) = normalize_pages(&graph, pages, active_page);
+        self.saved_nodes = graph.nodes.clone();
+        self.saved_edges = graph.edges.clone();
+        self.saved_paper = graph.paper.unwrap_or_default();
+        self.saved_bookmarks = graph.bookmarks.clone();
+        self.saved_expanded_trunks = graph.expanded_trunks.clone();
+        self.saved_layout_constraints = graph.layout_constraints.clone();
+        self.saved_pages = pages;
+        self.saved_active_page = active_page;
+        self.dirty = false;
+    }
+
+    #[cfg(test)]
     fn saved(&mut self, file: File, graph: document::Document) {
+        self.saved_with_pages(file, graph, Vec::new(), String::new());
+    }
+
+    fn saved_with_pages(
+        &mut self,
+        file: File,
+        graph: document::Document,
+        pages: Vec<formats::DrawingPage>,
+        active_page: String,
+    ) {
+        self.reset_untitled(graph, pages, active_page);
         self.current = Some(file);
         self.recovered = false;
-        self.saved_nodes = graph.nodes;
-        self.saved_edges = graph.edges;
-        self.saved_paper = graph.paper.unwrap_or_default();
-        self.saved_bookmarks = graph.bookmarks;
-        self.saved_expanded_trunks = graph.expanded_trunks;
-        self.saved_layout_constraints = graph.layout_constraints;
-        self.dirty = false;
         self.error = None;
         self.save_failed = false;
     }
@@ -687,6 +925,20 @@ impl Architecture {
             .into_any_element()
     }
 
+    pub(super) fn refresh_dirty(&mut self, cx: &mut Context<Self>) {
+        let state = self.core.state.read(cx);
+        let preview = self
+            .layout_preview
+            .as_ref()
+            .map(|session| session.baseline_nodes.clone());
+        self.file.refresh_with_nodes(
+            state,
+            preview.as_deref(),
+            &self.doc_pages,
+            &self.active_page_id,
+        );
+    }
+
     pub(super) fn save_drawing(&mut self, save_as: bool, cx: &mut Context<Self>) {
         if self.file.saving.is_some() {
             return;
@@ -702,7 +954,12 @@ impl Architecture {
         {
             return;
         }
-        let drawing = formats::Drawing::snapshot(state, &self.library.borrow());
+        let drawing = formats::Drawing::snapshot_pages(
+            state,
+            &self.library.borrow(),
+            &self.doc_pages,
+            &self.active_page_id,
+        );
         let current = self.file.current.clone();
         let picker = (save_as || current.is_none()).then(|| {
             let dir = current
@@ -731,7 +988,7 @@ impl Architecture {
                     let Some(path) = path? else { return Ok(None) };
                     let json = drawing.encode()?;
                     let file = write(path, current.as_ref(), json.as_bytes())?;
-                    Ok::<_, String>(Some((file, drawing.graph)))
+                    Ok::<_, String>(Some((file, drawing)))
                 })
                 .await;
             _ = this.update(cx, |s, cx| {
@@ -740,10 +997,21 @@ impl Architecture {
                 }
                 s.file.saving = None;
                 match result {
-                    Ok(Some((file, graph))) => {
+                    Ok(Some((file, drawing))) => {
                         s.update_recent(recent::Change::Remember(file.path.clone()), cx);
-                        s.file.saved(file, graph);
-                        s.file.refresh(s.core.state.read(cx));
+                        let formats::Drawing {
+                            graph,
+                            pages,
+                            active_page,
+                            ..
+                        } = drawing;
+                        s.file.saved_with_pages(
+                            file,
+                            graph,
+                            pages,
+                            active_page.unwrap_or_default(),
+                        );
+                        s.refresh_dirty(cx);
                         s.queue_recovery(cx);
                     }
                     Ok(None) => {}
@@ -763,6 +1031,8 @@ impl Architecture {
         file: Option<File>,
         graph: document::Document,
         assets: Library,
+        pages: Vec<formats::DrawingPage>,
+        active_page: String,
         cx: &mut Context<Self>,
     ) {
         self.discard_layout_preview(cx);
@@ -776,11 +1046,36 @@ impl Architecture {
         self.views_open = false;
         self.renaming_bookmark = None;
         self.port_renaming = None;
+        self.pages_open = false;
+        self.renaming_page = None;
         self.clear_find_state(cx);
         self.clear_layers_state(cx);
         self.library.borrow_mut().extend(assets);
         self.filter(cx);
         self.file = Session::default();
+        let (doc_pages, active_page_id) = if pages.is_empty() {
+            (
+                vec![formats::DrawingPage {
+                    id: formats::DEFAULT_PAGE_ID.to_owned(),
+                    name: formats::DEFAULT_PAGE_NAME.to_owned(),
+                    graph: graph.clone(),
+                }],
+                formats::DEFAULT_PAGE_ID.to_owned(),
+            )
+        } else {
+            let active = if pages.iter().any(|page| page.id == active_page) {
+                active_page
+            } else {
+                pages[0].id.clone()
+            };
+            (pages, active)
+        };
+        self.doc_pages = doc_pages;
+        self.active_page_id = active_page_id.clone();
+        self.page_histories.clear();
+        self.nav_back.clear();
+        self.nav_forward.clear();
+        self.breadcrumbs = vec![active_page_id.clone()];
         let paper = graph.paper.unwrap_or_default();
         let bookmarks = graph.bookmarks;
         let expanded_trunks = graph.expanded_trunks;
@@ -793,21 +1088,22 @@ impl Architecture {
             st.set_expanded_trunks(expanded_trunks);
             st.set_layout_constraints(layout_constraints.clone());
         });
+        self.sync_active_page(cx);
         let st = self.core.state.read(cx);
-        let saved_trunks = st.expanded_trunks.clone();
-        let saved_constraints = st.layout_constraints.clone();
+        let active_graph = formats::document(st);
         if let Some(file) = file {
-            self.file.saved(
+            self.file.saved_with_pages(
                 file,
-                document::Document::new(st.nodes.clone(), st.edges.clone(), st.viewport)
-                    .with_paper(st.paper)
-                    .with_bookmarks(st.bookmarks.clone())
-                    .with_expanded_trunks(saved_trunks)
-                    .with_layout_constraints(saved_constraints),
+                active_graph,
+                self.doc_pages.clone(),
+                self.active_page_id.clone(),
             );
         } else {
-            self.file.saved_expanded_trunks = saved_trunks;
-            self.file.saved_layout_constraints = saved_constraints;
+            self.file.reset_untitled(
+                active_graph,
+                self.doc_pages.clone(),
+                self.active_page_id.clone(),
+            );
         }
         self.pending_source = Some(formats::source(st, false));
     }
@@ -825,7 +1121,7 @@ impl Architecture {
             self.discard_layout_preview(cx);
         }
         self.commit_label(cx);
-        self.file.refresh(self.core.state.read(cx));
+        self.refresh_dirty(cx);
         let proceed = move |s: &mut Self, cx: &mut Context<Self>| match destination {
             Destination::Picker => s.open(files::Source::Drawing, cx),
             Destination::Recent(path) => s.open(files::Source::Recent(path), cx),
@@ -835,6 +1131,8 @@ impl Architecture {
                     None,
                     document::Document::new(vec![], vec![], Default::default()),
                     Library::new(),
+                    Vec::new(),
+                    formats::DEFAULT_PAGE_ID.to_owned(),
                     cx,
                 );
             }

@@ -99,57 +99,169 @@ fn link(i: usize, from: &str, to: &str, label: &str) -> FlowEdge {
     edge
 }
 
+pub const DEFAULT_PAGE_ID: &str = "page-1";
+pub const DEFAULT_PAGE_NAME: &str = "Overview";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DrawingPage {
+    pub id: String,
+    pub name: String,
+    pub graph: Document,
+}
+
+pub struct DecodedDrawing {
+    pub graph: Document,
+    pub assets: Library,
+    pub pages: Vec<DrawingPage>,
+    pub active_page: String,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Drawing {
     pub graph: Document,
     pub assets: Vec<Asset>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<DrawingPage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_page: Option<String>,
+}
+
+pub fn document(state: &FlowState) -> Document {
+    Document::new(state.nodes.clone(), state.edges.clone(), state.viewport)
+        .with_paper(state.paper)
+        .with_bookmarks(state.bookmarks.clone())
+        .with_expanded_trunks(state.expanded_trunks.clone())
+        .with_layout_constraints(state.layout_constraints.clone())
+}
+
+pub fn empty_page_document() -> Document {
+    Document::new(vec![], vec![], Viewport::default())
+}
+
+fn embedded_assets<'a>(
+    graphs: impl IntoIterator<Item = &'a Document>,
+    lib: &Library,
+) -> Vec<Asset> {
+    let mut seen = HashSet::new();
+    graphs
+        .into_iter()
+        .flat_map(|graph| graph.nodes.iter())
+        .map(kind)
+        .filter(|k| seen.insert(*k))
+        .filter_map(|k| lib.get(k))
+        .map(|s| s.asset.clone())
+        .collect()
 }
 
 impl Drawing {
     pub fn snapshot(state: &FlowState, lib: &Library) -> Self {
-        let mut seen = HashSet::new();
-        let assets = state
-            .nodes
-            .iter()
-            .map(kind)
-            .filter(|k| seen.insert(*k))
-            .filter_map(|k| lib.get(k))
-            .map(|s| s.asset.clone())
-            .collect();
+        let graph = document(state);
+        let assets = embedded_assets(std::iter::once(&graph), lib);
         Self {
-            graph: Document::new(state.nodes.clone(), state.edges.clone(), state.viewport)
-                .with_paper(state.paper)
-                .with_bookmarks(state.bookmarks.clone())
-                .with_expanded_trunks(state.expanded_trunks.clone())
-                .with_layout_constraints(state.layout_constraints.clone()),
+            graph,
             assets,
+            pages: Vec::new(),
+            active_page: None,
+        }
+    }
+    pub fn snapshot_pages(
+        active_state: &FlowState,
+        lib: &Library,
+        pages: &[DrawingPage],
+        active_page_id: &str,
+    ) -> Self {
+        let active_graph = document(active_state);
+        let mut final_pages = pages.to_vec();
+        if final_pages.is_empty() {
+            final_pages.push(DrawingPage {
+                id: DEFAULT_PAGE_ID.to_owned(),
+                name: DEFAULT_PAGE_NAME.to_owned(),
+                graph: active_graph.clone(),
+            });
+        } else if let Some(page) = final_pages
+            .iter_mut()
+            .find(|page| page.id == active_page_id)
+        {
+            page.graph = active_graph.clone();
+        }
+        let assets = embedded_assets(final_pages.iter().map(|page| &page.graph), lib);
+        let single_default = final_pages.len() == 1
+            && final_pages[0].id == DEFAULT_PAGE_ID
+            && final_pages[0].name == DEFAULT_PAGE_NAME;
+        let (pages, active_page) = if single_default {
+            (Vec::new(), None)
+        } else {
+            (final_pages, Some(active_page_id.to_owned()))
+        };
+        Self {
+            graph: active_graph,
+            assets,
+            pages,
+            active_page,
         }
     }
     pub fn encode(&self) -> Result<String, String> {
         validate(&self.graph)?;
+        if !self.pages.is_empty() {
+            validate_pages(&self.pages, self.active_page.as_deref())?;
+        }
         let json = serde_json::to_string(self).map_err(|e| e.to_string())?;
         if json.len() > 24 * 1024 * 1024 {
             return Err("Document exceeds 24 MiB".into());
         }
         Ok(json)
     }
-    pub fn decode(bytes: &[u8]) -> Result<(Document, Library), String> {
+    pub fn decode_full(bytes: &[u8]) -> Result<DecodedDrawing, String> {
         let drawing: Self = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-        validate(&drawing.graph)?;
         let assets: Library = drawing
             .assets
             .into_iter()
             .map(stencils::load_asset)
             .collect::<Result<_, _>>()?;
-        if drawing
-            .graph
-            .nodes
-            .iter()
-            .any(|n| kind(n).starts_with("icon:") && !assets.contains_key(kind(n)))
-        {
+        let (graph, pages, active_page) = if drawing.pages.is_empty() {
+            validate(&drawing.graph)?;
+            let graph = drawing.graph;
+            let active_page = DEFAULT_PAGE_ID.to_owned();
+            let pages = vec![DrawingPage {
+                id: active_page.clone(),
+                name: DEFAULT_PAGE_NAME.to_owned(),
+                graph: graph.clone(),
+            }];
+            (graph, pages, active_page)
+        } else {
+            validate_pages(&drawing.pages, drawing.active_page.as_deref())?;
+            let pages = drawing.pages;
+            let active_page = drawing
+                .active_page
+                .clone()
+                .unwrap_or_else(|| pages[0].id.clone());
+            let graph = pages
+                .iter()
+                .find(|page| page.id == active_page)
+                .ok_or("Active page does not exist")?
+                .graph
+                .clone();
+            (graph, pages, active_page)
+        };
+        if pages.iter().any(|page| {
+            page.graph
+                .nodes
+                .iter()
+                .any(|n| kind(n).starts_with("icon:") && !assets.contains_key(kind(n)))
+        }) {
             return Err("Missing embedded shape".into());
         }
-        Ok((drawing.graph, assets))
+        Ok(DecodedDrawing {
+            graph,
+            assets,
+            pages,
+            active_page,
+        })
+    }
+    pub fn decode(bytes: &[u8]) -> Result<(Document, Library), String> {
+        let decoded = Self::decode_full(bytes)?;
+        Ok((decoded.graph, decoded.assets))
     }
 }
 
@@ -183,6 +295,46 @@ fn validate(graph: &Document) -> Result<(), String> {
                 return Err("Only boundaries can contain objects".into());
             }
             parent = p.parent_id.as_ref();
+        }
+    }
+    Ok(())
+}
+
+fn validate_pages(pages: &[DrawingPage], active_page: Option<&str>) -> Result<(), String> {
+    if pages.is_empty() || pages.len() > gpui_flow::MAX_PAGES {
+        return Err(format!(
+            "Drawings may have 1 to {} pages",
+            gpui_flow::MAX_PAGES
+        ));
+    }
+    let mut ids = HashSet::new();
+    for page in pages {
+        if !gpui_flow::is_valid_page_id(&page.id) {
+            return Err("Invalid page ID".into());
+        }
+        if !ids.insert(page.id.as_str()) {
+            return Err("Page IDs must be unique".into());
+        }
+        if !gpui_flow::is_valid_page_name(&page.name) {
+            return Err("Invalid page name".into());
+        }
+    }
+    if let Some(active) = active_page
+        && !ids.contains(active)
+    {
+        return Err("Active page does not exist".into());
+    }
+    for page in pages {
+        validate(&page.graph)?;
+        for node in &page.graph.nodes {
+            if let Some(target) = &node.link_page {
+                if target.as_ref() == page.id.as_str() {
+                    return Err("A page cannot link to itself".into());
+                }
+                if !ids.contains(target.as_ref()) {
+                    return Err("Linked page does not exist".into());
+                }
+            }
         }
     }
     Ok(())
@@ -538,4 +690,182 @@ pub fn source(state: &FlowState, c4: bool) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn custom_library() -> (Library, String) {
+        let raw = br##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect x="8" y="8" width="48" height="48" fill="#226698"/></svg>"##;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shape.svg");
+        std::fs::write(&path, raw).unwrap();
+        let lib = stencils::import(&path).unwrap();
+        let key = lib.first_key_value().unwrap().0.clone();
+        (lib, key)
+    }
+
+    #[test]
+    fn single_page_drawing_omits_pages_and_round_trips() {
+        let state = FlowState::new(vec![card("a", "Overview", "rectangle")], vec![]);
+        let lib = Library::new();
+        let bytes = Drawing::snapshot(&state, &lib).encode().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&bytes).unwrap();
+        assert!(value.get("pages").is_none());
+        assert!(value.get("active_page").is_none());
+
+        let decoded = Drawing::decode_full(bytes.as_bytes()).unwrap();
+        assert_eq!(decoded.pages.len(), 1);
+        assert_eq!(decoded.pages[0].id, DEFAULT_PAGE_ID);
+        assert_eq!(decoded.pages[0].name, DEFAULT_PAGE_NAME);
+        assert_eq!(decoded.active_page, DEFAULT_PAGE_ID);
+        assert_eq!(decoded.graph.nodes.len(), 1);
+
+        let pages = vec![DrawingPage {
+            id: DEFAULT_PAGE_ID.to_owned(),
+            name: DEFAULT_PAGE_NAME.to_owned(),
+            graph: empty_page_document(),
+        }];
+        let bytes = Drawing::snapshot_pages(&state, &lib, &pages, DEFAULT_PAGE_ID)
+            .encode()
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&bytes).unwrap();
+        assert!(value.get("pages").is_none());
+        assert!(value.get("active_page").is_none());
+        let decoded = Drawing::decode_full(bytes.as_bytes()).unwrap();
+        assert_eq!(decoded.graph.nodes.len(), 1);
+    }
+
+    #[test]
+    fn multi_page_drawing_round_trips_pages_assets_and_active_page() {
+        let (lib, icon_key) = custom_library();
+        let mut live = FlowState::new(vec![card("card", "Overview", "rectangle")], vec![]);
+        live.nodes[0].link_page = Some("page-2".into());
+        let second_graph = Document::new(
+            vec![card("icon", "Service", &icon_key)],
+            vec![],
+            Viewport::default(),
+        );
+        let stale_pages = vec![
+            DrawingPage {
+                id: DEFAULT_PAGE_ID.to_owned(),
+                name: DEFAULT_PAGE_NAME.to_owned(),
+                graph: empty_page_document(),
+            },
+            DrawingPage {
+                id: "page-2".to_owned(),
+                name: "Service map".to_owned(),
+                graph: second_graph,
+            },
+        ];
+        let drawing = Drawing::snapshot_pages(&live, &lib, &stale_pages, DEFAULT_PAGE_ID);
+        assert_eq!(drawing.pages.len(), 2);
+        assert_eq!(drawing.active_page.as_deref(), Some(DEFAULT_PAGE_ID));
+        assert_eq!(drawing.pages[0].graph.nodes.len(), 1);
+        assert_eq!(
+            drawing.pages[0].graph.nodes[0].link_page.as_deref(),
+            Some("page-2")
+        );
+        assert_eq!(drawing.assets.len(), 1);
+
+        let json = drawing.encode().unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["active_page"], json!(DEFAULT_PAGE_ID));
+        assert_eq!(value["pages"].as_array().unwrap().len(), 2);
+        assert_eq!(value["pages"][1]["name"], json!("Service map"));
+
+        let decoded = Drawing::decode_full(json.as_bytes()).unwrap();
+        assert_eq!(decoded.active_page, DEFAULT_PAGE_ID);
+        assert_eq!(decoded.pages.len(), drawing.pages.len());
+        for (decoded_page, page) in decoded.pages.iter().zip(&drawing.pages) {
+            assert_eq!(decoded_page.id, page.id);
+            assert_eq!(decoded_page.name, page.name);
+            assert_eq!(decoded_page.graph.nodes.len(), page.graph.nodes.len());
+        }
+        assert_eq!(decoded.graph, decoded.pages[0].graph);
+        assert_eq!(
+            decoded.pages[0].graph.nodes[0].link_page.as_deref(),
+            Some("page-2")
+        );
+        assert!(decoded.assets.contains_key(&icon_key));
+
+        value["active_page"] = json!("page-2");
+        let switched = serde_json::to_string(&value).unwrap();
+        let decoded = Drawing::decode_full(switched.as_bytes()).unwrap();
+        assert_eq!(decoded.active_page, "page-2");
+        assert_eq!(decoded.graph, decoded.pages[1].graph);
+        assert_eq!(decoded.graph.nodes[0].id.as_ref(), "icon");
+    }
+
+    #[test]
+    fn multi_page_drawing_validates_ids_names_links_and_active_page() {
+        let base = || DrawingPage {
+            id: DEFAULT_PAGE_ID.to_owned(),
+            name: DEFAULT_PAGE_NAME.to_owned(),
+            graph: empty_page_document(),
+        };
+        let other = || DrawingPage {
+            id: "page-2".to_owned(),
+            name: "Details".to_owned(),
+            graph: empty_page_document(),
+        };
+        let encode = |pages: Vec<DrawingPage>, active: Option<&str>| {
+            Drawing {
+                graph: pages
+                    .first()
+                    .map(|page| page.graph.clone())
+                    .unwrap_or_else(empty_page_document),
+                assets: vec![],
+                pages,
+                active_page: active.map(str::to_owned),
+            }
+            .encode()
+        };
+
+        let mut duplicate = other();
+        duplicate.name = "Second".to_owned();
+        assert!(encode(vec![other(), duplicate], Some("page-2")).is_err());
+        let mut bad_id = other();
+        bad_id.id = "bad id".to_owned();
+        assert!(encode(vec![base(), bad_id], None).is_err());
+        let mut bad_name = other();
+        bad_name.name = "  ".to_owned();
+        assert!(encode(vec![base(), bad_name], None).is_err());
+
+        let mut self_link = base();
+        self_link.graph.nodes = vec![card("a", "A", "rectangle").link_page(DEFAULT_PAGE_ID)];
+        assert!(
+            encode(vec![self_link, other()], Some(DEFAULT_PAGE_ID))
+                .unwrap_err()
+                .contains("itself")
+        );
+
+        let mut dangling = base();
+        dangling.graph.nodes = vec![card("a", "A", "rectangle").link_page("page-9")];
+        assert!(
+            encode(vec![dangling, other()], Some(DEFAULT_PAGE_ID))
+                .unwrap_err()
+                .contains("Linked page")
+        );
+
+        let mut linked = vec![base(), other()];
+        linked[0].graph.nodes = vec![card("a", "A", "rectangle").link_page("page-2")];
+        assert!(
+            encode(linked.clone(), Some("page-9"))
+                .unwrap_err()
+                .contains("Active page")
+        );
+        assert!(encode(linked, Some("page-2")).is_ok());
+
+        let many: Vec<_> = (0..=gpui_flow::MAX_PAGES)
+            .map(|index| DrawingPage {
+                id: format!("page-{}", index + 1),
+                name: format!("Page {}", index + 1),
+                graph: empty_page_document(),
+            })
+            .collect();
+        assert!(encode(many, Some("page-1")).is_err());
+    }
 }

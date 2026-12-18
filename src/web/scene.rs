@@ -94,6 +94,35 @@ pub fn highlight(diagram: &mut Diagram, id: &str) -> Option<Value> {
     Some(json!({"id":id,"center":center,"endpoints":endpoints,"labels":labels,"svg":svg}))
 }
 
+pub(crate) fn link_editable(n: &gpui_flow::FlowNode) -> bool {
+    !n.locked && !n.hidden && !n.user_hidden && n.stroke_points.is_empty()
+}
+
+pub fn pages_json(diagram: &Diagram) -> Value {
+    Value::Array(
+        diagram
+            .pages
+            .iter()
+            .map(|page| {
+                let node_count = if page.id == diagram.active_page {
+                    diagram.state.nodes.len()
+                } else {
+                    page.graph.nodes.len()
+                };
+                json!({"id":page.id,"name":page.name,"nodeCount":node_count})
+            })
+            .collect(),
+    )
+}
+
+fn page_names(diagram: &Diagram) -> std::collections::HashMap<String, String> {
+    diagram
+        .pages
+        .iter()
+        .map(|page| (page.id.clone(), page.name.clone()))
+        .collect()
+}
+
 pub(crate) fn ports_editable(n: &gpui_flow::FlowNode) -> bool {
     !n.locked
         && !n.hidden
@@ -129,7 +158,11 @@ pub(crate) fn boundary_resize_json(n: &gpui_flow::FlowNode) -> Option<Value> {
 
 pub fn describe(diagram: &Diagram, name: &str) -> Value {
     let state = &diagram.state;
+    let names = page_names(diagram);
     let mut graph = diagram.describe(name);
+    graph["pages"] = pages_json(diagram);
+    graph["activePage"] = json!(diagram.active_page);
+    graph["maxPages"] = json!(gpui_flow::MAX_PAGES);
     if diagram.board == Board::Architecture {
         graph["shapeCycle"] = json!(CYCLE);
         graph["semanticZoom"] = json!({
@@ -206,6 +239,8 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
         node["locked"] = json!(n.locked);
         node["pinned"] = json!(n.pinned);
         node["portsEditable"] = json!(ports_editable(n));
+        node["linkPage"] = json!(n.link_page);
+        node["linkEditable"] = json!(link_editable(n));
         if node.get("asset").is_some()
             || (diagram.board != Board::Architecture
                 && n.hidden
@@ -237,9 +272,15 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
                     node["collapsed"] = json!(n.collapsed);
                     node["childCount"] = json!(child_count);
                     node["proxyCount"] = json!(proxy_count);
-                    paint::fragment_with_counts(n, &diagram.assets, child_count, proxy_count)
+                    paint::fragment_with_pages(
+                        n,
+                        &diagram.assets,
+                        child_count,
+                        proxy_count,
+                        Some(&names),
+                    )
                 } else {
-                    paint::fragment(n, &diagram.assets)
+                    paint::fragment_with_pages(n, &diagram.assets, 0, 0, Some(&names))
                 }
             }
             Board::Mindmap => mindmap::render::node_svg_fragment(n, state, false),
@@ -273,15 +314,16 @@ pub fn ink_piece(diagram: &Diagram, n: &gpui_flow::FlowNode) -> Value {
 }
 
 pub fn symbols(diagram: &Diagram, indices: &[usize]) -> Value {
+    let names = page_names(diagram);
     let mut result = serde_json::Map::new();
     for &i in indices {
         let n = &diagram.state.nodes[i];
         let fragment = if kind(n) == "Boundary" {
             let child_count = diagram.state.boundary_descendant_count(n.id.as_str());
             let proxy_count = diagram.state.boundary_proxy_edge_count(n.id.as_str());
-            paint::fragment_with_counts(n, &diagram.assets, child_count, proxy_count)
+            paint::fragment_with_pages(n, &diagram.assets, child_count, proxy_count, Some(&names))
         } else {
-            paint::fragment(n, &diagram.assets)
+            paint::fragment_with_pages(n, &diagram.assets, 0, 0, Some(&names))
         };
         result.insert(n.id.to_string(), json!(symbol(n, fragment)));
     }
@@ -300,6 +342,8 @@ pub fn visibility(diagram: &Diagram) -> Value {
             "collapsed": n.collapsed,
             "z": n.z_index,
             "parent": n.parent_id,
+            "linkPage": n.link_page,
+            "linkEditable": link_editable(n),
         });
         if kind(n) == "Boundary" {
             info["childCount"] = json!(state.boundary_descendant_count(n.id.as_str()));

@@ -17,6 +17,28 @@ const portsLayer = $("ports"),
   portsNodeTitle = $("ports-node-title"),
   portsNodeName = $("ports-node-name"),
   portsClose = $("ports-close");
+const breadcrumbsBar = $("breadcrumbs-bar"),
+  breadcrumbsList = $("breadcrumbs-list"),
+  navBack = $("nav-back"),
+  navForward = $("nav-forward");
+const linkBadgesLayer = $("link-badges");
+const linkPageToggle = $("link-page-toggle"),
+  linkPagePopover = $("link-page-popover"),
+  linkPageTitle = $("link-page-title"),
+  linkPageList = $("link-page-list"),
+  linkPageClose = $("link-page-close"),
+  linkPageCreate = $("link-page-create"),
+  linkPageOpen = $("link-page-open");
+const pagesWrap = $("pages-wrap"),
+  pagesBtn = $("pages-btn"),
+  pagesMenu = $("pages-menu"),
+  pagesCount = $("pages-count"),
+  pagesTotal = $("pages-total"),
+  pagesList = $("pages-list"),
+  pagesForm = $("pages-form"),
+  pagesInput = $("pages-input"),
+  pagesSubmit = $("pages-submit"),
+  pagesCancel = $("pages-cancel");
 const buttons = new Map();
 const selection = new Set();
 let selectionOrder = [];
@@ -97,6 +119,7 @@ function syncFocusChrome() {
   const hasTools = Boolean(graph?.shapes);
   $("tools").hidden = !hasTools || (focus.on && !focus.revealed);
   $("edge-cue").hidden = !(focus.on && !focus.revealed && hasTools);
+  renderBreadcrumbs();
   renderMinimap();
 }
 function setFocus(on) {
@@ -105,6 +128,9 @@ function setFocus(on) {
     if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
     setPaperMenu(false);
     setViewsMenu(false);
+    setPagesMenu(false);
+    setLinkPagePopover(false);
+    setPortsPopover(false);
     closeSlash(false);
     setLayersPanel(false);
   }
@@ -301,9 +327,18 @@ let graph,
 let snapPortTarget = null,
   blockedPortTarget = null;
 const portPins = new Map();
+const linkBadgeButtons = new Map();
 let portsPopoverOpen = false,
   portsPopoverNodeId = null,
   portEditState = { editing: null, role: "Source", side: "Right" };
+let pageNav = { back: [], forward: [], breadcrumbs: [] };
+const pageViewports = new Map();
+let pagesOpen = false;
+let renamingPageId = null;
+let linkPagePopoverOpen = false,
+  linkPagePopoverNodeId = null;
+let pageBusy = false;
+let breadcrumbsSignature = "";
 let zoom = 1,
   tx = 0,
   ty = 0;
@@ -440,6 +475,10 @@ function setPaperMenu(open) {
   paperOpen = open;
   paperMenu.hidden = !paperOpen;
   $("paper").setAttribute("aria-expanded", String(paperOpen));
+  if (open) {
+    if (pagesOpen) setPagesMenu(false);
+    if (linkPagePopoverOpen) setLinkPagePopover(false);
+  }
 }
 function syncPaperControls() {
   $("paper-wrap").hidden = !graph?.shapes;
@@ -490,6 +529,8 @@ function setViewsMenu(open) {
   if (viewsOpen) {
     if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
     setPaperMenu(false);
+    if (pagesOpen) setPagesMenu(false);
+    if (linkPagePopoverOpen) setLinkPagePopover(false);
     closeSlash(false);
     renamingBookmarkId = null;
     renderViews();
@@ -778,12 +819,12 @@ function defaultFrameResize() {
 function isReflowFrame(node) {
   return Boolean(
     node &&
-    node.kind === "Boundary" &&
-    !node.collapsed &&
-    !node.locked &&
-    !node.hidden &&
-    !node.userHidden &&
-    cloneFrame(node.frame).reflow !== "none",
+      node.kind === "Boundary" &&
+      !node.collapsed &&
+      !node.locked &&
+      !node.hidden &&
+      !node.userHidden &&
+      cloneFrame(node.frame).reflow !== "none",
   );
 }
 
@@ -793,6 +834,9 @@ function normalizeNode(n) {
   n.pinned = Boolean(n.pinned);
   n.z = Number.isFinite(Number(n.z)) ? Number(n.z) : 0;
   n.parent = n.parent ?? null;
+  n.linkPage =
+    typeof n.linkPage === "string" && n.linkPage.length ? n.linkPage : null;
+  n.linkEditable = Boolean(n.linkEditable);
   if (n.kind === "Boundary")
     n.frame = { ...defaultFrameStyle(), ...cloneFrame(n.frame) };
   return n;
@@ -1234,6 +1278,8 @@ function setLayersPanel(open, refocus = false) {
     if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
     setPaperMenu(false);
     setViewsMenu(false);
+    if (pagesOpen) setPagesMenu(false);
+    if (linkPagePopoverOpen) setLinkPagePopover(false);
     if (slashState) closeSlash(false);
   }
   layersState.open = next;
@@ -1660,9 +1706,9 @@ function renderLayers() {
 function isRegionNode(node) {
   return Boolean(
     node &&
-    !node.hidden &&
-    (node.kind === "Boundary" ||
-      graph.nodes.some((child) => !child.hidden && child.parent === node.id)),
+      !node.hidden &&
+      (node.kind === "Boundary" ||
+        graph.nodes.some((child) => !child.hidden && child.parent === node.id)),
   );
 }
 function resolvedEndpointId(nodeId) {
@@ -2358,7 +2404,24 @@ function boundaryChildCount(nodeId) {
   return count;
 }
 
+function stripLinkPageArtifacts(svgText) {
+  if (typeof svgText !== "string" || !svgText.includes("data-link-page"))
+    return svgText;
+  try {
+    const doc = new DOMParser().parseFromString(svgText, "image/svg+xml");
+    const root = doc?.documentElement;
+    if (!root || doc.querySelector("parsererror")) return svgText;
+    const artifacts = root.querySelectorAll("[data-link-page]");
+    if (!artifacts.length) return svgText;
+    for (const el of artifacts) el.remove();
+    return new XMLSerializer().serializeToString(root);
+  } catch {
+    return svgText;
+  }
+}
+
 function buildSymbolVariants(svgText, node) {
+  svgText = stripLinkPageArtifacts(svgText);
   const uri = image(svgText);
   const same = { detail: uri, service: uri, system: uri };
   let doc;
@@ -2709,6 +2772,13 @@ function applyVisibility(result) {
       node.handles = cloneHandles(info.handles);
     if (Object.hasOwn(info, "portsEditable"))
       node.portsEditable = Boolean(info.portsEditable);
+    if (Object.hasOwn(info, "linkPage"))
+      node.linkPage =
+        typeof info.linkPage === "string" && info.linkPage.length
+          ? info.linkPage
+          : null;
+    if (Object.hasOwn(info, "linkEditable"))
+      node.linkEditable = Boolean(info.linkEditable);
     if (typeof info.childCount === "number") node.childCount = info.childCount;
     if (typeof info.proxyCount === "number") node.proxyCount = info.proxyCount;
     normalizeNode(node);
@@ -2732,6 +2802,7 @@ function applyVisibility(result) {
   applySearchHighlight();
   renderPorts();
   syncPortsPopover();
+  syncLinkPagePopover();
   syncSearchAfterChange();
   return true;
 }
@@ -2911,6 +2982,8 @@ function snapshot(nodes) {
     frame: n.kind === "Boundary" ? cloneFrame(n.frame) : null,
     handles: cloneHandles(n.handles),
     portsEditable: Boolean(n.portsEditable),
+    linkPage: n.linkPage ?? null,
+    linkEditable: Boolean(n.linkEditable),
   }));
 }
 
@@ -2954,6 +3027,8 @@ function baselinePreview() {
       ...(item.frame ? { frame: cloneFrame(item.frame) } : {}),
       handles: cloneHandles(item.handles),
       portsEditable: Boolean(item.portsEditable),
+      linkPage: item.linkPage ?? null,
+      linkEditable: Boolean(item.linkEditable),
     };
     bounds[n.id] = {
       x: n.x,
@@ -3125,6 +3200,7 @@ function renderPorts() {
     for (const pin of portPins.values()) pin.remove();
     portPins.clear();
     portsLayer.hidden = true;
+    renderLinkBadges();
     return;
   }
   const desired = new Map();
@@ -3187,15 +3263,15 @@ function renderPorts() {
     const connecting = nodeIsConnecting(node.id);
     const snapMatch = Boolean(
       snapPortTarget &&
-      snapPortTarget.nodeId === node.id &&
-      snapPortTarget.portId === portId &&
-      (snapPortTarget.role == null || snapPortTarget.role === role),
+        snapPortTarget.nodeId === node.id &&
+        snapPortTarget.portId === portId &&
+        (snapPortTarget.role == null || snapPortTarget.role === role),
     );
     const blockedMatch = Boolean(
       blockedPortTarget &&
-      blockedPortTarget.nodeId === node.id &&
-      blockedPortTarget.portId === portId &&
-      (blockedPortTarget.role == null || blockedPortTarget.role === role),
+        blockedPortTarget.nodeId === node.id &&
+        blockedPortTarget.portId === portId &&
+        (blockedPortTarget.role == null || blockedPortTarget.role === role),
     );
     pin.classList.toggle("selected", selected);
     pin.classList.toggle("connecting", connecting);
@@ -3224,6 +3300,106 @@ function renderPorts() {
     );
   }
   portsLayer.hidden = desired.size === 0;
+  renderLinkBadges();
+}
+
+function renderLinkBadges() {
+  if (!linkBadgesLayer) return;
+  if (!graph?.nodes) {
+    for (const button of linkBadgeButtons.values()) button.remove();
+    linkBadgeButtons.clear();
+    linkBadgesLayer.hidden = true;
+    return;
+  }
+  const pagesById = new Map((graph.pages ?? []).map((page) => [page.id, page]));
+  const byId = new Map(graph.nodes.map((node) => [node.id, node]));
+  const desired = new Map();
+  for (const n of graph.nodes) {
+    if (!n || n.hidden || n.userHidden || !n.linkPage) continue;
+    if (outermostCollapsedProxy(n, byId)) continue;
+    const page = pagesById.get(n.linkPage);
+    if (!page) continue;
+    desired.set(n.id, { node: n, page });
+  }
+  for (const [id, button] of [...linkBadgeButtons]) {
+    if (!desired.has(id)) {
+      button.remove();
+      linkBadgeButtons.delete(id);
+    }
+  }
+  const searching = Boolean(searchHighlight?.active);
+  const isolated = searching ? null : activeIsolation();
+  for (const [id, { node, page }] of desired) {
+    let button = linkBadgeButtons.get(id);
+    if (!button) {
+      button = document.createElement("button");
+      button.type = "button";
+      button.className = "page-link-badge";
+      button.dataset.nodeId = id;
+      const arrow = document.createElement("span");
+      arrow.className = "page-link-arrow";
+      arrow.setAttribute("aria-hidden", "true");
+      arrow.textContent = "↗";
+      const name = document.createElement("span");
+      name.className = "page-link-name";
+      button.append(arrow, name);
+      button.addEventListener("pointerdown", (e) => e.stopPropagation());
+      button.addEventListener("click", (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        const target = button._pageId;
+        if (target) drillToPage(target);
+      });
+      linkBadgeButtons.set(id, button);
+    }
+    if (button.parentNode !== linkBadgesLayer) linkBadgesLayer.append(button);
+    button._pageId = page.id;
+    button.dataset.pageId = page.id;
+    const nameEl = button.querySelector(".page-link-name");
+    if (nameEl && nameEl.textContent !== page.name)
+      nameEl.textContent = page.name;
+    const label = firstLine(node.label) || node.id;
+    button.title = `Open linked page: ${page.name}`;
+    button.setAttribute(
+      "aria-label",
+      `Open linked page ${page.name} from ${label}`,
+    );
+    button.classList.toggle(
+      "search-dim",
+      searching &&
+        node.id !== searchHighlight.activeNodeId &&
+        !searchHighlight.matchedNodeIds.has(node.id),
+    );
+    button.classList.toggle(
+      "search-match",
+      searching &&
+        node.id !== searchHighlight.activeNodeId &&
+        searchHighlight.matchedNodeIds.has(node.id),
+    );
+    button.classList.toggle(
+      "search-active",
+      searching && node.id === searchHighlight.activeNodeId,
+    );
+    button.classList.toggle(
+      "iso-dim",
+      Boolean(isolated && !isolated.ids.has(node.id)),
+    );
+    if (node.kind === "Boundary" && !node.collapsed) {
+      const rightOffset = 34 + (node.locked ? 22 : 0) + (node.pinned ? 22 : 0);
+      button.style.left = `${tx + (node.x + node.width) * zoom - rightOffset}px`;
+      button.style.top = `${ty + node.y * zoom + 7}px`;
+      button.style.transform = "translate(-100%, 0)";
+    } else if (node.kind === "Boundary") {
+      button.style.left = `${tx + (node.x + node.width) * zoom - 8}px`;
+      button.style.top = `${ty + (node.y + node.height) * zoom - 7}px`;
+      button.style.transform = "translate(-100%, -100%)";
+    } else {
+      button.style.left = `${tx + (node.x + node.width) * zoom - 6}px`;
+      button.style.top = `${ty + (node.y + node.height) * zoom - 4}px`;
+      button.style.transform = "translate(-100%, -100%)";
+    }
+  }
+  linkBadgesLayer.hidden = desired.size === 0;
 }
 
 function selectedPortsNode() {
@@ -3415,6 +3591,8 @@ function setPortsPopover(open, refocus = false) {
     setPaperMenu(false);
     setViewsMenu(false);
     if (layoutOpen || layoutPreview || layoutPending) setLayoutMenu(false);
+    if (pagesOpen) setPagesMenu(false);
+    if (linkPagePopoverOpen) setLinkPagePopover(false);
     closeSlash(false);
     portsPopoverOpen = true;
     portsPopoverNodeId = node.id;
@@ -3435,6 +3613,876 @@ function setPortsPopover(open, refocus = false) {
     canvas.focus({ preventScroll: true });
   } else {
     controls();
+  }
+}
+
+function normalizePages(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((page) => page && page.id != null)
+    .map((page) => ({
+      id: String(page.id),
+      name: String(page.name ?? "Page"),
+      nodeCount: Number.isFinite(Number(page.nodeCount))
+        ? Number(page.nodeCount)
+        : 0,
+    }));
+}
+
+function pageById(id) {
+  if (!id) return null;
+  return (graph?.pages ?? []).find((page) => page.id === id) ?? null;
+}
+
+function defaultNameFromNode(node) {
+  if (!node) return "New page";
+  const line = firstLine(node.label).trim();
+  const fallback = (nodeTitle(node) || "").trim();
+  return (line || fallback || "New page").slice(0, 64);
+}
+
+function normalizePageNav() {
+  const pages = graph?.pages ?? [];
+  const valid = new Set(pages.map((page) => page.id));
+  const cleanEntry = (entry) => {
+    const pageId =
+      entry && typeof entry === "object" ? entry.pageId : (entry ?? null);
+    const crumbs = (
+      entry && typeof entry === "object" && Array.isArray(entry.breadcrumbs)
+        ? entry.breadcrumbs
+        : []
+    ).filter((id) => valid.has(id));
+    return { pageId, breadcrumbs: crumbs };
+  };
+  pageNav.back = (pageNav.back ?? [])
+    .map(cleanEntry)
+    .filter((entry) => valid.has(entry.pageId));
+  pageNav.forward = (pageNav.forward ?? [])
+    .map(cleanEntry)
+    .filter((entry) => valid.has(entry.pageId));
+  let crumbs = (pageNav.breadcrumbs ?? []).filter((id) => valid.has(id));
+  const active = graph?.activePage;
+  if (active && valid.has(active)) {
+    const index = crumbs.indexOf(active);
+    crumbs = index >= 0 ? crumbs.slice(0, index + 1) : [...crumbs, active];
+  } else {
+    crumbs = [];
+  }
+  pageNav.breadcrumbs = crumbs;
+  for (const entry of [...pageNav.back, ...pageNav.forward]) {
+    if (!valid.has(entry.pageId)) continue;
+    const index = entry.breadcrumbs.indexOf(entry.pageId);
+    if (index >= 0) entry.breadcrumbs = entry.breadcrumbs.slice(0, index + 1);
+    else entry.breadcrumbs = [...entry.breadcrumbs, entry.pageId];
+  }
+}
+
+function renderBreadcrumbs() {
+  if (!breadcrumbsBar) return;
+  normalizePageNav();
+  const pages = graph?.pages ?? [];
+  const active = graph?.activePage ?? null;
+  const show =
+    graph?.board === "architecture" &&
+    !focus.on &&
+    (pages.length > 1 || pageNav.breadcrumbs.length > 1);
+  breadcrumbsBar.hidden = !show;
+  if (!show) {
+    if (breadcrumbsList.childElementCount) breadcrumbsList.replaceChildren();
+    breadcrumbsSignature = "";
+    navBack.disabled = true;
+    navForward.disabled = true;
+    return;
+  }
+  const locked =
+    saving || conflict || Boolean(drag) || Boolean(editor) || pageBusy;
+  navBack.disabled = pageNav.back.length === 0 || locked;
+  navForward.disabled = pageNav.forward.length === 0 || locked;
+  const crumbs = pageNav.breadcrumbs
+    .map((id, index) => ({ id, index, page: pageById(id) }))
+    .filter((item) => item.page);
+  const signature = JSON.stringify([
+    active,
+    crumbs.map((item) => [
+      item.id,
+      item.page.name,
+      item.index === pageNav.breadcrumbs.length - 1 && item.id === active,
+    ]),
+    pageNav.back.length,
+    pageNav.forward.length,
+    locked,
+  ]);
+  if (signature === breadcrumbsSignature && breadcrumbsList.childElementCount)
+    return;
+  breadcrumbsSignature = signature;
+  const fragment = document.createDocumentFragment();
+  crumbs.forEach(({ id, index, page }) => {
+    const li = document.createElement("li");
+    li.className = "crumb";
+    const current = index === pageNav.breadcrumbs.length - 1 && id === active;
+    if (current) {
+      li.classList.add("current");
+      const span = document.createElement("span");
+      span.className = "crumb-label";
+      span.textContent = page.name;
+      span.setAttribute("aria-current", "page");
+      li.append(span);
+    } else {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "crumb-link";
+      button.textContent = page.name;
+      button.title = "Go to " + page.name;
+      button.disabled = locked;
+      button.onclick = () => switchPageCrumb(index);
+      li.append(button);
+    }
+    fragment.append(li);
+  });
+  breadcrumbsList.replaceChildren(fragment);
+  breadcrumbsList.scrollLeft = breadcrumbsList.scrollWidth;
+}
+
+function pageActionMessage(action, result) {
+  const name = action?.name ? String(action.name) : "";
+  switch (action?.kind) {
+    case "switch": {
+      const page = pageById(result?.activePage ?? action.page_id);
+      return page ? "Opened " + page.name : "Opened page";
+    }
+    case "add":
+      return action.link_node
+        ? 'Created linked page "' + name + '"'
+        : 'Added page "' + name + '"';
+    case "rename":
+      return 'Renamed page to "' + name + '"';
+    case "reorder":
+      return "Reordered pages";
+    case "delete":
+      return "Deleted page";
+    default:
+      return "Pages updated";
+  }
+}
+
+async function runPageAction(action, navUpdate = null) {
+  if (!graph || saving || conflict || drag || editor || pageBusy) return null;
+  pageBusy = true;
+  saving = true;
+  pendingReflowFrames.clear();
+  pending?.abort();
+  generation++;
+  const busyMessage =
+    action?.kind === "switch"
+      ? "Opening page…"
+      : action?.kind === "add"
+        ? action.link_node
+          ? "Creating linked page…"
+          : "Adding page…"
+        : action?.kind === "rename"
+          ? "Renaming page…"
+          : action?.kind === "reorder"
+            ? "Reordering pages…"
+            : action?.kind === "delete"
+              ? "Deleting page…"
+              : "Updating pages…";
+  controls(busyMessage);
+  let result = null;
+  let message;
+  try {
+    result = await request("/api/diagram", "PATCH", {
+      ...changes(),
+      page_action: action,
+    });
+    graph.revision = result.revision;
+    if (Array.isArray(result.pages)) graph.pages = normalizePages(result.pages);
+    if (typeof result.activePage === "string")
+      graph.activePage = result.activePage;
+    if (result.scene) {
+      if (typeof navUpdate === "function") navUpdate(result);
+      saving = false;
+      pageBusy = false;
+      mountScene(result.scene, { restoreViewport: true });
+      message = pageActionMessage(action, result);
+    } else {
+      if (result.connections) {
+        graph.connections = result.connections;
+        connections(result.connections, result.highlight);
+      }
+      if (result.visibility) applyVisibility(result);
+      if (action?.kind === "delete") {
+        pageViewports.delete(action.page_id);
+        if (renamingPageId === action.page_id) renamingPageId = null;
+        for (const node of graph.nodes ?? []) {
+          if (node.linkPage && !pageById(node.linkPage)) node.linkPage = null;
+        }
+      }
+      normalizePageNav();
+      syncSavedBaselines(result);
+      renderPagesMenu();
+      renderBreadcrumbs();
+      renderLinkBadges();
+      syncLinkPagePopover();
+      message = pageActionMessage(action, result);
+    }
+  } catch (error) {
+    message = error.message;
+  } finally {
+    saving = false;
+    pageBusy = false;
+    controls(message);
+    syncSearchAfterChange();
+  }
+  return result;
+}
+
+function drillToPage(pageId) {
+  if (!graph || !pageId) return false;
+  if (pageId === graph.activePage) return false;
+  if (!pageById(pageId)) {
+    status("Linked page not found");
+    return false;
+  }
+  if (linkPagePopoverOpen) setLinkPagePopover(false, false);
+  if (pagesOpen) setPagesMenu(false, false);
+  const from = graph.activePage;
+  const prevCrumbs = [...pageNav.breadcrumbs];
+  const prevVp = { x: tx, y: ty, zoom };
+  return runPageAction({ kind: "switch", page_id: pageId }, () => {
+    if (from) {
+      pageNav.back.push({ pageId: from, breadcrumbs: prevCrumbs });
+      pageViewports.set(from, prevVp);
+    }
+    pageNav.forward = [];
+    const existing = pageNav.breadcrumbs.indexOf(pageId);
+    pageNav.breadcrumbs =
+      existing >= 0
+        ? pageNav.breadcrumbs.slice(0, existing + 1)
+        : [...pageNav.breadcrumbs, pageId];
+  });
+}
+
+function switchPageDirect(pageId) {
+  if (!graph || !pageId || pageId === graph.activePage) return false;
+  if (!pageById(pageId)) return false;
+  const from = graph.activePage;
+  const prevCrumbs = [...pageNav.breadcrumbs];
+  const prevVp = { x: tx, y: ty, zoom };
+  return runPageAction({ kind: "switch", page_id: pageId }, () => {
+    if (from && from !== pageId) {
+      pageNav.back.push({ pageId: from, breadcrumbs: prevCrumbs });
+      pageViewports.set(from, prevVp);
+    }
+    pageNav.forward = [];
+    pageNav.breadcrumbs = [pageId];
+  });
+}
+
+function switchPageCrumb(index) {
+  if (!graph) return false;
+  normalizePageNav();
+  const crumbs = [...pageNav.breadcrumbs];
+  if (index < 0 || index >= crumbs.length - 1) return false;
+  const pageId = crumbs[index];
+  if (!pageId || pageId === graph.activePage || !pageById(pageId)) return false;
+  const from = graph.activePage;
+  const prevVp = { x: tx, y: ty, zoom };
+  return runPageAction({ kind: "switch", page_id: pageId }, () => {
+    if (from) {
+      pageNav.back.push({ pageId: from, breadcrumbs: crumbs });
+      pageViewports.set(from, prevVp);
+    }
+    pageNav.forward = [];
+    pageNav.breadcrumbs = crumbs.slice(0, index + 1);
+  });
+}
+
+function navigateBack() {
+  if (!graph || saving || conflict || drag || editor || pageBusy) return false;
+  normalizePageNav();
+  while (pageNav.back.length) {
+    const entry = pageNav.back[pageNav.back.length - 1];
+    if (
+      entry?.pageId &&
+      entry.pageId !== graph.activePage &&
+      pageById(entry.pageId)
+    )
+      break;
+    pageNav.back.pop();
+  }
+  if (!pageNav.back.length) {
+    renderBreadcrumbs();
+    return false;
+  }
+  const entry = pageNav.back[pageNav.back.length - 1];
+  const from = graph.activePage;
+  const prevCrumbs = [...pageNav.breadcrumbs];
+  const prevVp = { x: tx, y: ty, zoom };
+  return runPageAction({ kind: "switch", page_id: entry.pageId }, () => {
+    pageNav.back.pop();
+    if (from) {
+      pageNav.forward.push({ pageId: from, breadcrumbs: prevCrumbs });
+      pageViewports.set(from, prevVp);
+    }
+    pageNav.breadcrumbs = [...(entry.breadcrumbs ?? [entry.pageId])];
+  });
+}
+
+function navigateForward() {
+  if (!graph || saving || conflict || drag || editor || pageBusy) return false;
+  normalizePageNav();
+  while (pageNav.forward.length) {
+    const entry = pageNav.forward[pageNav.forward.length - 1];
+    if (
+      entry?.pageId &&
+      entry.pageId !== graph.activePage &&
+      pageById(entry.pageId)
+    )
+      break;
+    pageNav.forward.pop();
+  }
+  if (!pageNav.forward.length) {
+    renderBreadcrumbs();
+    return false;
+  }
+  const entry = pageNav.forward[pageNav.forward.length - 1];
+  const from = graph.activePage;
+  const prevCrumbs = [...pageNav.breadcrumbs];
+  const prevVp = { x: tx, y: ty, zoom };
+  return runPageAction({ kind: "switch", page_id: entry.pageId }, () => {
+    pageNav.forward.pop();
+    if (from) {
+      pageNav.back.push({ pageId: from, breadcrumbs: prevCrumbs });
+      pageViewports.set(from, prevVp);
+    }
+    pageNav.breadcrumbs = [...(entry.breadcrumbs ?? [entry.pageId])];
+  });
+}
+
+function navigateUp() {
+  if (!graph || saving || conflict || drag || editor || pageBusy) return false;
+  normalizePageNav();
+  if (pageNav.breadcrumbs.length < 2) return false;
+  return switchPageCrumb(pageNav.breadcrumbs.length - 2);
+}
+
+function drillSelected() {
+  if (!graph || selection.size !== 1) return false;
+  const [node] = selection;
+  if (!node?.linkPage) return false;
+  return drillToPage(node.linkPage);
+}
+
+function selectedLinkNode() {
+  if (graph?.board !== "architecture" || selection.size !== 1) return null;
+  const [node] = selection;
+  if (!node || node.hidden || node.userHidden || node.locked) return null;
+  if (!node.linkEditable) return null;
+  return node;
+}
+
+function updateLinkPageToggle(node = selectedLinkNode()) {
+  if (!linkPageToggle) return;
+  const show =
+    Boolean(node) &&
+    !$("format").hidden &&
+    tool === "select" &&
+    !editor &&
+    !node.locked &&
+    !node.hidden;
+  linkPageToggle.hidden = !show;
+  if (!show) {
+    linkPageToggle.setAttribute("aria-expanded", "false");
+    return;
+  }
+  const page = node.linkPage ? pageById(node.linkPage) : null;
+  if (page) {
+    linkPageToggle.textContent = "↗ " + page.name;
+    linkPageToggle.setAttribute("aria-pressed", "true");
+    linkPageToggle.title = "Linked to " + page.name + " · click to change";
+  } else {
+    linkPageToggle.textContent = "Link";
+    linkPageToggle.setAttribute("aria-pressed", "false");
+    linkPageToggle.title = "Link to page";
+  }
+  linkPageToggle.setAttribute(
+    "aria-expanded",
+    String(linkPagePopoverOpen && linkPagePopoverNodeId === node.id),
+  );
+  linkPageToggle.disabled = saving || conflict || pageBusy;
+}
+
+function renderLinkPagePopover(node) {
+  if (!linkPagePopover || !linkPageList) return;
+  if (linkPageTitle) linkPageTitle.textContent = "Link to page";
+  const pages = graph?.pages ?? [];
+  const locked = saving || conflict || Boolean(drag) || pageBusy;
+  const current = node.linkPage ?? null;
+  const rows = [];
+  const makeOption = (pageId, label, meta) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "link-page-option";
+    button.setAttribute("role", "option");
+    button.dataset.pageId = pageId ?? "";
+    const selected = pageId === current;
+    button.setAttribute("aria-selected", String(selected));
+    button.disabled = locked;
+    const name = document.createElement("span");
+    name.className = "link-page-name";
+    name.textContent = label;
+    button.append(name);
+    if (meta) {
+      const metaEl = document.createElement("span");
+      metaEl.className = "link-page-meta";
+      metaEl.textContent = meta;
+      button.append(metaEl);
+    }
+    if (selected) {
+      const check = document.createElement("span");
+      check.className = "link-page-check";
+      check.textContent = "✓";
+      check.setAttribute("aria-hidden", "true");
+      button.append(check);
+    }
+    button.onclick = () => setNodeLinkPage(node, pageId);
+    return button;
+  };
+  rows.push(makeOption(null, "None", "Unlinked"));
+  for (const page of pages) {
+    if (page.id === graph?.activePage) continue;
+    const count = Number(page.nodeCount ?? 0);
+    rows.push(
+      makeOption(
+        page.id,
+        page.name,
+        count + (count === 1 ? " node" : " nodes"),
+      ),
+    );
+  }
+  linkPageList.replaceChildren(...rows);
+  const targetPage = current ? pageById(current) : null;
+  if (linkPageOpen) {
+    linkPageOpen.hidden = !targetPage;
+    linkPageOpen.disabled = locked;
+  }
+  if (linkPageCreate) {
+    const limit = pages.length >= (graph?.maxPages ?? 32);
+    linkPageCreate.disabled = locked || limit;
+    linkPageCreate.title = limit
+      ? "Page limit reached"
+      : "Create a new page linked from " + (firstLine(node.label) || node.id);
+  }
+}
+
+function syncLinkPagePopover() {
+  if (!linkPagePopover) return;
+  const node = selectedLinkNode();
+  const available =
+    Boolean(node) && !$("format").hidden && tool === "select" && !editor;
+  if (!available) {
+    if (linkPagePopoverOpen || !linkPagePopover.hidden) {
+      linkPagePopoverOpen = false;
+      linkPagePopoverNodeId = null;
+    }
+    linkPagePopover.hidden = true;
+    updateLinkPageToggle(null);
+    return;
+  }
+  if (linkPagePopoverOpen && linkPagePopoverNodeId !== node.id)
+    linkPagePopoverNodeId = node.id;
+  updateLinkPageToggle(node);
+  if (!linkPagePopoverOpen) {
+    linkPagePopover.hidden = true;
+    return;
+  }
+  linkPagePopover.hidden = false;
+  renderLinkPagePopover(node);
+}
+
+function setLinkPagePopover(open, refocus = false) {
+  const node = selectedLinkNode();
+  const next = Boolean(open && node && !saving && !conflict);
+  if (!next && !linkPagePopoverOpen) {
+    linkPagePopover.hidden = true;
+    updateLinkPageToggle(node);
+    return;
+  }
+  if (next) {
+    setPaperMenu(false);
+    setViewsMenu(false);
+    if (pagesOpen) setPagesMenu(false);
+    if (layoutOpen || layoutPreview || layoutPending) setLayoutMenu(false);
+    if (layersState.open) setLayersPanel(false);
+    closeSlash(false);
+    if (portsPopoverOpen) setPortsPopover(false);
+    linkPagePopoverOpen = true;
+    linkPagePopoverNodeId = node.id;
+  } else {
+    linkPagePopoverOpen = false;
+    linkPagePopoverNodeId = null;
+  }
+  linkPagePopover.hidden = !linkPagePopoverOpen;
+  updateLinkPageToggle(node);
+  if (linkPagePopoverOpen) {
+    renderLinkPagePopover(node);
+    controls();
+  } else {
+    controls();
+    if (refocus) canvas.focus({ preventScroll: true });
+  }
+}
+
+function setNodeLinkPage(node, pageId) {
+  if (!node || saving || conflict || drag || editor || pageBusy) return false;
+  if (!node.linkEditable || node.locked) return false;
+  const before = node.linkPage ?? null;
+  const after = pageId ?? null;
+  if (after && (after === graph?.activePage || !pageById(after))) return false;
+  if (before === after) return true;
+  node.linkPage = after;
+  undo.push({ linkPageEdit: { nodeId: node.id, before, after } });
+  redo.length = 0;
+  renderLinkBadges();
+  controls();
+  syncLinkPagePopover();
+  preview();
+  return true;
+}
+
+function createLinkedPageForNode(node) {
+  if (!graph || saving || conflict || drag || editor || pageBusy) return false;
+  if (!node || !node.linkEditable || node.locked) return false;
+  const pages = graph.pages ?? [];
+  if (pages.length >= (graph.maxPages ?? 32)) {
+    status("Page limit reached");
+    return false;
+  }
+  const name = defaultNameFromNode(node);
+  const from = graph.activePage;
+  const prevCrumbs = [...pageNav.breadcrumbs];
+  const prevVp = { x: tx, y: ty, zoom };
+  setLinkPagePopover(false, false);
+  return runPageAction(
+    { kind: "add", name, switch: true, link_node: node.id },
+    (result) => {
+      const newId = result.createdPageId ?? result.activePage;
+      if (from && newId) {
+        pageNav.back.push({ pageId: from, breadcrumbs: prevCrumbs });
+        pageViewports.set(from, prevVp);
+      }
+      pageNav.forward = [];
+      if (!newId) {
+        pageNav.breadcrumbs = prevCrumbs;
+        return;
+      }
+      pageNav.breadcrumbs = [...prevCrumbs.filter((id) => id !== newId), newId];
+    },
+  );
+}
+
+function renamePage(page, rawName) {
+  if (!graph || saving || conflict || drag || editor || pageBusy) return false;
+  if (!page) return false;
+  const name = String(rawName ?? "")
+    .trim()
+    .slice(0, 64);
+  if (!name) return false;
+  if (name === page.name) {
+    renamingPageId = null;
+    renderPagesMenu();
+    return false;
+  }
+  renamingPageId = null;
+  return runPageAction({ kind: "rename", page_id: page.id, name });
+}
+
+function reorderPage(index, delta) {
+  if (!graph || saving || conflict || drag || editor || pageBusy) return false;
+  const pages = graph.pages ?? [];
+  const target = index + delta;
+  if (
+    index < 0 ||
+    index >= pages.length ||
+    target < 0 ||
+    target >= pages.length
+  )
+    return false;
+  const order = pages.map((page) => page.id);
+  [order[index], order[target]] = [order[target], order[index]];
+  return runPageAction({ kind: "reorder", order });
+}
+
+function deletePage(page) {
+  if (!graph || saving || conflict || drag || editor || pageBusy) return false;
+  if (!page) return false;
+  const pages = graph.pages ?? [];
+  if (pages.length <= 1) return false;
+  if (!pages.some((item) => item.id === page.id)) return false;
+  const from = graph.activePage;
+  const prevCrumbs = [...pageNav.breadcrumbs];
+  const prevVp = { x: tx, y: ty, zoom };
+  const wasActive = page.id === from;
+  return runPageAction({ kind: "delete", page_id: page.id }, (result) => {
+    const newActive = result.activePage ?? result.scene?.activePage;
+    pageViewports.delete(page.id);
+    pageNav.back = pageNav.back.filter((entry) => entry.pageId !== page.id);
+    pageNav.forward = pageNav.forward.filter(
+      (entry) => entry.pageId !== page.id,
+    );
+    if (wasActive) {
+      pageNav.forward = [];
+      pageNav.breadcrumbs = newActive ? [newActive] : [];
+      if (from && newActive) pageViewports.set(from, prevVp);
+    } else {
+      pageNav.breadcrumbs = prevCrumbs.filter((id) => id !== page.id);
+      if (from) pageViewports.set(from, prevVp);
+    }
+  });
+}
+
+function addPageFromMenu(rawName) {
+  if (!graph || saving || conflict || drag || editor || pageBusy) return false;
+  const pages = graph.pages ?? [];
+  if (pages.length >= (graph.maxPages ?? 32)) {
+    status("Page limit reached");
+    return false;
+  }
+  const name = String(rawName ?? "")
+    .trim()
+    .slice(0, 64);
+  if (!name) {
+    status("Enter a page name");
+    pagesInput?.focus({ preventScroll: true });
+    return false;
+  }
+  const from = graph.activePage;
+  const prevCrumbs = [...pageNav.breadcrumbs];
+  const prevVp = { x: tx, y: ty, zoom };
+  if (pagesInput) pagesInput.value = "";
+  setPagesMenu(false, false);
+  return runPageAction({ kind: "add", name, switch: true }, (result) => {
+    const newId = result.createdPageId ?? result.activePage;
+    if (from && newId) {
+      pageNav.back.push({ pageId: from, breadcrumbs: prevCrumbs });
+      pageViewports.set(from, prevVp);
+    }
+    pageNav.forward = [];
+    pageNav.breadcrumbs = newId ? [newId] : prevCrumbs;
+    renamingPageId = null;
+  });
+}
+
+function renderPagesMenu() {
+  if (!pagesWrap) return;
+  const supported = Boolean(graph && graph.board === "architecture");
+  pagesWrap.hidden = !supported;
+  if (!supported) {
+    if (pagesOpen) {
+      pagesOpen = false;
+      pagesMenu.hidden = true;
+      pagesBtn.setAttribute("aria-expanded", "false");
+    } else {
+      pagesMenu.hidden = true;
+    }
+    pagesList.replaceChildren();
+    return;
+  }
+  const pages = graph.pages ?? [];
+  const active = graph.activePage;
+  const max = graph.maxPages ?? 32;
+  const locked = saving || conflict || Boolean(drag) || pageBusy;
+  const limit = pages.length >= max;
+  pagesCount.textContent = String(pages.length);
+  pagesTotal.textContent = pages.length + " / " + max;
+  pagesBtn.disabled = saving || conflict;
+  pagesInput.disabled = locked || limit;
+  pagesInput.placeholder = limit ? "Page limit reached" : "New page name…";
+  pagesSubmit.disabled = locked || limit;
+  if (renamingPageId && !pages.some((page) => page.id === renamingPageId))
+    renamingPageId = null;
+  pagesCancel.hidden = !renamingPageId;
+  pagesCancel.disabled = locked;
+  if (!pagesOpen) {
+    if (pagesList.childElementCount) pagesList.replaceChildren();
+    return;
+  }
+  const focusedRename = document.activeElement?.classList?.contains(
+    "page-rename-input",
+  )
+    ? document.activeElement
+    : null;
+  const fragment = document.createDocumentFragment();
+  pages.forEach((page, index) => {
+    const row = document.createElement("div");
+    row.className = "page-row" + (page.id === active ? " active" : "");
+    row.setAttribute("role", "listitem");
+    row.dataset.pageId = page.id;
+    if (page.id === active) row.setAttribute("aria-current", "page");
+    if (renamingPageId === page.id) {
+      const input = document.createElement("input");
+      input.className = "page-rename-input";
+      input.type = "text";
+      input.maxLength = 64;
+      input.value = page.name;
+      input.disabled = locked;
+      input.setAttribute("aria-label", "Rename page " + page.name);
+      const commit = () => renamePage(page, input.value);
+      input.onkeydown = (event) => {
+        event.stopPropagation();
+        if (event.key === "Enter") {
+          event.preventDefault();
+          commit();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          renamingPageId = null;
+          renderPagesMenu();
+        }
+      };
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.className = "page-act";
+      saveBtn.textContent = "Save";
+      saveBtn.title = "Save page name";
+      saveBtn.disabled = locked;
+      saveBtn.onclick = commit;
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "page-act";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.disabled = locked;
+      cancelBtn.onclick = () => {
+        renamingPageId = null;
+        renderPagesMenu();
+      };
+      row.append(input, saveBtn, cancelBtn);
+    } else {
+      const pick = document.createElement("button");
+      pick.type = "button";
+      pick.className = "page-pick";
+      pick.title =
+        page.id === active
+          ? page.name + " (current page)"
+          : "Switch to " + page.name;
+      pick.setAttribute(
+        "aria-label",
+        "Switch to page " +
+          page.name +
+          (page.id === active ? " (current)" : ""),
+      );
+      pick.disabled = locked;
+      const name = document.createElement("span");
+      name.className = "page-name";
+      name.textContent = page.name;
+      pick.append(name);
+      if (page.id === active) {
+        const badge = document.createElement("span");
+        badge.className = "page-badge";
+        badge.textContent = "Current";
+        pick.append(badge);
+      }
+      const count = document.createElement("span");
+      count.className = "page-count";
+      count.textContent = String(Number(page.nodeCount ?? 0));
+      count.title = Number(page.nodeCount ?? 0) + " nodes";
+      pick.append(count);
+      pick.onclick = () => {
+        if (page.id === active) {
+          setPagesMenu(false, true);
+          return;
+        }
+        setPagesMenu(false, false);
+        switchPageDirect(page.id);
+      };
+      const act = (label, title, disabled, handler) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "page-act";
+        button.textContent = label;
+        button.title = title;
+        button.setAttribute("aria-label", title);
+        button.disabled = disabled;
+        button.onclick = handler;
+        return button;
+      };
+      const up = act(
+        "↑",
+        "Move " + page.name + " up",
+        locked || index === 0,
+        () => reorderPage(index, -1),
+      );
+      const down = act(
+        "↓",
+        "Move " + page.name + " down",
+        locked || index === pages.length - 1,
+        () => reorderPage(index, 1),
+      );
+      const rename = act("✎", "Rename " + page.name, locked, () => {
+        renamingPageId = page.id;
+        renderPagesMenu();
+        const field = pagesList.querySelector(".page-rename-input");
+        if (field) {
+          field.focus({ preventScroll: true });
+          field.setSelectionRange(field.value.length, field.value.length);
+        }
+      });
+      const del = act(
+        "×",
+        "Delete " + page.name,
+        locked || pages.length <= 1,
+        () => deletePage(page),
+      );
+      row.append(pick, up, down, rename, del);
+    }
+    fragment.append(row);
+  });
+  if (!pages.length) {
+    const empty = document.createElement("div");
+    empty.className = "pages-empty";
+    empty.textContent = "No pages yet.";
+    fragment.append(empty);
+  }
+  pagesList.replaceChildren(fragment);
+  if (focusedRename) {
+    const field = pagesList.querySelector(".page-rename-input");
+    if (field) {
+      field.focus({ preventScroll: true });
+      const end = field.value.length;
+      field.setSelectionRange(end, end);
+    }
+  }
+}
+
+function setPagesMenu(open, refocus = false) {
+  const supported = Boolean(graph && graph.board === "architecture");
+  const next = Boolean(open && supported && !saving && !conflict);
+  if (!next && !pagesOpen) {
+    pagesMenu.hidden = true;
+    pagesBtn.setAttribute("aria-expanded", "false");
+    return;
+  }
+  if (next) {
+    setPaperMenu(false);
+    setViewsMenu(false);
+    if (layoutOpen || layoutPreview || layoutPending) setLayoutMenu(false);
+    if (layersState.open) setLayersPanel(false);
+    closeSlash(false);
+    if (portsPopoverOpen) setPortsPopover(false);
+    if (linkPagePopoverOpen) setLinkPagePopover(false);
+  }
+  pagesOpen = next;
+  pagesMenu.hidden = !pagesOpen;
+  pagesBtn.setAttribute("aria-expanded", String(pagesOpen));
+  if (pagesOpen) {
+    renamingPageId = null;
+    renderPagesMenu();
+    if (!pagesInput.disabled) pagesInput.focus({ preventScroll: true });
+  } else {
+    renamingPageId = null;
+    renderPagesMenu();
+    if (document.activeElement && pagesMenu.contains(document.activeElement))
+      document.activeElement.blur?.();
+    if (refocus && graph) canvas.focus({ preventScroll: true });
   }
 }
 
@@ -3653,7 +4701,8 @@ function changes() {
     z_indices = Object.create(null),
     parents = Object.create(null),
     frames = Object.create(null),
-    ports = Object.create(null);
+    ports = Object.create(null),
+    link_pages = Object.create(null);
   for (const {
     n,
     kind,
@@ -3670,6 +4719,7 @@ function changes() {
     parent,
     frame,
     handles,
+    linkPage,
   } of original) {
     if (!added.delete(n)) {
       remove_nodes.push(n.id);
@@ -3702,7 +4752,10 @@ function changes() {
     if (n.kind === "Boundary" && !sameFrame(n.frame, frame))
       frames[n.id] = cloneFrame(n.frame);
     if (!sameHandles(n.handles, handles)) ports[n.id] = cloneHandles(n.handles);
+    if ((n.linkPage ?? null) !== (linkPage ?? null))
+      link_pages[n.id] = n.linkPage ?? null;
   }
+  for (const n of added) if (n.linkPage) link_pages[n.id] = n.linkPage;
   const add_nodes = Array.from(added, nodeDraft);
   const removed = new Set(savedEdges.keys());
   const add_edges = [];
@@ -3779,7 +4832,7 @@ function changes() {
       ? Boolean(before.dashed)
       : Boolean(
           edge.inherit &&
-          graph.edges.find((e) => e.id === edge.inherit)?.dashed,
+            graph.edges.find((e) => e.id === edge.inherit)?.dashed,
         );
     const dashed = Boolean(edge.dashed);
     if (dashed !== baseDashed) dashes[id] = dashed;
@@ -3839,6 +4892,7 @@ function changes() {
     ...(Object.keys(z_indices).length ? { z_indices } : {}),
     ...(Object.keys(parents).length ? { parents } : {}),
     ...(Object.keys(frames).length ? { frames } : {}),
+    ...(Object.keys(link_pages).length ? { link_pages } : {}),
     positions,
     kinds,
     sizes,
@@ -4110,6 +5164,8 @@ function openSlash() {
   if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
   setPaperMenu(false);
   setViewsMenu(false);
+  if (pagesOpen) setPagesMenu(false);
+  if (linkPagePopoverOpen) setLinkPagePopover(false);
   if (tool !== "select") chooseTool("select");
   clearEdge();
   controls();
@@ -5799,6 +6855,8 @@ function setLayoutMenu(open) {
   if (graph?.board !== "architecture") return;
   setPaperMenu(false);
   setViewsMenu(false);
+  if (pagesOpen) setPagesMenu(false);
+  if (linkPagePopoverOpen) setLinkPagePopover(false);
   if (layersState.open) setLayersPanel(false);
   closeSlash(false);
   layoutOpen = true;
@@ -6616,8 +7674,18 @@ function showStyle() {
     !single.hidden &&
     Boolean(single.portsEditable);
   const portsOnly = formatVisible && !frameMode && !shapeMode && portsEligible;
+  const linkEligible =
+    graph?.board === "architecture" &&
+    formatVisible &&
+    Boolean(single) &&
+    !single.locked &&
+    !single.hidden &&
+    Boolean(single.linkEditable);
+  const linkOnly =
+    formatVisible && !frameMode && !shapeMode && !portsEligible && linkEligible;
   $("format").classList.toggle("frame-mode", frameMode);
   $("format").classList.toggle("ports-only", portsOnly);
+  $("format").classList.toggle("link-only", linkOnly);
   $("frame-controls").hidden = !frameMode;
   if (frameMode) {
     portsToggle.hidden = true;
@@ -6640,6 +7708,17 @@ function showStyle() {
     $("brush").hidden = true;
     syncFrameControls();
     updatePortsToggle(n);
+    return;
+  }
+  if (linkOnly) {
+    styleToggle.hidden = true;
+    row.hidden = true;
+    $("presets").hidden = true;
+    $("copy").hidden = true;
+    $("paste").hidden = true;
+    $("brush").hidden = true;
+    syncFrameControls();
+    updatePortsToggle(null);
     return;
   }
   $("copy").hidden = false;
@@ -7845,6 +8924,8 @@ function openSearch() {
   if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
   setPaperMenu(false);
   setViewsMenu(false);
+  if (pagesOpen) setPagesMenu(false);
+  if (linkPagePopoverOpen) setLinkPagePopover(false);
   if (slashState) closeSlash(false);
   searchState.open = true;
   const bar = $("search-bar");
@@ -7908,17 +8989,30 @@ function controls(message) {
     !selectedShape.locked &&
     !selectedShape.hidden &&
     Boolean(selectedShape.portsEditable);
+  const linkSelected =
+    graph?.board === "architecture" &&
+    selection.size === 1 &&
+    Boolean(selectedShape) &&
+    !selectedShape.locked &&
+    !selectedShape.hidden &&
+    Boolean(selectedShape.linkEditable);
   $("format").hidden =
     !!editor ||
     !!drag?.probe ||
-    (!selectedShape?.appearance && !frameSelected && !portsSelected) ||
+    (!selectedShape?.appearance &&
+      !frameSelected &&
+      !portsSelected &&
+      !linkSelected) ||
     lockedSelected ||
     tool !== "select";
   showStyle();
   showGrips();
   syncPortsPopover();
+  syncLinkPagePopover();
   syncPaperControls();
   renderViews();
+  renderPagesMenu();
+  renderBreadcrumbs();
   renderMinimap();
   renderLayers();
   for (const button of document.querySelectorAll(
@@ -8269,6 +9363,21 @@ function restore(from, to) {
     syncSearchAfterChange();
     return;
   }
+  if (group.linkPageEdit) {
+    clearEdge();
+    const edit = group.linkPageEdit;
+    const goingBack = from === undo;
+    const node = graph.nodes.find((item) => item.id === edit.nodeId);
+    if (node)
+      node.linkPage = goingBack ? (edit.before ?? null) : (edit.after ?? null);
+    to.push(group);
+    renderLinkBadges();
+    syncLinkPagePopover();
+    controls();
+    preview();
+    syncSearchAfterChange();
+    return;
+  }
   if (group.layers) {
     clearEdge();
     const goingBack = from === undo;
@@ -8458,6 +9567,22 @@ function restore(from, to) {
   syncSearchAfterChange();
 }
 
+function syncSavedBaselines(result) {
+  original = snapshot(graph.nodes);
+  savedLayoutConstraints = cloneConstraints(layoutConstraints);
+  graph.layout_constraints = cloneConstraints(layoutConstraints);
+  const current = rememberEdges();
+  for (const [edge, baseline] of savedEdges)
+    if (!current.has(edge)) removedEdges.set(edge, baseline);
+  savedEdges = current;
+  savedPaper = { ...graph.paper };
+  savedBookmarks = cloneBookmarks(graph.bookmarks);
+  savedExpandedTrunks = [...expandedTrunks];
+  graph.expanded_trunks = [...expandedTrunks];
+  if (Array.isArray(result?.trunks)) trunks = cloneTrunks(result.trunks);
+  graph.trunks = cloneTrunks(trunks);
+}
+
 async function save() {
   if ($("save").disabled) return;
   pendingReflowFrames.clear();
@@ -8472,23 +9597,17 @@ async function save() {
       focus_edge: selectedEdge?.link.id,
     });
     graph.revision = result.revision;
+    if (Array.isArray(result.pages)) graph.pages = normalizePages(result.pages);
+    if (typeof result.activePage === "string")
+      graph.activePage = result.activePage;
+    if (Number.isFinite(Number(result.maxPages)))
+      graph.maxPages = Number(result.maxPages);
     graph.connections = result.connections;
     connections(result.connections, result.highlight);
     applyVisibility(result);
     renderNodes(result, true);
-    original = snapshot(graph.nodes);
-    savedLayoutConstraints = cloneConstraints(layoutConstraints);
-    graph.layout_constraints = cloneConstraints(layoutConstraints);
-    const current = rememberEdges();
-    for (const [edge, baseline] of savedEdges)
-      if (!current.has(edge)) removedEdges.set(edge, baseline);
-    savedEdges = current;
-    savedPaper = { ...graph.paper };
-    savedBookmarks = cloneBookmarks(graph.bookmarks);
-    savedExpandedTrunks = [...expandedTrunks];
-    graph.expanded_trunks = [...expandedTrunks];
-    if (Array.isArray(result.trunks)) trunks = cloneTrunks(result.trunks);
-    graph.trunks = cloneTrunks(trunks);
+    syncSavedBaselines(result);
+    normalizePageNav();
     showTrunks();
     showRoute();
     message = "Saved";
@@ -8733,7 +9852,7 @@ canvas.onpointerdown = (e) => {
   editor?.blur();
   if (
     e.target.closest(
-      "#format,#tools,#route,#exit-focus,#slash-palette,#minimap-wrap,#search-bar,#layers-panel,#ports-popover",
+      "#format,#tools,#route,#exit-focus,#slash-palette,#minimap-wrap,#search-bar,#layers-panel,#ports-popover,#link-page-popover,#breadcrumbs-bar,#pages-menu,#link-badges,.page-link-badge",
     )
   )
     return;
@@ -9352,6 +10471,25 @@ document.onkeydown = (e) => {
     }
     return;
   }
+  if (e.target.closest?.("#link-page-popover")) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setLinkPagePopover(false, true);
+    }
+    return;
+  }
+  if (e.target.closest?.("#pages-menu")) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (renamingPageId) {
+        renamingPageId = null;
+        renderPagesMenu();
+      } else {
+        setPagesMenu(false, true);
+      }
+    }
+    return;
+  }
   if (e.target.closest?.("#layers-panel")) {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -9376,6 +10514,38 @@ document.onkeydown = (e) => {
   const typingEarly = Boolean(
     e.target.closest?.("input, textarea, [contenteditable]"),
   );
+  const navMod = (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey;
+  if (!typingEarly && graph) {
+    if (
+      (navMod && e.key === "[") ||
+      (e.altKey && !e.metaKey && !e.ctrlKey && e.key === "ArrowLeft")
+    ) {
+      e.preventDefault();
+      if (!e.repeat) navigateBack();
+      return;
+    }
+    if (
+      (navMod && e.key === "]") ||
+      (e.altKey && !e.metaKey && !e.ctrlKey && e.key === "ArrowRight")
+    ) {
+      e.preventDefault();
+      if (!e.repeat) navigateForward();
+      return;
+    }
+    if (navMod && e.key === "ArrowDown") {
+      const selected = selection.size === 1 ? [...selection][0] : null;
+      if (selected?.linkPage) {
+        e.preventDefault();
+        if (!e.repeat) drillSelected();
+        return;
+      }
+    }
+    if (navMod && e.key === "ArrowUp" && pageNav.breadcrumbs.length >= 2) {
+      e.preventDefault();
+      if (!e.repeat) navigateUp();
+      return;
+    }
+  }
   if (
     !e.metaKey &&
     !e.ctrlKey &&
@@ -9441,6 +10611,16 @@ document.onkeydown = (e) => {
     if (paperOpen) {
       setPaperMenu(false);
       canvas.focus({ preventScroll: true });
+      return;
+    }
+    if (linkPagePopoverOpen) {
+      e.preventDefault();
+      setLinkPagePopover(false, true);
+      return;
+    }
+    if (pagesOpen) {
+      e.preventDefault();
+      setPagesMenu(false, true);
       return;
     }
     if (portsPopoverOpen) {
@@ -9788,6 +10968,46 @@ $("brush").onclick = () => {
 $("redo").onclick = () => restore(redo, undo);
 $("save").onclick = save;
 $("views").onclick = () => setViewsMenu(!viewsOpen);
+pagesBtn.onclick = () => setPagesMenu(!pagesOpen);
+pagesForm.onsubmit = (e) => {
+  e.preventDefault();
+  addPageFromMenu(pagesInput.value);
+};
+pagesCancel.onclick = () => {
+  renamingPageId = null;
+  renderPagesMenu();
+};
+pagesInput.onkeydown = (e) => {
+  e.stopPropagation();
+  if (e.key === "Escape") {
+    e.preventDefault();
+    if (renamingPageId) {
+      renamingPageId = null;
+      renderPagesMenu();
+    } else {
+      setPagesMenu(false, true);
+    }
+  }
+};
+linkPageToggle.onclick = () => {
+  if (!selectedLinkNode()) return;
+  setLinkPagePopover(!linkPagePopoverOpen);
+};
+linkPageClose.onclick = () => setLinkPagePopover(false, true);
+linkPageOpen.onclick = () => {
+  const node = selectedLinkNode();
+  const target = node?.linkPage;
+  if (!target) return;
+  setLinkPagePopover(false, false);
+  drillToPage(target);
+};
+linkPageCreate.onclick = () => {
+  const node = selectedLinkNode();
+  if (!node) return;
+  createLinkedPageForNode(node);
+};
+navBack.onclick = () => navigateBack();
+navForward.onclick = () => navigateForward();
 layersBtn.onclick = () => toggleLayers();
 layoutBtn.onclick = () => setLayoutMenu(!layoutOpen);
 layoutCancel.onclick = () => cancelLayoutPreview();
@@ -9841,6 +11061,12 @@ for (const b of paperMenu.querySelectorAll("[data-paper-tone]"))
 document.addEventListener("pointerdown", (e) => {
   if (paperOpen && !e.target.closest?.("#paper-wrap")) setPaperMenu(false);
   if (viewsOpen && !e.target.closest?.("#views-wrap")) setViewsMenu(false);
+  if (pagesOpen && !e.target.closest?.("#pages-wrap")) setPagesMenu(false);
+  if (
+    linkPagePopoverOpen &&
+    !e.target.closest?.("#link-page-popover, #link-page-toggle")
+  )
+    setLinkPagePopover(false);
   if (slashState && !e.target.closest?.("#slash-palette")) closeSlash(false);
   if (
     (layoutOpen || layoutPreview || layoutPending) &&
@@ -10015,8 +11241,133 @@ window.onbeforeunload = (e) => {
     e.returnValue = true;
   }
 };
-try {
-  graph = await request("/api/scene");
+function mountScene(data, opts = {}) {
+  pending?.abort();
+  pending = null;
+  previewing = false;
+  previewWaiters = [];
+  generation++;
+  cancelCamera();
+  pendingReflowFrames.clear();
+  picking?.abort();
+  picking = null;
+  snapPortTarget = null;
+  blockedPortTarget = null;
+  drag = null;
+  brushing = false;
+  const staleEditor = editor;
+  editor = null;
+  staleEditor?.remove();
+  selectedEdge = null;
+  selection.clear();
+  selectionOrder = [];
+  undo.length = 0;
+  redo.length = 0;
+  conflict = false;
+  tool = "select";
+  styling = false;
+  channel = "fill";
+  frameStyling = false;
+  frameChannel = "fill";
+  frameControlsId = null;
+  canvas.classList.remove("drawing", "painting");
+  for (const button of tools)
+    button.setAttribute(
+      "aria-pressed",
+      String(button.dataset.tool === "select"),
+    );
+  paperOpen = false;
+  paperMenu.hidden = true;
+  $("paper").setAttribute("aria-expanded", "false");
+  viewsOpen = false;
+  viewsMenu.hidden = true;
+  $("views").setAttribute("aria-expanded", "false");
+  renamingBookmarkId = null;
+  pagesOpen = false;
+  pagesMenu.hidden = true;
+  pagesBtn.setAttribute("aria-expanded", "false");
+  renamingPageId = null;
+  linkPagePopoverOpen = false;
+  linkPagePopoverNodeId = null;
+  linkPagePopover.hidden = true;
+  portsPopoverOpen = false;
+  portsPopoverNodeId = null;
+  resetPortEdit();
+  portsPopover.hidden = true;
+  slashState = null;
+  slashPalette.hidden = true;
+  slashAnchor.hidden = true;
+  layoutPreviewAbort?.abort();
+  layoutPreviewAbort = null;
+  layoutPending = false;
+  layoutPreview = null;
+  layoutOpen = false;
+  layoutMenu.hidden = true;
+  layoutBtn.setAttribute("aria-expanded", "false");
+  layoutBtn.removeAttribute("aria-busy");
+  layersState.open = false;
+  layersState.query = "";
+  layersState.selectedId = null;
+  layersState.isolatedId = null;
+  layersPanel.hidden = true;
+  layersBtn.setAttribute("aria-expanded", "false");
+  layersFilter.value = "";
+  syncLayerIsolationUI(null);
+  searchState.open = false;
+  searchState.query = "";
+  searchState.matches = [];
+  searchState.active = -1;
+  searchRevealTarget = null;
+  searchLinesCache = null;
+  searchHighlight = {
+    active: false,
+    matchedNodeIds: new Set(),
+    matchedEdgeIds: new Set(),
+    activeNodeId: null,
+    activeEdgeId: null,
+    matchedKey: "",
+  };
+  $("search-bar").hidden = true;
+  $("find").setAttribute("aria-expanded", "false");
+  $("search-input").value = "";
+  $("search-count").textContent = "";
+  $("search-results").hidden = true;
+  $("search-results").replaceChildren();
+  $("search-prev").disabled = true;
+  $("search-next").disabled = true;
+  $("bends").replaceChildren();
+  $("bends").hidden = true;
+  $("edge-labels").replaceChildren();
+  $("edge-labels").hidden = true;
+  $("endpoints").hidden = true;
+  $("route").hidden = true;
+  grips.hidden = true;
+  minimapDrag = null;
+  for (const button of buttons.values()) button.remove();
+  buttons.clear();
+  for (const child of [...world.children])
+    if (child.id !== "lines") child.remove();
+  for (const pin of portPins.values()) pin.remove();
+  portPins.clear();
+  portsLayer.hidden = true;
+  for (const button of linkBadgeButtons.values()) button.remove();
+  linkBadgeButtons.clear();
+  linkBadgesLayer.hidden = true;
+  trunksLayer.replaceChildren();
+  trunksLayer.hidden = true;
+  if (
+    document.activeElement &&
+    document.activeElement.closest?.(
+      "#search-bar, #layers-panel, #views-menu, #pages-menu, #ports-popover, #link-page-popover, #paper-wrap, #layout-wrap",
+    )
+  )
+    document.activeElement.blur?.();
+  linesRaw = null;
+  linesVariants = null;
+  plainLines = null;
+  $("lines").removeAttribute("src");
+
+  graph = data;
   if (!Array.isArray(graph.cardinalities))
     graph.cardinalities = CARDINALITY_CYCLE;
   for (const node of graph.nodes ?? []) {
@@ -10044,6 +11395,11 @@ try {
   savedExpandedTrunks = [...expandedTrunks];
   graph.trunks = cloneTrunks(graph.trunks);
   trunks = cloneTrunks(graph.trunks);
+  graph.pages = normalizePages(graph.pages);
+  if (typeof graph.activePage !== "string" || !graph.activePage)
+    graph.activePage = graph.pages[0]?.id ?? "";
+  const maxPages = Number(graph.maxPages);
+  graph.maxPages = Number.isFinite(maxPages) && maxPages > 0 ? maxPages : 32;
   savedEdges = rememberEdges();
   syncFocusChrome();
   $("board").textContent = {
@@ -10053,17 +11409,48 @@ try {
   }[graph.board];
   $("name").textContent = graph.name;
   document.title = `${graph.name} · Subspace Diagrams`;
-  connections(graph.connections);
+  if (graph.connections) connections(graph.connections);
+  else {
+    const linesEl = $("lines");
+    linesEl.removeAttribute("src");
+    linesEl.style.width = "0px";
+    linesEl.style.height = "0px";
+  }
   showTrunks();
   original = snapshot(graph.nodes);
   for (const node of graph.nodes) if (!node.hidden) mount(node);
-  fit();
+  const savedViewport = opts.restoreViewport
+    ? pageViewports.get(graph.activePage)
+    : null;
+  if (savedViewport) {
+    tx = savedViewport.x;
+    ty = savedViewport.y;
+    zoom = Math.max(0.02, Math.min(5, savedViewport.zoom));
+    view();
+  } else {
+    fit();
+  }
   syncDetailTier(true);
+  renderPagesMenu();
+  renderBreadcrumbs();
+  renderLinkBadges();
+  syncLinkPagePopover();
   controls(
     buttons.size || graph.board === "architecture"
       ? ""
       : "This document has no visible nodes.",
   );
+}
+
+try {
+  const data = await request("/api/scene");
+  mountScene(data);
+  pageNav = {
+    back: [],
+    forward: [],
+    breadcrumbs: data.activePage ? [data.activePage] : [],
+  };
+  renderBreadcrumbs();
 } catch (e) {
   $("name").textContent = "Unable to open";
   layersBtn.hidden = true;

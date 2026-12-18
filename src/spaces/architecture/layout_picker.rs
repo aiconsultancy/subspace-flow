@@ -97,6 +97,8 @@ impl Architecture {
         }
         self.views_open = false;
         self.renaming_bookmark = None;
+        self.pages_open = false;
+        self.renaming_page = None;
         self.layers_open = false;
         self.layers_needs_focus = false;
         self.slash = None;
@@ -145,12 +147,7 @@ impl Architecture {
             pinned_count,
             constraints_applied,
         });
-        if let Some(session) = &self.layout_preview {
-            let state = self.core.state.read(cx);
-            let _ = self
-                .file
-                .is_dirty_with_nodes(state, Some(&session.baseline_nodes));
-        }
+        self.refresh_dirty(cx);
         window.focus(&self.core.flow.focus_handle(cx), cx);
         cx.notify();
     }
@@ -173,7 +170,7 @@ impl Architecture {
                 );
                 cx.notify();
             });
-            self.file.refresh(self.core.state.read(cx));
+            self.refresh_dirty(cx);
         }
         cx.notify();
     }
@@ -202,7 +199,7 @@ impl Architecture {
             fit_layout_camera(state, focus, reduce_motion);
             cx.notify();
         });
-        self.file.refresh(self.core.state.read(cx));
+        self.refresh_dirty(cx);
         if self.find_open {
             self.update_find_results(false, cx);
         }
@@ -239,7 +236,7 @@ impl Architecture {
             changed
         });
         if changed {
-            self.file.refresh(self.core.state.read(cx));
+            self.refresh_dirty(cx);
             if self.find_open {
                 self.update_find_results(false, cx);
             }
@@ -283,7 +280,7 @@ impl Architecture {
             added
         });
         if added {
-            self.file.refresh(self.core.state.read(cx));
+            self.refresh_dirty(cx);
             if self.find_open {
                 self.update_find_results(false, cx);
             }
@@ -326,7 +323,7 @@ impl Architecture {
             removed
         });
         if removed {
-            self.file.refresh(self.core.state.read(cx));
+            self.refresh_dirty(cx);
             if self.find_open {
                 self.update_find_results(false, cx);
             }
