@@ -153,6 +153,8 @@ function showGrips() {
     tool !== "select" ||
     conflict ||
     saving ||
+    historyScrub ||
+    historyPending ||
     n.collapsed === true;
   if (grips.hidden) return;
   const w = n.width * zoom,
@@ -187,6 +189,7 @@ function setFocus(on) {
   textStyling = false;
   if (on) {
     if (presentState.active) stopPresentation();
+    setHistoryMenu(false);
     if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
     setPaperMenu(false);
     setStyleMenu(false);
@@ -250,6 +253,29 @@ const styleWrap = $("style-wrap"),
   dsImportApply = $("ds-import-apply"),
   dsImportCancel = $("ds-import-cancel"),
   dsImportError = $("ds-import-error");
+const historyWrap = $("history-wrap"),
+  historyBtn = $("history-btn"),
+  historyCount = $("history-count"),
+  historyMenu = $("history-menu"),
+  historyBadge = $("history-badge"),
+  historyClose = $("history-close"),
+  historyCaptureForm = $("history-capture-form"),
+  historyLabelInput = $("history-label-input"),
+  historyCaptureBtn = $("history-capture-btn"),
+  historyScrubber = $("history-scrubber"),
+  historyPrev = $("history-prev"),
+  historyRange = $("history-range"),
+  historyNext = $("history-next"),
+  historyStops = $("history-stops"),
+  historyMeta = $("history-meta"),
+  historyActions = $("history-actions"),
+  historyRestore = $("history-restore"),
+  historyLive = $("history-live"),
+  historyDiffSection = $("history-diff-section"),
+  historyDiffCounts = $("history-diff-counts"),
+  historyDiffList = $("history-diff-list"),
+  historyEmpty = $("history-empty"),
+  historyNote = $("history-note");
 const viewsWrap = $("views-wrap"),
   viewsMenu = $("views-menu"),
   viewsList = $("views-list"),
@@ -494,6 +520,12 @@ let savedPresentationFrames = [];
 let presentOpen = false;
 let editingSlideId = null;
 let presentAutoBusy = false;
+let historyOpen = false;
+let historyScrub = null;
+let historyPending = false;
+let historyAbort = null;
+let historyNoteText = "";
+let historyLinesCache = { key: "", uri: "" };
 const presentState = {
   active: false,
   frameIndex: 0,
@@ -1761,6 +1793,7 @@ function setStyleMenu(open, refocus = false) {
     return;
   }
   if (next) {
+    setHistoryMenu(false);
     if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
     setPaperMenu(false);
     if (viewsOpen) setViewsMenu(false);
@@ -1945,7 +1978,10 @@ function setPaperMenu(open) {
     $("paper").setAttribute("aria-expanded", "false");
     return;
   }
-  if (next && styleOpen) setStyleMenu(false);
+  if (next) {
+    setHistoryMenu(false);
+    if (styleOpen) setStyleMenu(false);
+  }
   paperOpen = next;
   paperMenu.hidden = !paperOpen;
   $("paper").setAttribute("aria-expanded", String(paperOpen));
@@ -2004,6 +2040,7 @@ function setViewsMenu(open) {
   viewsMenu.hidden = !viewsOpen;
   $("views").setAttribute("aria-expanded", String(viewsOpen));
   if (viewsOpen) {
+    setHistoryMenu(false);
     if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
     setPaperMenu(false);
     setStyleMenu(false);
@@ -2464,6 +2501,7 @@ function setPresentMenu(open, refocus = false) {
     return;
   }
   if (next) {
+    setHistoryMenu(false);
     if (layoutOpen || layoutPreview || layoutPending) setLayoutMenu(false);
     setPaperMenu(false);
     setStyleMenu(false);
@@ -3045,6 +3083,7 @@ function startPresentation(frameIndex = 0) {
     return true;
   }
   if (layoutOpen || layoutPreview || layoutPending) setLayoutMenu(false);
+  setHistoryMenu(false);
   setPaperMenu(false);
   setStyleMenu(false);
   setViewsMenu(false);
@@ -3992,6 +4031,7 @@ function clearLayerIsolation() {
 function setLayersPanel(open, refocus = false) {
   const next = Boolean(open) && Boolean(graph);
   if (next) {
+    setHistoryMenu(false);
     if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
     setPaperMenu(false);
     setStyleMenu(false);
@@ -6443,6 +6483,7 @@ function setPortsPopover(open, refocus = false) {
     return;
   }
   if (next) {
+    setHistoryMenu(false);
     setPaperMenu(false);
     setStyleMenu(false);
     setViewsMenu(false);
@@ -6977,6 +7018,7 @@ function setLinkPagePopover(open, refocus = false) {
     return;
   }
   if (next) {
+    setHistoryMenu(false);
     setPaperMenu(false);
     setStyleMenu(false);
     setViewsMenu(false);
@@ -7334,6 +7376,7 @@ function setPagesMenu(open, refocus = false) {
     return;
   }
   if (next) {
+    setHistoryMenu(false);
     setPaperMenu(false);
     setStyleMenu(false);
     setViewsMenu(false);
@@ -8492,6 +8535,7 @@ function setComponentPopover(open, refocus = false) {
     return;
   }
   if (next) {
+    setHistoryMenu(false);
     setPaperMenu(false);
     setStyleMenu(false);
     setViewsMenu(false);
@@ -8685,6 +8729,7 @@ function setRolePopover(open, refocus = false) {
     return;
   }
   if (next) {
+    setHistoryMenu(false);
     setPaperMenu(false);
     setStyleMenu(false);
     setViewsMenu(false);
@@ -8926,6 +8971,7 @@ function setComponentsMenu(open, refocus = false) {
     return;
   }
   if (next) {
+    setHistoryMenu(false);
     if (layoutOpen || layoutPreview || layoutPending) setLayoutMenu(false);
     setPaperMenu(false);
     setStyleMenu(false);
@@ -9402,7 +9448,7 @@ function editableText(n) {
 }
 
 function chooseTool(next) {
-  if (saving || drag || conflict) return;
+  if (saving || drag || conflict || historyScrub || historyPending) return;
   clearEdge();
   tool = next;
   if (isStroke(next) || next === "eraser") select(null);
@@ -9511,6 +9557,7 @@ function openSlash() {
   if (!graph?.shapes || saving || conflict || drag || editor || brushing)
     return;
   if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
+  setHistoryMenu(false);
   setPaperMenu(false);
   setStyleMenu(false);
   setViewsMenu(false);
@@ -10237,6 +10284,7 @@ picker.setAttribute("aria-label", "Next shape");
 document.body.append(picker);
 
 canvas.oncontextmenu = (e) => {
+  if (historyScrub || historyPending) return;
   const side = e.target.dataset.connect;
   const source = branchSource();
   if (!side || !source || drag || saving || conflict || editor) return;
@@ -10595,7 +10643,7 @@ function addConnectorLabel() {
 }
 
 function editingBlocked() {
-  return editor || saving || drag || conflict;
+  return editor || saving || drag || conflict || historyScrub || historyPending;
 }
 $("edge-label").onclick = () => editConnector("primary");
 $("add-edge-label").onclick = addConnectorLabel;
@@ -11218,6 +11266,7 @@ function setLayoutMenu(open) {
     return;
   }
   if (graph?.board !== "architecture") return;
+  setHistoryMenu(false);
   setPaperMenu(false);
   setStyleMenu(false);
   setViewsMenu(false);
@@ -13062,6 +13111,10 @@ function runSearchQuery(raw) {
 
 function applySearchLines(force = false) {
   const linesEl = $("lines");
+  if (historyScrub?.diff) {
+    applyHistoryDiffLines(force);
+    return;
+  }
   if (!linesRaw) return;
   const tierKey = currentDetailTier === "system" ? "system" : "full";
   const base = linesRaw[tierKey];
@@ -13641,6 +13694,7 @@ function syncSearchAfterChange() {
 
 function openSearch() {
   if (!graph) return;
+  setHistoryMenu(false);
   if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
   setPaperMenu(false);
   setStyleMenu(false);
@@ -13696,10 +13750,14 @@ function controls(message) {
       layoutBtn.setAttribute("aria-expanded", "false");
     }
   }
+  const historyPreviewActive = Boolean(historyScrub);
+  const historyLocked = historyPreviewActive || historyPending;
   const [selectedShape] = selection;
   const lockedSelected = Boolean(selectedShape?.locked);
   if (lockedSelected && brushing) brushing = false;
-  const changed = dirty(changes());
+  const changed = historyPreviewActive
+    ? Boolean(historyScrub.baselineDirty)
+    : dirty(changes());
   const dirtyNow = layoutPreview ? layoutPreview.baselineDirty : changed;
   if (layoutApply)
     layoutApply.disabled = !layoutPreview || layoutPending || editingBlocked();
@@ -13740,6 +13798,7 @@ function controls(message) {
   $("format").hidden =
     !!editor ||
     !!drag?.probe ||
+    historyLocked ||
     (!selectedShape?.appearance &&
       !frameSelected &&
       !portsSelected &&
@@ -13762,17 +13821,20 @@ function controls(message) {
   renderBreadcrumbs();
   renderMinimap();
   renderLayers();
+  syncHistoryChrome();
   for (const button of document.querySelectorAll(
     "#search-results .search-reveal",
   ))
-    button.disabled = saving || conflict;
+    button.disabled = saving || conflict || historyLocked;
   $("copy").disabled = $("brush").disabled =
     saving ||
+    historyLocked ||
     selection.size !== 1 ||
     lockedSelected ||
     !selectedShape?.appearance;
   $("paste").disabled =
     saving ||
+    historyLocked ||
     !copied ||
     conflict ||
     lockedSelected ||
@@ -13781,43 +13843,53 @@ function controls(message) {
   $("brush").textContent = brushing ? "Done" : "Brush";
   canvas.classList.toggle("painting", brushing);
   $("save").disabled =
-    Boolean(layoutPreview) || saving || conflict || !changed || Boolean(drag);
+    Boolean(layoutPreview) ||
+    saving ||
+    conflict ||
+    historyLocked ||
+    !changed ||
+    Boolean(drag);
   $("exit-focus").classList.toggle("dirty", dirtyNow && !conflict);
   $("exit-focus").classList.toggle("conflict", conflict);
   $("exit-focus-label").textContent = conflict
     ? "Reload file · Exit focus"
     : "Exit focus";
-  $("undo").disabled = saving || Boolean(drag) || !undo.length;
-  $("redo").disabled = saving || Boolean(drag) || !redo.length;
+  $("undo").disabled = saving || historyLocked || Boolean(drag) || !undo.length;
+  $("redo").disabled = saving || historyLocked || Boolean(drag) || !redo.length;
   status(
     message ||
-      (layoutPreview
-        ? `Previewing ${layoutPreview.label} · Apply or Esc to cancel`
-        : conflict
-          ? "File changed. Reload before saving."
-          : tool === "eraser"
-            ? `${changed ? "Unsaved changes · " : ""}Erase ink and connectors · Shift for whole strokes · Esc cancels`
-            : isLinkTool(tool)
-              ? `${changed ? "Unsaved changes · " : ""}Drag to connect shapes or draw a loose ${tool} · Shift for 45° steps · Esc to cancel`
-              : tool === "pencil"
-                ? `${changed ? "Unsaved changes · " : ""}Hold a closed loop for a shape · Esc cancels · V to select`
-                : tool !== "select"
-                  ? "Click or drag to draw · Shift for equal sides · Enter to place and label · Esc to cancel"
-                  : brushing
-                    ? "Click shapes to paint · Esc to finish"
-                    : selectedEdge && !editor
-                      ? selectedEdge.link.waypoints?.length
-                        ? "Drag an end to reconnect · Orange moves the bend · Changing route clears bends"
-                        : `${changed ? "Unsaved changes · " : ""}Enter to edit label · Esc to deselect`
-                      : selection.size === 1 && isStroke([...selection][0].kind)
-                        ? `${changed ? "Unsaved changes · " : ""}Drag the stroke to move it · Drag a handle to resize`
-                        : branchSource() && !editor
-                          ? `${changed ? "Unsaved changes · " : ""}[ ] to change shape · Right-click an arrow to choose the next shape`
-                          : changed
-                            ? "Unsaved changes"
-                            : graph.board === "architecture"
-                              ? "Double-click a shape or connector to label it · Double-click blank space for a note"
-                              : "Drag a box or use the arrow keys to move it."),
+      (historyPending
+        ? "Loading version…"
+        : historyPreviewActive
+          ? `Previewing ${historyScrub.label || "version"} · Restore, recover an object, or Esc to return`
+          : layoutPreview
+            ? `Previewing ${layoutPreview.label} · Apply or Esc to cancel`
+            : conflict
+              ? "File changed. Reload before saving."
+              : tool === "eraser"
+                ? `${changed ? "Unsaved changes · " : ""}Erase ink and connectors · Shift for whole strokes · Esc cancels`
+                : isLinkTool(tool)
+                  ? `${changed ? "Unsaved changes · " : ""}Drag to connect shapes or draw a loose ${tool} · Shift for 45° steps · Esc to cancel`
+                  : tool === "pencil"
+                    ? `${changed ? "Unsaved changes · " : ""}Hold a closed loop for a shape · Esc cancels · V to select`
+                    : tool !== "select"
+                      ? "Click or drag to draw · Shift for equal sides · Enter to place and label · Esc to cancel"
+                      : brushing
+                        ? "Click shapes to paint · Esc to finish"
+                        : selectedEdge && !editor
+                          ? selectedEdge.link.waypoints?.length
+                            ? "Drag an end to reconnect · Orange moves the bend · Changing route clears bends"
+                            : `${changed ? "Unsaved changes · " : ""}Enter to edit label · Esc to deselect`
+                          : selection.size === 1 &&
+                              isStroke([...selection][0].kind)
+                            ? `${changed ? "Unsaved changes · " : ""}Drag the stroke to move it · Drag a handle to resize`
+                            : branchSource() && !editor
+                              ? `${changed ? "Unsaved changes · " : ""}[ ] to change shape · Right-click an arrow to choose the next shape`
+                              : changed
+                                ? "Unsaved changes"
+                                : graph.board === "architecture"
+                                  ? "Double-click a shape or connector to label it · Double-click blank space for a note"
+                                  : "Drag a box or use the arrow keys to move it."),
   );
 }
 
@@ -13840,6 +13912,10 @@ function takeReflowFrames() {
 
 // Keep one request in flight. Render its result even if the pointer is moving.
 async function preview(reflowFrames = null) {
+  if (historyScrub || historyPending) {
+    pendingReflowFrames.clear();
+    return false;
+  }
   if (reflowFrames?.length) queueReflowFrames(reflowFrames);
   generation++;
   const target = generation;
@@ -14083,13 +14159,57 @@ function cloneUndoValue(value) {
 }
 
 function restore(from, to) {
-  if (saving || drag || !from.length) return;
+  if (saving || drag || !from.length || historyScrub || historyPending) return;
   pendingReflowFrames.clear();
   if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
   closeSlash(false);
   picking?.abort();
   picking = null;
   const group = from.pop();
+  if (group.historySnapshot) {
+    const entry = group.historySnapshot;
+    const undoing = from === undo;
+    saving = true;
+    controls("Applying history…");
+    (async () => {
+      try {
+        const result = await request("/api/diagram", "PATCH", {
+          positions: {},
+          history_action: {
+            action: "apply-snapshot",
+            snapshot: entry.snapshot,
+          },
+        });
+        if (!result?.scene) throw new Error("History scene unavailable");
+        if (result.previousSnapshot)
+          to.push({
+            historySnapshot: {
+              snapshot: result.previousSnapshot,
+              label: entry.label,
+            },
+          });
+        mountScene(result.scene, {
+          preserveUndo: true,
+          keepHistory: historyOpen,
+        });
+        applyHistoryResultMeta(result);
+        saving = false;
+        const message = undoing
+          ? "Undid history change"
+          : "Redid history change";
+        historyNoteText = message;
+        controls(message);
+        if (historyOpen) renderHistoryMenu();
+        else syncHistoryChrome();
+      } catch (e) {
+        from.push(group);
+        saving = false;
+        controls(e.message);
+        if (historyOpen) renderHistoryMenu();
+      }
+    })();
+    return;
+  }
   if (
     Array.isArray(group.components) &&
     Array.isArray(group.componentNodeStates)
@@ -14384,6 +14504,38 @@ function restore(from, to) {
     controls();
     return;
   }
+  if (group.deleted) {
+    clearEdge();
+    const { nodes, edges } = group.deleted;
+    if (from === undo) {
+      for (const n of nodes) {
+        if (!graph.nodes.includes(n)) {
+          graph.nodes.push(n);
+          mount(n);
+          n.preview = undefined;
+        }
+      }
+      for (const edge of edges) {
+        if (!graph.edges.includes(edge)) graph.edges.push(edge);
+      }
+    } else {
+      for (const edge of edges) {
+        const i = graph.edges.indexOf(edge);
+        if (i >= 0) graph.edges.splice(i, 1);
+      }
+      for (const n of nodes) {
+        selection.delete(n);
+        const i = graph.nodes.indexOf(n);
+        if (i >= 0) graph.nodes.splice(i, 1);
+        unmount(n);
+      }
+    }
+    prunePresentationFrames();
+    to.push(group);
+    preview();
+    controls();
+    return;
+  }
   if (group.batch) {
     clearEdge();
     const { nodes, edges } = group.batch;
@@ -14494,7 +14646,7 @@ function syncSavedBaselines(result) {
 }
 
 async function save() {
-  if ($("save").disabled) return;
+  if ($("save").disabled || historyScrub || historyPending) return;
   pendingReflowFrames.clear();
   saving = true;
   pending?.abort();
@@ -14507,6 +14659,12 @@ async function save() {
       focus_edge: selectedEdge?.link.id,
     });
     graph.revision = result.revision;
+    if (Array.isArray(result.versions)) graph.versions = result.versions;
+    if (
+      Number.isFinite(Number(result.maxVersions)) &&
+      Number(result.maxVersions) > 0
+    )
+      graph.maxVersions = Math.floor(Number(result.maxVersions));
     if (Array.isArray(result.pages)) graph.pages = normalizePages(result.pages);
     if (typeof result.activePage === "string")
       graph.activePage = result.activePage;
@@ -14533,6 +14691,8 @@ async function save() {
   } finally {
     saving = false;
     controls(message);
+    if (historyOpen) renderHistoryMenu();
+    else syncHistoryChrome();
     syncSearchAfterChange();
   }
 }
@@ -14763,6 +14923,28 @@ function endArrow() {
 canvas.onpointerdown = (e) => {
   cancelCamera();
   if (!graph || saving || drag || e.button !== 0) return;
+  if (historyPending) {
+    e.preventDefault();
+    return;
+  }
+  if (historyScrub) {
+    const historyNode = e.target.closest?.(".node");
+    if (historyNode) {
+      e.preventDefault();
+      if (historyNode.dataset.id)
+        focusHistoryDiff("node", historyNode.dataset.id);
+      return;
+    }
+    if (
+      e.target.closest?.(
+        ".port-pin, [data-connect], [data-direction], [data-endpoint], [data-bend], button[data-edge-label], #edge-labels, #trunks, #format, #route, #slash-palette",
+      ) ||
+      tool !== "select"
+    ) {
+      e.preventDefault();
+      return;
+    }
+  }
   if (layoutOpen || layoutPreview || layoutPending) {
     cancelLayoutPreview();
     return;
@@ -15024,6 +15206,7 @@ canvas.onpointerdown = (e) => {
   controls();
 };
 canvas.ondblclick = (e) => {
+  if (historyScrub || historyPending) return;
   if (tool !== "select") return;
   const button = e.target.closest(".node");
   if (button) editLabel(graph.nodes.find((n) => n.id === button.dataset.id));
@@ -15039,6 +15222,7 @@ canvas.ondblclick = (e) => {
     pickAt(e, true);
 };
 canvas.onkeydown = (e) => {
+  if (historyScrub || historyPending) return;
   if (
     e.target.matches(".node") &&
     ["Enter", " "].includes(e.key) &&
@@ -15320,6 +15504,8 @@ canvas.onpointerup = (e) => {
       !e.shiftKey &&
       !brushing &&
       !conflict &&
+      !historyScrub &&
+      !historyPending &&
       graph.board === "architecture" &&
       Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 4;
     finish(false);
@@ -15383,6 +15569,49 @@ document.onkeydown = (e) => {
   const typingInField = Boolean(
     e.target.closest?.("input, textarea, [contenteditable]"),
   );
+  const historyLabelTyping = Boolean(
+    e.target.closest?.("#history-label-input"),
+  );
+  if (e.key === "Escape" && (historyOpen || historyScrub || historyPending)) {
+    e.preventDefault();
+    exitHistoryScrub(false);
+    return;
+  }
+  if (
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    e.shiftKey &&
+    !e.repeat &&
+    !typingInField &&
+    !presentState.active &&
+    !focus.on &&
+    !editor &&
+    graph?.shapes &&
+    (e.code === "KeyV" || e.key.toLowerCase() === "v")
+  ) {
+    e.preventDefault();
+    setHistoryMenu(!historyOpen);
+    return;
+  }
+  if (
+    historyOpen &&
+    !historyLabelTyping &&
+    !presentState.active &&
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    (e.key === "[" ||
+      e.key === "]" ||
+      e.key === "ArrowLeft" ||
+      e.key === "ArrowRight")
+  ) {
+    e.preventDefault();
+    stepHistory(e.key === "[" || e.key === "ArrowLeft" ? -1 : 1);
+    return;
+  }
+  if (historyScrub || historyPending) return;
+  if (historyOpen) return;
   if (
     !e.metaKey &&
     !e.ctrlKey &&
@@ -15896,6 +16125,75 @@ document.onkeydown = (e) => {
     !typing &&
     !slashState &&
     !viewsOpen &&
+    !historyOpen &&
+    !historyScrub &&
+    !layoutPreview &&
+    !presentState.active &&
+    !saving &&
+    !conflict &&
+    (e.key === "Backspace" || e.key === "Delete") &&
+    selection.size
+  ) {
+    const selected = [...selection].filter((n) => n && !n.hidden);
+    const removable = selected.filter((n) => !n.locked);
+    if (selected.length && !removable.length) {
+      e.preventDefault();
+      status("Layer is locked — unlock in Layers to edit");
+      return;
+    }
+    const idSet = new Set(removable.map((n) => n.id));
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const n of graph.nodes) {
+        if (n.parentId && idSet.has(n.parentId) && !idSet.has(n.id)) {
+          if (n.locked) {
+            e.preventDefault();
+            status("Cannot delete frame containing locked layers");
+            return;
+          }
+          idSet.add(n.id);
+          removable.push(n);
+          grew = true;
+        }
+      }
+    }
+    if (removable.length) {
+      e.preventDefault();
+      clearEdge();
+      const removedEdges = graph.edges.filter(
+        (edge) => idSet.has(edge.source) || idSet.has(edge.target),
+      );
+      for (const edge of removedEdges) {
+        const i = graph.edges.indexOf(edge);
+        if (i >= 0) graph.edges.splice(i, 1);
+      }
+      for (const n of removable) {
+        selection.delete(n);
+        const i = graph.nodes.indexOf(n);
+        if (i >= 0) graph.nodes.splice(i, 1);
+        unmount(n);
+      }
+      undo.push({ deleted: { nodes: removable, edges: removedEdges } });
+      redo.length = 0;
+      prunePresentationFrames();
+      preview();
+      controls();
+      return;
+    }
+  }
+  if (
+    graph.shapes &&
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    !e.shiftKey &&
+    !e.repeat &&
+    !editor &&
+    !drag &&
+    !typing &&
+    !slashState &&
+    !viewsOpen &&
     !saving &&
     !conflict &&
     e.key.toLowerCase() === "c"
@@ -16325,6 +16623,12 @@ for (const b of paperMenu.querySelectorAll("[data-paper-pattern]"))
 for (const b of paperMenu.querySelectorAll("[data-paper-tone]"))
   b.onclick = () => setPaper({ tone: b.dataset.paperTone });
 document.addEventListener("pointerdown", (e) => {
+  if (
+    (historyOpen || historyScrub || historyPending) &&
+    !e.target.closest?.("#history-wrap") &&
+    !e.target.closest?.("main")
+  )
+    setHistoryMenu(false);
   if (styleOpen && !e.target.closest?.("#style-wrap")) setStyleMenu(false);
   if (paperOpen && !e.target.closest?.("#paper-wrap")) setPaperMenu(false);
   if (viewsOpen && !e.target.closest?.("#views-wrap")) setViewsMenu(false);
@@ -16517,12 +16821,1092 @@ window.addEventListener("resize", () => {
   if (rolePopoverOpen) positionRolePopover();
 });
 window.onbeforeunload = (e) => {
-  if (editor || (original && dirty(changes()))) {
+  if (
+    editor ||
+    (original && (historyScrub ? historyScrub.baselineDirty : dirty(changes())))
+  ) {
     e.preventDefault();
     e.returnValue = true;
   }
 };
+function historyVersions() {
+  const list = historyScrub?.liveSceneSnapshot?.versions ?? graph?.versions;
+  return Array.isArray(list) ? list : [];
+}
+
+function historyVersionIndex(snapshotId, versions) {
+  return versions.findIndex((version) => version && version.id === snapshotId);
+}
+
+function normalizeHistoryDiff(raw) {
+  const diff = raw && typeof raw === "object" ? raw : {};
+  const count = (value) => {
+    const number = Number(value);
+    return Number.isFinite(number) ? number : 0;
+  };
+  return {
+    snapshotId: diff.snapshotId ?? "",
+    nodes: Array.isArray(diff.nodes) ? diff.nodes : [],
+    edges: Array.isArray(diff.edges) ? diff.edges : [],
+    deletedNodes: count(diff.deletedNodes),
+    modifiedNodes: count(diff.modifiedNodes),
+    addedNodes: count(diff.addedNodes),
+    unchangedNodes: count(diff.unchangedNodes),
+    deletedEdges: count(diff.deletedEdges),
+    modifiedEdges: count(diff.modifiedEdges),
+    addedEdges: count(diff.addedEdges),
+    styleChanged: Boolean(diff.styleChanged),
+    paperChanged: Boolean(diff.paperChanged),
+    designSystemChanged: Boolean(diff.designSystemChanged),
+  };
+}
+
+function historyTimestamp(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number <= 0) return "";
+  const date = new Date(number < 1e12 ? number * 1000 : number);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function historyDiffSummary(diff) {
+  const parts = [];
+  const deleted = (diff?.deletedNodes ?? 0) + (diff?.deletedEdges ?? 0);
+  const modified = (diff?.modifiedNodes ?? 0) + (diff?.modifiedEdges ?? 0);
+  const added = (diff?.addedNodes ?? 0) + (diff?.addedEdges ?? 0);
+  if (deleted) parts.push(`${deleted} deleted`);
+  if (modified) parts.push(`${modified} modified`);
+  if (added) parts.push(`${added} added`);
+  return parts.length ? parts.join(" · ") : "No object differences";
+}
+
+function captureLiveHistorySnapshot(liveChanges, baselineDirty, viewport) {
+  return {
+    graph,
+    original,
+    versions: graph.versions,
+    undo,
+    redo,
+    savedEdges,
+    savedComponents,
+    savedLayoutConstraints,
+    savedPaper: { ...savedPaper },
+    savedStyle,
+    savedDesignSystem,
+    savedBookmarks,
+    savedPresentationFrames,
+    savedExpandedTrunks,
+    expandedTrunks: [...expandedTrunks],
+    trunks: cloneTrunks(trunks),
+    layoutConstraints: cloneConstraints(layoutConstraints),
+    previewedStyle,
+    selectionIds: [...selection].map((node) => node.id),
+    selectionOrder: [...selectionOrder],
+    selectedEdge,
+    viewport: { x: viewport.x, y: viewport.y, zoom: viewport.zoom },
+    baselineDirty,
+    liveChanges,
+  };
+}
+
+function resetHistoryState() {
+  const priorAbort = historyAbort;
+  historyAbort = null;
+  priorAbort?.abort();
+  historyPending = false;
+  historyScrub = null;
+  historyOpen = false;
+  historyNoteText = "";
+  historyLinesCache = { key: "", uri: "" };
+  if (document.body) document.body.classList.remove("history-focusing");
+  if (document.activeElement && historyMenu?.contains(document.activeElement))
+    document.activeElement.blur?.();
+  if (historyMenu) historyMenu.hidden = true;
+  if (historyBtn) historyBtn.setAttribute("aria-expanded", "false");
+  syncHistoryChrome();
+}
+
+function syncHistoryChrome() {
+  if (!historyWrap) return;
+  const supported = Boolean(graph?.shapes);
+  historyWrap.hidden = !supported;
+  const versions = historyVersions();
+  const count = versions.length;
+  historyCount.hidden = count === 0;
+  historyCount.textContent = count > 99 ? "99+" : String(count);
+  historyBtn.setAttribute("aria-expanded", String(historyOpen));
+  historyBtn.classList.toggle("scrubbing", Boolean(historyScrub));
+  historyBtn.classList.toggle("pending", Boolean(historyPending));
+  historyMenu.hidden = !historyOpen;
+  historyMenu.classList.toggle("scrubbing", Boolean(historyScrub));
+  historyBadge.textContent = historyScrub ? "Previewing" : "Live";
+  historyBadge.classList.toggle("previewing", Boolean(historyScrub));
+  const captureBlocked = saving || conflict || historyPending;
+  if (historyCaptureBtn) historyCaptureBtn.disabled = captureBlocked;
+  if (historyLabelInput) historyLabelInput.disabled = captureBlocked;
+}
+
+function renderHistoryMenu() {
+  syncHistoryChrome();
+  if (!historyOpen) return;
+  const versions = historyVersions();
+  const scrub = historyScrub;
+  const activeIndex = scrub
+    ? (() => {
+        const found = historyVersionIndex(scrub.snapshotId, versions);
+        if (found >= 0) return found;
+        return Math.max(
+          0,
+          Math.min(versions.length, scrub.index ?? versions.length - 1),
+        );
+      })()
+    : versions.length;
+  const hasVersions = versions.length > 0;
+  historyScrubber.hidden = !hasVersions;
+  if (hasVersions) {
+    historyRange.min = "0";
+    historyRange.max = String(versions.length);
+    historyRange.value = String(
+      Math.max(0, Math.min(versions.length, activeIndex)),
+    );
+    historyRange.disabled = false;
+    historyPrev.disabled = activeIndex <= 0;
+    historyNext.disabled = activeIndex >= versions.length;
+    const fragment = document.createDocumentFragment();
+    versions.forEach((version, index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "history-stop";
+      button.dataset.historyIndex = String(index);
+      button.textContent = `v${index + 1}`;
+      button.setAttribute("aria-pressed", String(index === activeIndex));
+      const label = version?.label || `Version ${index + 1}`;
+      const when = historyTimestamp(version?.createdAt);
+      button.title = [label, when, version?.trigger]
+        .filter(Boolean)
+        .join(" · ");
+      fragment.append(button);
+    });
+    const nowButton = document.createElement("button");
+    nowButton.type = "button";
+    nowButton.className = "history-stop history-stop-now";
+    nowButton.dataset.historyIndex = String(versions.length);
+    nowButton.textContent = "Now";
+    nowButton.setAttribute(
+      "aria-pressed",
+      String(activeIndex === versions.length),
+    );
+    nowButton.title = "Current live scene";
+    fragment.append(nowButton);
+    historyStops.replaceChildren(fragment);
+  } else {
+    historyStops.replaceChildren();
+    historyRange.value = "0";
+  }
+  historyEmpty.hidden = hasVersions || Boolean(scrub);
+  if (scrub) {
+    historyMeta.hidden = false;
+    const metaFragment = document.createDocumentFragment();
+    const title = document.createElement("div");
+    title.className = "history-meta-title";
+    title.textContent =
+      scrub.label || `Version v${Math.max(1, activeIndex + 1)}`;
+    metaFragment.append(title);
+    const infoRow = document.createElement("div");
+    infoRow.className = "history-meta-row";
+    const trigger = document.createElement("span");
+    trigger.className = "history-trigger";
+    trigger.textContent = scrub.trigger || "version";
+    infoRow.append(trigger);
+    const when = historyTimestamp(scrub.createdAt);
+    if (when) {
+      const time = document.createElement("span");
+      time.textContent = when;
+      infoRow.append(time);
+    }
+    metaFragment.append(infoRow);
+    const actionRow = document.createElement("div");
+    actionRow.className = "history-meta-row";
+    const counts = document.createElement("span");
+    counts.textContent = `${scrub.nodeCount ?? 0} nodes · ${scrub.edgeCount ?? 0} edges`;
+    actionRow.append(counts);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "history-delete";
+    remove.textContent = "Delete";
+    remove.title = "Delete checkpoint";
+    remove.disabled = saving || historyPending;
+    actionRow.append(remove);
+    metaFragment.append(actionRow);
+    historyMeta.replaceChildren(metaFragment);
+    historyActions.hidden = false;
+    historyRestore.disabled = saving || historyPending;
+    historyLive.disabled = false;
+    const diff = scrub.diff ?? normalizeHistoryDiff(null);
+    historyDiffSection.hidden = false;
+    historyDiffCounts.textContent = historyDiffSummary(diff);
+    const listFragment = document.createDocumentFragment();
+    const previewNodesById = new Map(
+      (graph?.nodes ?? []).map((node) => [node.id, node]),
+    );
+    const addRow = (kind, item) => {
+      if (!item || !item.id) return;
+      const status = ["deleted", "modified", "added"].includes(item.status)
+        ? item.status
+        : "modified";
+      const row = document.createElement("div");
+      row.className = `history-diff-row status-${status}`;
+      row.dataset.diffKind = kind;
+      row.dataset.diffId = item.id;
+      row.tabIndex = 0;
+      const focused =
+        kind === "node"
+          ? scrub.focusedNode === item.id
+          : scrub.focusedEdge === item.id;
+      if (focused) row.classList.add("focused");
+      const badge = document.createElement("span");
+      badge.className = `history-diff-badge status-${status}`;
+      badge.textContent = status;
+      row.append(badge);
+      const info = document.createElement("span");
+      info.className = "history-diff-info";
+      const nameEl = document.createElement("span");
+      nameEl.className = "history-diff-name";
+      const summaryEl = document.createElement("span");
+      summaryEl.className = "history-diff-summary";
+      let name = "";
+      let summary = item.summary ? String(item.summary) : "";
+      if (kind === "node") {
+        name = item.label || item.id || "Shape";
+        if (!summary && item.nodeType) summary = String(item.nodeType);
+        if (!summary && item.connectedEdges)
+          summary = `${item.connectedEdges} connected link${item.connectedEdges === 1 ? "" : "s"}`;
+      } else {
+        const sourceNode = previewNodesById.get(item.source);
+        const targetNode = previewNodesById.get(item.target);
+        const sourceName = firstLine(sourceNode?.label) || item.source || "";
+        const targetName = firstLine(targetNode?.label) || item.target || "";
+        name =
+          item.label ||
+          (sourceName && targetName
+            ? `${sourceName} → ${targetName}`
+            : sourceName || targetName || item.id || "Connector");
+        if (!summary && item.source && item.target)
+          summary = `${sourceName || item.source} → ${targetName || item.target}`;
+      }
+      nameEl.textContent = name || "Object";
+      if (summary && summary !== name) summaryEl.textContent = summary;
+      else summaryEl.hidden = true;
+      info.append(nameEl, summaryEl);
+      row.append(info);
+      if (status !== "added") {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "history-recover-btn";
+        button.dataset.recoverKind = kind;
+        button.dataset.recoverId = item.id;
+        button.textContent = status === "deleted" ? "Recover" : "Revert";
+        button.title =
+          status === "deleted"
+            ? `Recover ${name} from this version`
+            : `Revert ${name} to this version`;
+        button.disabled = saving || historyPending;
+        row.append(button);
+      }
+      row.setAttribute("aria-label", `${status} ${kind}: ${name}`);
+      listFragment.append(row);
+    };
+    for (const node of diff.nodes ?? []) addRow("node", node);
+    for (const edge of diff.edges ?? []) addRow("edge", edge);
+    historyDiffList.replaceChildren(listFragment);
+  } else {
+    historyMeta.hidden = true;
+    historyMeta.replaceChildren();
+    historyActions.hidden = true;
+    historyDiffSection.hidden = true;
+    historyDiffCounts.textContent = "";
+    historyDiffList.replaceChildren();
+  }
+  historyNote.hidden = !historyNoteText;
+  historyNote.textContent = historyNoteText;
+}
+
+function setHistoryMenu(open, refocus = false) {
+  const supported = Boolean(graph?.shapes);
+  const next = Boolean(open && supported && !saving && !conflict && !drag);
+  if (!next) {
+    if (historyScrub || historyPending) {
+      exitHistoryScrub(false);
+      return;
+    }
+    if (!historyOpen) {
+      historyMenu.hidden = true;
+      historyBtn.setAttribute("aria-expanded", "false");
+      syncHistoryChrome();
+      return;
+    }
+    historyOpen = false;
+    historyMenu.hidden = true;
+    historyBtn.setAttribute("aria-expanded", "false");
+    if (document.activeElement && historyMenu.contains(document.activeElement))
+      document.activeElement.blur?.();
+    if (refocus && graph) canvas.focus({ preventScroll: true });
+    syncHistoryChrome();
+    return;
+  }
+  if (historyOpen) {
+    if (refocus && graph) canvas.focus({ preventScroll: true });
+    return;
+  }
+  if (layoutOpen || layoutPreview || layoutPending) cancelLayoutPreview();
+  setPaperMenu(false);
+  setStyleMenu(false);
+  setViewsMenu(false);
+  if (pagesOpen) setPagesMenu(false);
+  if (presentOpen) setPresentMenu(false);
+  if (layersState.open) setLayersPanel(false);
+  if (linkPagePopoverOpen) setLinkPagePopover(false);
+  if (portsPopoverOpen) setPortsPopover(false);
+  if (componentPopoverOpen) closeComponentPopover();
+  closeRolePopover();
+  if (componentsOpen) setComponentsMenu(false);
+  closeSlash(false);
+  if (searchState.open) closeSearch();
+  historyOpen = true;
+  historyNoteText = "";
+  historyMenu.hidden = false;
+  historyBtn.setAttribute("aria-expanded", "true");
+  renderHistoryMenu();
+}
+
+function applyHistoryResultMeta(result) {
+  if (!result) return;
+  if (result.revision != null) graph.revision = result.revision;
+  const versions = Array.isArray(result.versions)
+    ? result.versions
+    : Array.isArray(result.scene?.versions)
+      ? result.scene.versions
+      : null;
+  if (versions) graph.versions = versions;
+  const maxVersions = result.maxVersions ?? result.scene?.maxVersions;
+  if (Number.isFinite(Number(maxVersions)) && Number(maxVersions) > 0)
+    graph.maxVersions = Math.floor(Number(maxVersions));
+}
+
+function applyHistoryDiffClasses() {
+  const diff = historyScrub?.diff;
+  const statusById = new Map();
+  for (const node of diff?.nodes ?? [])
+    if (node?.id) statusById.set(node.id, node.status);
+  const focusedNode = historyScrub?.focusedNode ?? null;
+  for (const [id, button] of buttons) {
+    button.classList.remove("diff-deleted", "diff-modified", "diff-focused");
+    const status = statusById.get(id);
+    if (status === "deleted") button.classList.add("diff-deleted");
+    else if (status === "modified") button.classList.add("diff-modified");
+    if (focusedNode && focusedNode === id) button.classList.add("diff-focused");
+  }
+  document.body.classList.toggle(
+    "history-focusing",
+    Boolean(
+      historyScrub && (historyScrub.focusedNode || historyScrub.focusedEdge),
+    ),
+  );
+}
+
+function applyHistoryDiffLines(force = false) {
+  const linesEl = $("lines");
+  if (!linesRaw) return;
+  const tierKey = currentDetailTier === "system" ? "system" : "full";
+  const base = linesRaw[tierKey] ?? linesRaw.full;
+  if (!base) return;
+  const diff = historyScrub?.diff;
+  const edgeStatus = new Map();
+  for (const edge of diff?.edges ?? []) {
+    if (edge?.id && (edge.status === "deleted" || edge.status === "modified"))
+      edgeStatus.set(edge.id, edge.status);
+  }
+  const focused = historyScrub?.focusedEdge ?? null;
+  if (!edgeStatus.size && !focused) {
+    const next = linesVariants?.[tierKey] ?? linesVariants?.full;
+    if (next && linesEl.getAttribute("src") !== next) linesEl.src = next;
+    historyLinesCache = { key: "", uri: "" };
+    return;
+  }
+  const signature = `${tierKey}|${base.length}|${[...edgeStatus]
+    .map(([id, status]) => `${id}:${status}`)
+    .join(",")}|${focused ?? ""}`;
+  if (!force && historyLinesCache.key === signature && historyLinesCache.uri) {
+    if (linesEl.getAttribute("src") !== historyLinesCache.uri)
+      linesEl.src = historyLinesCache.uri;
+    return;
+  }
+  let doc;
+  try {
+    doc = new DOMParser().parseFromString(base, "image/svg+xml");
+  } catch {
+    return;
+  }
+  const root = doc?.documentElement;
+  if (!root || doc.querySelector("parsererror")) return;
+  const groups = [...root.querySelectorAll("g[data-edge-id]")];
+  if (!groups.length) {
+    const next = linesVariants?.[tierKey] ?? linesVariants?.full;
+    if (next) linesEl.src = next;
+    return;
+  }
+  for (const group of groups) {
+    const id = group.getAttribute("data-edge-id");
+    const status = edgeStatus.get(id);
+    const active = Boolean(focused && id === focused);
+    if (!active && !status) {
+      if (focused) group.setAttribute("opacity", "0.3");
+      continue;
+    }
+    group.setAttribute("opacity", focused && !active ? "0.45" : "1");
+    const isLabel = group.getAttribute("data-edge-label") === "1";
+    const color = active
+      ? "#0284c7"
+      : status === "deleted"
+        ? "#10b981"
+        : "#f59e0b";
+    const haloColor = active
+      ? "#0284c7"
+      : status === "deleted"
+        ? "#34d399"
+        : "#fbbf24";
+    const haloOpacity = active ? "0.3" : "0.24";
+    const boost = active ? 2 : 1;
+    const haloBoost = active ? 8 : 6;
+    if (active && isLabel) {
+      group.removeAttribute("display");
+      group.setAttribute("display", "inline");
+    }
+    for (const el of [group, ...group.querySelectorAll("*")]) {
+      const tag = el.tagName.toLowerCase();
+      const fill = el.getAttribute("fill");
+      if (fill && fill !== "none") el.setAttribute("fill", color);
+      if (tag === "text" || tag === "tspan") continue;
+      const stroke = el.getAttribute("stroke");
+      if (stroke && stroke !== "none") el.setAttribute("stroke", color);
+    }
+    if (isLabel) continue;
+    for (const pathEl of [...group.querySelectorAll("path")]) {
+      const width = parseFloat(pathEl.getAttribute("stroke-width"));
+      const baseWidth = Number.isFinite(width) ? width : 2;
+      if (!pathEl.hasAttribute("transform")) {
+        const halo = pathEl.cloneNode(true);
+        halo.setAttribute("fill", "none");
+        halo.setAttribute("stroke", haloColor);
+        halo.setAttribute("stroke-opacity", haloOpacity);
+        halo.setAttribute("stroke-width", String(baseWidth + haloBoost));
+        halo.removeAttribute("marker-start");
+        halo.removeAttribute("marker-end");
+        pathEl.parentNode?.insertBefore(halo, pathEl);
+      }
+      pathEl.setAttribute("stroke", color);
+      pathEl.setAttribute("stroke-opacity", "1");
+      pathEl.setAttribute("stroke-width", String(baseWidth + boost));
+    }
+  }
+  const uri = image(new XMLSerializer().serializeToString(doc));
+  historyLinesCache = { key: signature, uri };
+  if (linesEl.getAttribute("src") !== uri) linesEl.src = uri;
+}
+
+function centerHistoryPreview(wx, wy) {
+  if (!Number.isFinite(wx) || !Number.isFinite(wy) || !graph) return;
+  const targetZoom = Math.max(0.55, Math.min(1.5, zoom));
+  const x = canvas.clientWidth / 2 - wx * targetZoom;
+  const y = canvas.clientHeight / 2 - wy * targetZoom;
+  animateViewportTo({ x, y, zoom: targetZoom }, 260);
+}
+
+function historyEdgeFocusPoint(edge) {
+  if (Array.isArray(edge.waypoints) && edge.waypoints.length) {
+    const point = edge.waypoints[Math.floor(edge.waypoints.length / 2)];
+    if (point) return { x: point.x, y: point.y };
+  }
+  const source = graph.nodes.find((node) => node.id === edge.source);
+  const target = graph.nodes.find((node) => node.id === edge.target);
+  const a = source
+    ? { x: source.x + source.width / 2, y: source.y + source.height / 2 }
+    : null;
+  const b = target
+    ? { x: target.x + target.width / 2, y: target.y + target.height / 2 }
+    : null;
+  if (a && b) return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  return a ?? b ?? null;
+}
+
+function focusHistoryDiff(kind, id) {
+  if (!historyScrub || !graph || !id) return;
+  if (kind === "node") {
+    const node = graph.nodes?.find((item) => item.id === id);
+    if (!node) return;
+    historyScrub.focusedNode = id;
+    historyScrub.focusedEdge = null;
+    applyHistoryDiffClasses();
+    applyHistoryDiffLines(true);
+    centerHistoryPreview(node.x + node.width / 2, node.y + node.height / 2);
+  } else if (kind === "edge") {
+    const edge = graph.edges?.find((item) => item.id === id);
+    if (!edge) return;
+    historyScrub.focusedNode = null;
+    historyScrub.focusedEdge = id;
+    applyHistoryDiffClasses();
+    applyHistoryDiffLines(true);
+    const point = historyEdgeFocusPoint(edge);
+    if (point) centerHistoryPreview(point.x, point.y);
+  } else {
+    return;
+  }
+  for (const row of historyDiffList.querySelectorAll(".history-diff-row")) {
+    const active =
+      (row.dataset.diffKind === "node" &&
+        historyScrub.focusedNode === row.dataset.diffId) ||
+      (row.dataset.diffKind === "edge" &&
+        historyScrub.focusedEdge === row.dataset.diffId);
+    row.classList.toggle("focused", active);
+  }
+}
+
+function mountHistoryPreviewScene(scene, diff) {
+  historyLinesCache = { key: "", uri: "" };
+  mountScene(scene, {
+    preserveUndo: true,
+    preserveBaselines: true,
+    keepHistory: true,
+    historyPreview: true,
+  });
+  applyHistoryDiffClasses();
+  applyHistoryDiffLines(true);
+  renderHistoryMenu();
+}
+
+async function scrubToIndex(index) {
+  if (!graph?.shapes) return;
+  const versions = historyVersions();
+  const max = versions.length;
+  if (!versions.length) {
+    if (historyScrub) exitHistoryScrub(true);
+    return;
+  }
+  const clamped = Math.max(0, Math.min(max, Math.round(Number(index) || 0)));
+  if (clamped >= max) {
+    if (historyScrub) {
+      exitHistoryScrub(true);
+    } else {
+      if (historyPending || historyAbort) {
+        const priorAbort = historyAbort;
+        historyAbort = null;
+        historyPending = false;
+        priorAbort?.abort();
+        controls();
+      }
+      renderHistoryMenu();
+    }
+    return;
+  }
+  const version = versions[clamped];
+  if (!version?.id) return;
+  if (historyScrub) {
+    const activeIndex = (() => {
+      const found = historyVersionIndex(historyScrub.snapshotId, versions);
+      return found >= 0 ? found : (historyScrub.index ?? -1);
+    })();
+    if (activeIndex === clamped) {
+      if (historyPending && historyAbort?.historyIndex !== clamped) {
+        const priorAbort = historyAbort;
+        historyAbort = null;
+        historyPending = false;
+        priorAbort?.abort();
+        controls();
+        if (historyOpen) renderHistoryMenu();
+      }
+      return;
+    }
+  }
+  if (historyPending && historyAbort?.historyIndex === clamped) return;
+  let liveSnapshot = historyScrub?.liveSceneSnapshot;
+  let liveChanges = historyScrub?.liveChanges;
+  let baselineDirty = historyScrub?.baselineDirty;
+  let baselineViewport = historyScrub?.baselineViewport;
+  if (!liveSnapshot) {
+    pending?.abort();
+    generation++;
+    const edits = changes();
+    baselineDirty = dirty(edits);
+    liveChanges = { ...edits, revision: graph.revision };
+    baselineViewport = { x: tx, y: ty, zoom };
+    liveSnapshot = captureLiveHistorySnapshot(
+      liveChanges,
+      baselineDirty,
+      baselineViewport,
+    );
+  }
+  historyPending = true;
+  const priorAbort = historyAbort;
+  const controller = new AbortController();
+  controller.historyIndex = clamped;
+  historyAbort = controller;
+  priorAbort?.abort();
+  controls();
+  try {
+    const result = await request(
+      "/api/preview",
+      "POST",
+      {
+        ...(historyScrub?.liveChanges ?? liveChanges),
+        history_preview: { snapshot_id: version.id },
+      },
+      controller.signal,
+    );
+    if (controller !== historyAbort) return;
+    const preview = result?.historyPreview;
+    if (!preview?.scene) throw new Error("Version preview unavailable");
+    historyAbort = null;
+    historyPending = false;
+    const previous = historyScrub;
+    historyScrub = {
+      snapshotId: preview.snapshotId ?? version.id,
+      label: preview.label || version.label || "",
+      createdAt: preview.createdAt ?? version.createdAt ?? null,
+      trigger: preview.trigger ?? version.trigger ?? "",
+      diff: normalizeHistoryDiff(preview.diff),
+      liveSceneSnapshot: previous?.liveSceneSnapshot ?? liveSnapshot,
+      liveChanges: previous?.liveChanges ?? liveChanges,
+      baselineDirty: previous?.baselineDirty ?? baselineDirty,
+      baselineViewport: previous?.baselineViewport ?? baselineViewport,
+      focusedNode: null,
+      focusedEdge: null,
+      index: clamped,
+      nodeCount: Array.isArray(preview.scene.nodes)
+        ? preview.scene.nodes.length
+        : (version.nodeCount ?? 0),
+      edgeCount: Array.isArray(preview.scene.edges)
+        ? preview.scene.edges.length
+        : (version.edgeCount ?? 0),
+    };
+    historyNoteText = "";
+    mountHistoryPreviewScene(preview.scene, historyScrub.diff);
+  } catch (e) {
+    if (controller !== historyAbort) return;
+    historyAbort = null;
+    historyPending = false;
+    if (e.name === "AbortError") {
+      controls();
+      return;
+    }
+    historyNoteText = e.message;
+    controls(e.message);
+    if (historyOpen) renderHistoryMenu();
+  }
+}
+
+function exitHistoryScrub(keepOpen = true) {
+  const scrub = historyScrub;
+  const priorAbort = historyAbort;
+  historyAbort = null;
+  priorAbort?.abort();
+  historyPending = false;
+  historyScrub = null;
+  document.body.classList.remove("history-focusing");
+  historyLinesCache = { key: "", uri: "" };
+  if (scrub?.liveSceneSnapshot) {
+    const snap = scrub.liveSceneSnapshot;
+    mountScene(snap.graph, {
+      preserveUndo: true,
+      preserveBaselines: true,
+      keepHistory: true,
+      preserveViewport: true,
+    });
+    expandedTrunks = [...(snap.expandedTrunks ?? [])];
+    trunks = cloneTrunks(snap.trunks ?? []);
+    for (const trunk of trunks) {
+      if (trunk && trunk.id != null)
+        trunk.expanded = expandedTrunks.includes(String(trunk.id));
+    }
+    layoutConstraints = cloneConstraints(snap.layoutConstraints ?? []);
+    if (snap.layoutConstraints)
+      graph.layout_constraints = cloneConstraints(snap.layoutConstraints);
+    previewedStyle = snap.previewedStyle;
+    selection.clear();
+    for (const id of snap.selectionIds ?? []) {
+      const node = graph.nodes.find((item) => item.id === id);
+      if (node && !node.hidden) selection.add(node);
+    }
+    const selectionById = new Map(
+      [...selection].map((node) => [node.id, node]),
+    );
+    selectionOrder = (snap.selectionOrder ?? [])
+      .filter((id) => selectionById.has(id))
+      .map((id) => selectionById.get(id));
+    for (const node of graph.nodes)
+      buttons.get(node.id)?.classList.toggle("chosen", selection.has(node));
+    selectedEdge =
+      snap.selectedEdge && graph.edges.includes(snap.selectedEdge.link)
+        ? { ...snap.selectedEdge }
+        : null;
+    const viewport = snap.viewport ?? scrub.baselineViewport ?? {};
+    if (Number.isFinite(viewport.x)) tx = viewport.x;
+    if (Number.isFinite(viewport.y)) ty = viewport.y;
+    if (Number.isFinite(viewport.zoom))
+      zoom = Math.max(0.02, Math.min(5, viewport.zoom));
+    view();
+    if (selectedEdge && plainLines) {
+      connections(plainLines, {
+        id: selectedEdge.link.id,
+        center: selectedEdge.center,
+        endpoints: selectedEdge.endpoints,
+        labels: selectedEdge.labels,
+        svg: plainLines,
+      });
+    }
+    showTrunks();
+    showRoute();
+    controls();
+  }
+  historyOpen = Boolean(keepOpen && graph?.shapes && !saving && !conflict);
+  historyNoteText = "";
+  historyMenu.hidden = !historyOpen;
+  historyBtn.setAttribute("aria-expanded", String(historyOpen));
+  if (historyOpen) {
+    renderHistoryMenu();
+  } else {
+    if (document.activeElement && historyMenu.contains(document.activeElement))
+      document.activeElement.blur?.();
+    syncHistoryChrome();
+    if (keepOpen && graph) canvas.focus?.({ preventScroll: true });
+  }
+}
+
+async function captureCheckpoint(label) {
+  if (!graph?.shapes || saving || conflict || historyPending) return;
+  if (historyScrub) exitHistoryScrub(true);
+  const trimmed = String(label ?? "").trim();
+  pendingReflowFrames.clear();
+  pending?.abort();
+  generation++;
+  saving = true;
+  historyNoteText = "";
+  const edits = changes();
+  const hadEdits = dirty(edits);
+  controls("Saving checkpoint…");
+  try {
+    const result = await request("/api/diagram", "PATCH", {
+      ...edits,
+      history_action: {
+        action: "capture",
+        ...(trimmed ? { label: trimmed } : {}),
+      },
+    });
+    graph.revision =
+      result.revision ?? result.scene?.revision ?? graph.revision;
+    const nextVersions = Array.isArray(result.versions)
+      ? result.versions
+      : result.scene?.versions;
+    if (Array.isArray(nextVersions)) graph.versions = nextVersions;
+    const maxVersions = result.maxVersions ?? result.scene?.maxVersions;
+    if (Number.isFinite(Number(maxVersions)) && Number(maxVersions) > 0)
+      graph.maxVersions = Math.floor(Number(maxVersions));
+    if (hadEdits)
+      syncSavedBaselines({
+        ...result,
+        trunks: result.trunks ?? result.scene?.trunks,
+      });
+    historyLabelInput.value = "";
+    historyNoteText = "";
+    saving = false;
+    controls("Saved checkpoint");
+    if (historyOpen) renderHistoryMenu();
+    else syncHistoryChrome();
+  } catch (e) {
+    saving = false;
+    historyNoteText = e.message;
+    controls(e.message);
+    if (historyOpen) renderHistoryMenu();
+  }
+}
+
+async function restoreVersion(snapshotId) {
+  if (!historyScrub || saving || conflict || historyPending) return;
+  const scrub = historyScrub;
+  const snap = scrub.liveSceneSnapshot;
+  const liveChanges = scrub.liveChanges ?? snap.liveChanges;
+  const priorAbort = historyAbort;
+  historyAbort = null;
+  priorAbort?.abort();
+  historyPending = true;
+  historyNoteText = "";
+  controls("Restoring version…");
+  try {
+    const result = await request("/api/diagram", "PATCH", {
+      ...liveChanges,
+      history_action: { action: "restore", snapshot_id: snapshotId },
+    });
+    if (!result?.scene) throw new Error("Restore scene unavailable");
+    historyScrub = null;
+    historyPending = false;
+    document.body.classList.remove("history-focusing");
+    historyLinesCache = { key: "", uri: "" };
+    if (result.previousSnapshot)
+      undo.push({
+        historySnapshot: {
+          snapshot: result.previousSnapshot,
+          label: "Restore version",
+        },
+      });
+    redo.length = 0;
+    mountScene(result.scene, { preserveUndo: true, keepHistory: true });
+    applyHistoryResultMeta(result);
+    historyOpen = true;
+    historyNoteText = "Restored version (Undo to revert)";
+    controls("Restored version (Undo to revert)");
+    renderHistoryMenu();
+  } catch (e) {
+    historyPending = false;
+    historyNoteText = e.message;
+    controls(e.message);
+    if (historyOpen) renderHistoryMenu();
+  }
+}
+
+function historyRecoveredIds(value) {
+  if (!value) return [];
+  if (typeof value === "string") return [value];
+  if (typeof value === "number") return [];
+  if (Array.isArray(value))
+    return value
+      .map((item) =>
+        typeof item === "string"
+          ? item
+          : item && typeof item === "object"
+            ? (item.id ?? null)
+            : null,
+      )
+      .filter((item) => typeof item === "string" && item);
+  if (typeof value === "object") {
+    if (typeof value.id === "string") return [value.id];
+    if (Array.isArray(value.ids))
+      return value.ids.filter((item) => typeof item === "string");
+  }
+  return [];
+}
+
+async function recoverObject(isNode, id) {
+  if (!historyScrub || saving || conflict || historyPending) return;
+  const scrub = historyScrub;
+  const snap = scrub.liveSceneSnapshot;
+  const liveChanges = scrub.liveChanges ?? snap.liveChanges;
+  const priorAbort = historyAbort;
+  historyAbort = null;
+  priorAbort?.abort();
+  historyPending = true;
+  historyNoteText = "";
+  controls("Recovering object…");
+  try {
+    const result = await request("/api/diagram", "PATCH", {
+      ...liveChanges,
+      history_action: isNode
+        ? {
+            action: "recover-node",
+            snapshot_id: scrub.snapshotId,
+            node_id: id,
+          }
+        : {
+            action: "recover-edge",
+            snapshot_id: scrub.snapshotId,
+            edge_id: id,
+          },
+    });
+    if (!result?.scene) throw new Error("Recovery scene unavailable");
+    historyScrub = null;
+    historyPending = false;
+    document.body.classList.remove("history-focusing");
+    historyLinesCache = { key: "", uri: "" };
+    if (result.previousSnapshot)
+      undo.push({
+        historySnapshot: {
+          snapshot: result.previousSnapshot,
+          label: "Recover object",
+        },
+      });
+    redo.length = 0;
+    mountScene(result.scene, { preserveUndo: true, keepHistory: true });
+    applyHistoryResultMeta(result);
+    historyOpen = true;
+    const rawNodes = result.recoveredNodes;
+    const rawEdges = result.recoveredEdges;
+    const nodeIds = historyRecoveredIds(rawNodes);
+    const edgeIds = historyRecoveredIds(rawEdges);
+    const nodeCount = typeof rawNodes === "number" ? rawNodes : nodeIds.length;
+    const edgeCount = typeof rawEdges === "number" ? rawEdges : edgeIds.length;
+    const selectedNodeIds = nodeIds.length
+      ? nodeIds
+      : isNode && nodeCount > 0
+        ? [id]
+        : [];
+    const selectedEdgeIds = edgeIds.length
+      ? edgeIds
+      : !isNode && edgeCount > 0
+        ? [id]
+        : [];
+    if (selectedNodeIds.length) {
+      clearEdge();
+      selectedNodeIds.forEach((nodeId, index) => {
+        const node = graph.nodes.find((item) => item.id === nodeId);
+        if (node) select(node, index > 0);
+      });
+    } else if (selectedEdgeIds.length) {
+      const link = graph.edges.find((edge) => edge.id === selectedEdgeIds[0]);
+      if (link) {
+        select(null);
+        const source = graph.nodes.find((node) => node.id === link.source);
+        const target = graph.nodes.find((node) => node.id === link.target);
+        const point = (node) =>
+          node
+            ? { x: node.x + node.width / 2, y: node.y + node.height / 2 }
+            : { x: 0, y: 0 };
+        const endpoints = { source: point(source), target: point(target) };
+        const center = {
+          x: (endpoints.source.x + endpoints.target.x) / 2,
+          y: (endpoints.source.y + endpoints.target.y) / 2,
+        };
+        selectedEdge = { link, center, endpoints, labels: [] };
+        if (plainLines)
+          connections(plainLines, {
+            id: link.id,
+            center,
+            endpoints,
+            labels: [],
+            svg: plainLines,
+          });
+      }
+    }
+    let note;
+    if (nodeCount > 0)
+      note = `Recovered ${nodeCount} object${nodeCount === 1 ? "" : "s"}${edgeCount > 0 ? ` (+${edgeCount} link${edgeCount === 1 ? "" : "s"})` : ""} · Undo to revert`;
+    else if (edgeCount > 0)
+      note = `Recovered ${edgeCount} link${edgeCount === 1 ? "" : "s"} · Undo to revert`;
+    else note = "Recovered object · Undo to revert";
+    historyNoteText = note;
+    controls(note);
+    renderHistoryMenu();
+  } catch (e) {
+    historyPending = false;
+    historyNoteText = e.message;
+    controls(e.message);
+    if (historyOpen) renderHistoryMenu();
+  }
+}
+
+async function deleteSnapshot(snapshotId) {
+  if (!snapshotId || saving || conflict || historyPending) return;
+  if (historyScrub) exitHistoryScrub(true);
+  historyPending = true;
+  historyNoteText = "";
+  controls("Deleting checkpoint…");
+  try {
+    const result = await request("/api/diagram", "PATCH", {
+      positions: {},
+      history_action: { action: "delete", snapshot_id: snapshotId },
+    });
+    graph.revision = result.revision ?? graph.revision;
+    const nextVersions = Array.isArray(result.versions)
+      ? result.versions
+      : result.scene?.versions;
+    if (Array.isArray(nextVersions)) graph.versions = nextVersions;
+    const maxVersions = result.maxVersions ?? result.scene?.maxVersions;
+    if (Number.isFinite(Number(maxVersions)) && Number(maxVersions) > 0)
+      graph.maxVersions = Math.floor(Number(maxVersions));
+    historyPending = false;
+    controls("Checkpoint deleted");
+    if (historyOpen) renderHistoryMenu();
+    else syncHistoryChrome();
+  } catch (e) {
+    historyPending = false;
+    historyNoteText = e.message;
+    controls(e.message);
+    if (historyOpen) renderHistoryMenu();
+  }
+}
+
+function stepHistory(delta) {
+  if (!graph?.shapes) return;
+  const versions = historyVersions();
+  if (!versions.length) return;
+  const max = versions.length;
+  let current = max;
+  if (historyScrub) {
+    const found = historyVersionIndex(historyScrub.snapshotId, versions);
+    current =
+      found >= 0
+        ? found
+        : Math.min(Math.max(0, historyScrub.index ?? 0), max - 1);
+  } else if (historyPending && historyAbort?.historyIndex != null) {
+    current = historyAbort.historyIndex;
+  }
+  const next = Math.max(0, Math.min(max, current + delta));
+  if (next === current) return;
+  if (next === max) exitHistoryScrub(true);
+  else scrubToIndex(next);
+}
+
+historyBtn.onclick = () => setHistoryMenu(!historyOpen);
+historyClose.onclick = () => setHistoryMenu(false, true);
+historyCaptureForm.onsubmit = (e) => {
+  e.preventDefault();
+  captureCheckpoint(historyLabelInput.value);
+};
+historyPrev.onclick = () => stepHistory(-1);
+historyNext.onclick = () => stepHistory(1);
+historyLive.onclick = () => exitHistoryScrub(true);
+historyRestore.onclick = () => {
+  if (historyScrub) restoreVersion(historyScrub.snapshotId);
+};
+historyRange.oninput = () => scrubToIndex(Number(historyRange.value));
+historyStops.addEventListener("click", (e) => {
+  const button = e.target.closest?.("button[data-history-index]");
+  if (!button) return;
+  const index = Number(button.dataset.historyIndex);
+  if (!Number.isFinite(index)) return;
+  scrubToIndex(index);
+});
+historyMeta.addEventListener("click", (e) => {
+  const button = e.target.closest?.(".history-delete");
+  if (!button || !historyScrub) return;
+  deleteSnapshot(historyScrub.snapshotId);
+});
+historyDiffList.addEventListener("click", (e) => {
+  const recover = e.target.closest?.(".history-recover-btn");
+  if (recover) {
+    e.stopPropagation();
+    const kind = recover.dataset.recoverKind;
+    const id = recover.dataset.recoverId;
+    if (kind && id) recoverObject(kind === "node", id);
+    return;
+  }
+  const row = e.target.closest?.(".history-diff-row");
+  if (!row) return;
+  focusHistoryDiff(row.dataset.diffKind, row.dataset.diffId);
+});
+historyDiffList.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  if (e.target.closest?.(".history-recover-btn")) return;
+  const row = e.target.closest?.(".history-diff-row");
+  if (!row) return;
+  e.preventDefault();
+  focusHistoryDiff(row.dataset.diffKind, row.dataset.diffId);
+});
+
 function mountScene(data, opts = {}) {
+  if (!opts.keepHistory) resetHistoryState();
   pending?.abort();
   pending = null;
   previewing = false;
@@ -16543,8 +17927,10 @@ function mountScene(data, opts = {}) {
   selectedEdge = null;
   selection.clear();
   selectionOrder = [];
-  undo.length = 0;
-  redo.length = 0;
+  if (!opts.preserveUndo) {
+    undo.length = 0;
+    redo.length = 0;
+  }
   conflict = false;
   tool = "select";
   styling = false;
@@ -16695,20 +18081,23 @@ function mountScene(data, opts = {}) {
     ensureUnlockedMetadata(node);
   }
   syncAllComponentOverrides();
-  savedComponents = (graph.components ?? []).map(cloneComponentDef);
+  if (!opts.preserveBaselines)
+    savedComponents = (graph.components ?? []).map(cloneComponentDef);
   graph.layout_constraints = cloneConstraints(graph.layout_constraints ?? []);
   layoutConstraints = cloneConstraints(graph.layout_constraints);
-  savedLayoutConstraints = cloneConstraints(graph.layout_constraints);
+  if (!opts.preserveBaselines)
+    savedLayoutConstraints = cloneConstraints(graph.layout_constraints);
   graph.paper = {
     pattern: graph.paper?.pattern ?? "dots",
     tone: graph.paper?.tone ?? "theme",
   };
-  savedPaper = { ...graph.paper };
+  if (!opts.preserveBaselines) savedPaper = { ...graph.paper };
   graph.style = normalizeVisualStyle(graph.style);
-  savedStyle = graph.style;
+  if (!opts.preserveBaselines) savedStyle = graph.style;
   previewedStyle = graph.style;
   graph.designSystem = normalizeDesignSystem(graph.designSystem);
-  savedDesignSystem = cloneDesignSystem(graph.designSystem);
+  if (!opts.preserveBaselines)
+    savedDesignSystem = cloneDesignSystem(graph.designSystem);
   renderStyleMenu();
   renderDesignSystemMenu();
   applyGrid();
@@ -16716,9 +18105,9 @@ function mountScene(data, opts = {}) {
   graph.collaborators = Array.isArray(graph.collaborators)
     ? graph.collaborators
     : [];
-  savedBookmarks = cloneBookmarks(graph.bookmarks);
+  if (!opts.preserveBaselines) savedBookmarks = cloneBookmarks(graph.bookmarks);
   expandedTrunks = normalizeTrunks(graph.expanded_trunks ?? []);
-  savedExpandedTrunks = [...expandedTrunks];
+  if (!opts.preserveBaselines) savedExpandedTrunks = [...expandedTrunks];
   graph.trunks = cloneTrunks(graph.trunks);
   trunks = cloneTrunks(graph.trunks);
   graph.pages = normalizePages(graph.pages);
@@ -16741,8 +18130,12 @@ function mountScene(data, opts = {}) {
   graph.presentationLoopPauseMs =
     Number.isFinite(loopPauseMs) && loopPauseMs >= 0 ? loopPauseMs : 350;
   prunePresentationFrames();
-  savedPresentationFrames = clonePresentationFrames(graph.presentation_frames);
-  savedEdges = rememberEdges();
+  if (!opts.preserveBaselines) {
+    savedPresentationFrames = clonePresentationFrames(
+      graph.presentation_frames,
+    );
+    savedEdges = rememberEdges();
+  }
   syncFocusChrome();
   $("board").textContent = {
     architecture: "Draw",
@@ -16759,7 +18152,7 @@ function mountScene(data, opts = {}) {
     linesEl.style.height = "0px";
   }
   showTrunks();
-  original = snapshot(graph.nodes);
+  if (!opts.preserveBaselines) original = snapshot(graph.nodes);
   for (const node of graph.nodes) if (!node.hidden) mount(node);
   const savedViewport = opts.restoreViewport
     ? pageViewports.get(graph.activePage)

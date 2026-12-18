@@ -267,6 +267,7 @@ impl Architecture {
     }
 
     pub(super) fn toggle_components(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.discard_history_scrub(cx);
         if self.components_open {
             self.close_components(w, cx);
             return;

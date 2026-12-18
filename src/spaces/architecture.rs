@@ -10,6 +10,7 @@ pub(crate) use direct::{CYCLE, Direction, change_shape};
 pub(crate) mod eraser;
 mod files;
 pub(crate) mod formats;
+mod history;
 pub(crate) mod ink;
 pub(crate) mod insertion;
 mod inspector;
@@ -155,6 +156,11 @@ pub struct Architecture {
     design_system_open: bool,
     ds_selected_role: gpui_flow::SemanticRole,
     ds_status: Option<String>,
+    history_open: bool,
+    history_scrub: Option<history::HistoryScrubSession>,
+    history_input: Entity<InputState>,
+    history_renaming: Option<String>,
+    history_status: Option<String>,
     present_open: bool,
     presenting: bool,
     present_panels: Option<(bool, bool)>,
@@ -411,6 +417,9 @@ impl Architecture {
         self.page = 0;
     }
     fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut FlowState)) {
+        if self.history_scrub.is_some() {
+            self.discard_history_scrub(cx);
+        }
         self.core.state.update(cx, |s, cx| {
             if s.interactive {
                 f(s);
@@ -533,6 +542,7 @@ impl Architecture {
         native: bool,
         cx: &mut Context<Self>,
     ) {
+        self.discard_history_scrub(cx);
         self.discard_layout_preview(cx);
         self.stop_presentation_mode(None, cx);
         self.show_style = false;
@@ -573,6 +583,7 @@ impl Architecture {
         let components = graph.components;
         let style = graph.style;
         let design_system = graph.design_system.clone();
+        let versions = graph.versions;
         self.edit(cx, |s| {
             s.push_document_undo();
             s.set_nodes(graph.nodes);
@@ -584,6 +595,7 @@ impl Architecture {
             s.set_layout_constraints(graph.layout_constraints);
             s.presentation_frames = presentation_frames;
             s.set_components(components);
+            s.set_version_snapshots(versions);
             if native {
                 s.viewport = graph.viewport;
             } else {
@@ -1048,6 +1060,7 @@ impl Architecture {
 }
 impl Architecture {
     fn open_slash(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.discard_history_scrub(cx);
         self.discard_layout_preview(cx);
         self.views_open = false;
         self.renaming_bookmark = None;
@@ -1536,6 +1549,7 @@ impl Render for Architecture {
                     && e.modifiers == Modifiers::default()
                     && s.tool == "select"
                     && !s.space_pan
+                    && s.history_scrub.is_none()
                     && s.editing.is_none()
                     && s.core.state.read(cx).interactive
                     && s.core.state.read(cx).selection_box.is_some()
@@ -1782,8 +1796,84 @@ impl Render for Architecture {
                 cx.stop_propagation();
                 return;
             }
+            if this.history_open {
+                let input_focused = this.history_input.focus_handle(cx).is_focused(w);
+                if input_focused {
+                    if key.key == "escape" {
+                        cx.stop_propagation();
+                        if !event.is_held {
+                            this.cancel_history_input(w, cx);
+                        }
+                        return;
+                    }
+                    if key.key == "enter"
+                        && !key.modifiers.platform
+                        && !key.modifiers.control
+                        && !key.modifiers.alt
+                    {
+                        cx.stop_propagation();
+                        if !event.is_held {
+                            if this.history_renaming.is_some() {
+                                this.commit_history_rename(w, cx);
+                            } else {
+                                this.capture_checkpoint(w, cx);
+                            }
+                        }
+                        return;
+                    }
+                    return;
+                }
+                if key.key == "escape" {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        this.cancel_history_scrub(w, cx);
+                        this.history_open = false;
+                        this.history_renaming = None;
+                        this.history_status = None;
+                        cx.notify();
+                    }
+                    return;
+                }
+                if key.modifiers.shift
+                    && !key.modifiers.platform
+                    && !key.modifiers.control
+                    && !key.modifiers.alt
+                    && key.key.eq_ignore_ascii_case("v")
+                {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        this.toggle_history(w, cx);
+                    }
+                    return;
+                }
+                if !key.modifiers.platform
+                    && !key.modifiers.control
+                    && !key.modifiers.alt
+                    && matches!(key.key.as_str(), "left" | "[")
+                {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        this.step_history_scrub(-1, cx);
+                    }
+                    return;
+                }
+                if !key.modifiers.platform
+                    && !key.modifiers.control
+                    && !key.modifiers.alt
+                    && matches!(key.key.as_str(), "right" | "]")
+                {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        this.step_history_scrub(1, cx);
+                    }
+                    return;
+                }
+                cx.stop_propagation();
+                return;
+            }
             let no_text_input = this.editing.is_none()
                 && this.slash.is_none()
+                && !this.history_input.focus_handle(cx).is_focused(w)
                 && !this.search.focus_handle(cx).is_focused(w)
                 && !this.page_input.focus_handle(cx).is_focused(w)
                 && !this.bookmark_input.focus_handle(cx).is_focused(w)
@@ -2159,6 +2249,22 @@ impl Render for Architecture {
                 this.toggle_selected_pin(w, cx);
                 return;
             }
+            if !this.presenting
+                && no_text_input
+                && key.modifiers.shift
+                && !key.modifiers.platform
+                && !key.modifiers.control
+                && !key.modifiers.alt
+                && key.key.eq_ignore_ascii_case("v")
+                && !event.is_held
+                && this.editing.is_none()
+                && this.slash.is_none()
+                && this.file_input.is_none()
+            {
+                cx.stop_propagation();
+                this.toggle_history(w, cx);
+                return;
+            }
             if key.modifiers.shift
                 && !key.modifiers.platform
                 && !key.modifiers.control
@@ -2459,7 +2565,8 @@ impl Render for Architecture {
                 && !self.space_pan
                 && self.tool == "select"
                 && !self.presenting
-                && !self.design_system_open,
+                && !self.design_system_open
+                && !self.history_open,
             |el| {
                 el.when_some(self.selection_bar(cx), |el, bar| el.child(bar))
                     .when_some(self.branch_controls(cx), |el, controls| el.child(controls))
@@ -2470,6 +2577,7 @@ impl Render for Architecture {
             |el| el.child(self.dock(cx)),
         )
         .child(self.design_system_popover(cx))
+        .child(self.history_popover(cx))
         .when_some(self.focus_exit(cx), |el, exit| el.child(exit))
         .when_some(self.focus_reveal(cx), |el, reveal| el.child(reveal))
         .when_some(self.presentation_overlay(cx), |el, overlay| {
@@ -2900,6 +3008,14 @@ impl Dashboard for Architecture {
             },
         )
         .detach();
+        let history_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Checkpoint name (optional)..."));
+        cx.subscribe_in(&history_input, window, |_, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         let slide_title_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Slide title…"));
         cx.subscribe_in(
@@ -3019,6 +3135,11 @@ impl Dashboard for Architecture {
             design_system_open: false,
             ds_selected_role: gpui_flow::SemanticRole::Service,
             ds_status: None,
+            history_open: false,
+            history_scrub: None,
+            history_input,
+            history_renaming: None,
+            history_status: None,
             present_open: false,
             presenting: false,
             present_panels: None,
@@ -3170,6 +3291,7 @@ impl Dashboard for Architecture {
                 KeyHelp::new("⇧P", "Pin or unpin shapes in layout"),
                 KeyHelp::new("⇧Y", "Switch visual style"),
                 KeyHelp::new("⇧D", "Design system tokens"),
+                KeyHelp::new("⇧V", "Version history and object recovery"),
                 KeyHelp::new("F / ⌘\\", "Toggle focus mode"),
                 KeyHelp::new("⌘F", "Find in diagram"),
                 KeyHelp::new("⌘[ / ⌘]", "Back / forward pages"),

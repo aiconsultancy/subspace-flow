@@ -1,3 +1,4 @@
+use super::history::unix_now_secs;
 use super::*;
 use crate::diagram::{digest, lock, read};
 use gpui_flow::FlowEdge;
@@ -822,6 +823,47 @@ mod tests {
     }
 
     #[test]
+    fn version_snapshots_mark_dirty_and_history_scrub_preserves_clean_state() {
+        use crate::spaces::architecture::formats::{self, DEFAULT_PAGE_ID};
+        let mut state = FlowState::new(vec![card("a", "Review", "rectangle")], vec![]);
+        let lib = Library::new();
+        let mut session = Session::default();
+        let file = || File {
+            path: "History review.json".into(),
+            revision: "saved".into(),
+        };
+        session.saved(file(), Drawing::snapshot(&state, &lib).graph);
+        session.refresh(&state);
+        assert!(!session.dirty);
+
+        let snapshot =
+            state.capture_version_snapshot("First", gpui_flow::SnapshotTrigger::Checkpoint, 1);
+        session.refresh(&state);
+        assert!(session.dirty);
+
+        let graph = formats::document(&state);
+        session.saved(file(), graph.clone());
+        session.refresh(&state);
+        assert!(!session.dirty);
+
+        let baseline = graph;
+        let pages = vec![formats::DrawingPage {
+            id: DEFAULT_PAGE_ID.to_owned(),
+            name: formats::DEFAULT_PAGE_NAME.to_owned(),
+            graph: baseline.clone(),
+        }];
+        state.nodes.clear();
+        state.rebuild_lookup();
+        session.refresh_with_history_baseline(&state, None, &baseline, &pages, DEFAULT_PAGE_ID);
+        assert!(!session.dirty);
+        assert_eq!(snapshot.id, "snap-1");
+
+        assert!(state.delete_version_snapshot(&snapshot.id));
+        session.refresh_with_history_baseline(&state, None, &baseline, &pages, DEFAULT_PAGE_ID);
+        assert!(session.dirty);
+    }
+
+    #[test]
     fn fresh_untitled_session_starts_clean_with_default_overview_page() {
         use crate::spaces::architecture::formats::{
             self, DEFAULT_PAGE_ID, DEFAULT_PAGE_NAME, DrawingPage,
@@ -856,6 +898,7 @@ pub(super) struct Session {
     saved_layout_constraints: Vec<gpui_flow::LayoutConstraint>,
     saved_presentation_frames: Vec<gpui_flow::PresentationFrame>,
     saved_components: Vec<gpui_flow::ComponentDef>,
+    saved_versions: Vec<gpui_flow::VersionSnapshot>,
     saved_pages: Vec<formats::DrawingPage>,
     saved_active_page: String,
     pub(super) dirty: bool,
@@ -879,6 +922,7 @@ impl Default for Session {
             saved_layout_constraints: Vec::new(),
             saved_presentation_frames: Vec::new(),
             saved_components: Vec::new(),
+            saved_versions: Vec::new(),
             saved_pages: vec![formats::DrawingPage {
                 id: formats::DEFAULT_PAGE_ID.to_owned(),
                 name: formats::DEFAULT_PAGE_NAME.to_owned(),
@@ -944,7 +988,7 @@ fn edges_match(saved: &[FlowEdge], live: &[FlowEdge]) -> bool {
         })
 }
 
-fn document_matches(live: &document::Document, saved: &document::Document) -> bool {
+fn document_content_matches(live: &document::Document, saved: &document::Document) -> bool {
     live.paper == saved.paper
         && live.style == saved.style
         && live.design_system == saved.design_system
@@ -957,7 +1001,16 @@ fn document_matches(live: &document::Document, saved: &document::Document) -> bo
         && edges_match(&saved.edges, &live.edges)
 }
 
-fn state_matches(state: &FlowState, nodes: &[FlowNode], saved: &document::Document) -> bool {
+fn document_matches(live: &document::Document, saved: &document::Document) -> bool {
+    document_content_matches(live, saved) && live.versions == saved.versions
+}
+
+fn state_matches(
+    state: &FlowState,
+    nodes: &[FlowNode],
+    saved: &document::Document,
+    versions: &[gpui_flow::VersionSnapshot],
+) -> bool {
     saved.paper.unwrap_or_default() == state.paper
         && saved.style == state.style
         && saved.design_system == state.design_system
@@ -968,6 +1021,7 @@ fn state_matches(state: &FlowState, nodes: &[FlowNode], saved: &document::Docume
         && saved.components == state.components
         && nodes_match(&saved.nodes, nodes)
         && edges_match(&saved.edges, &state.edges)
+        && saved.versions == versions
 }
 
 impl Session {
@@ -1001,6 +1055,34 @@ impl Session {
         pages: &[formats::DrawingPage],
         active_page: &str,
     ) {
+        self.refresh_with_baselines(state, preview_baseline, None, pages, active_page);
+    }
+
+    pub(super) fn refresh_with_history_baseline(
+        &mut self,
+        state: &FlowState,
+        preview_baseline: Option<&[gpui_flow::FlowNode]>,
+        history_baseline: &document::Document,
+        pages: &[formats::DrawingPage],
+        active_page: &str,
+    ) {
+        self.refresh_with_baselines(
+            state,
+            preview_baseline,
+            Some(history_baseline),
+            pages,
+            active_page,
+        );
+    }
+
+    fn refresh_with_baselines(
+        &mut self,
+        state: &FlowState,
+        preview_baseline: Option<&[gpui_flow::FlowNode]>,
+        history_baseline: Option<&document::Document>,
+        pages: &[formats::DrawingPage],
+        active_page: &str,
+    ) {
         let nodes = preview_baseline.unwrap_or(&state.nodes);
         // Selection, layout measurements and camera navigation are transient
         // and do not constitute a drawing edit. Layer order is explicit state.
@@ -1018,8 +1100,13 @@ impl Session {
                 }
             }
         }
-        let active_dirty =
-            saved_active.is_some_and(|saved| !state_matches(state, nodes, &saved.graph));
+        let active_dirty = saved_active.is_some_and(|saved| match history_baseline {
+            Some(baseline) => {
+                !document_content_matches(baseline, &saved.graph)
+                    || saved.graph.versions != state.version_snapshots
+            }
+            None => !state_matches(state, nodes, &saved.graph, &state.version_snapshots),
+        });
         self.dirty = self.recovered || pages_dirty || active_dirty;
     }
 
@@ -1070,6 +1157,7 @@ impl Session {
         self.saved_layout_constraints = graph.layout_constraints.clone();
         self.saved_presentation_frames = graph.presentation_frames.clone();
         self.saved_components = graph.components.clone();
+        self.saved_versions = graph.versions.clone();
         self.saved_pages = pages;
         self.saved_active_page = active_page;
         self.dirty = false;
@@ -1185,22 +1273,40 @@ impl Architecture {
             .layout_preview
             .as_ref()
             .map(|session| session.baseline_nodes.clone());
-        self.file.refresh_with_nodes(
-            state,
-            preview.as_deref(),
-            &self.doc_pages,
-            &self.active_page_id,
-        );
+        if let Some(scrub) = self.history_scrub.as_ref() {
+            self.file.refresh_with_history_baseline(
+                state,
+                preview.as_deref(),
+                &scrub.baseline_doc,
+                &self.doc_pages,
+                &self.active_page_id,
+            );
+        } else {
+            self.file.refresh_with_nodes(
+                state,
+                preview.as_deref(),
+                &self.doc_pages,
+                &self.active_page_id,
+            );
+        }
     }
 
     pub(super) fn save_drawing(&mut self, save_as: bool, cx: &mut Context<Self>) {
         if self.file.saving.is_some() {
             return;
         }
+        self.discard_history_scrub(cx);
         if self.layout_preview.is_some() || self.layout_open {
             self.discard_layout_preview(cx);
         }
         self.commit_label(cx);
+        self.refresh_dirty(cx);
+        if self.file.dirty && !self.core.state.read(cx).version_snapshots.is_empty() {
+            self.core.state.update(cx, |state, cx| {
+                state.record_save_snapshot("Saved", unix_now_secs());
+                cx.notify();
+            });
+        }
         let state = self.core.state.read(cx);
         if state.drag_state.is_some()
             || state.resize_state.is_some()
@@ -1289,6 +1395,7 @@ impl Architecture {
         active_page: String,
         cx: &mut Context<Self>,
     ) {
+        self.discard_history_scrub(cx);
         self.discard_layout_preview(cx);
         self.stop_presentation_mode(None, cx);
         self.present_open = false;
@@ -1348,6 +1455,7 @@ impl Architecture {
         let layout_constraints = graph.layout_constraints;
         let presentation_frames = graph.presentation_frames;
         let components = graph.components;
+        let versions = graph.versions;
         self.edit(cx, |st| {
             st.open_document(graph.nodes, graph.edges, graph.viewport);
             st.sync_boundary_collapse();
@@ -1359,6 +1467,7 @@ impl Architecture {
             st.set_layout_constraints(layout_constraints.clone());
             st.presentation_frames = presentation_frames;
             st.set_components(components);
+            st.set_version_snapshots(versions);
         });
         self.sync_active_page(cx);
         let st = self.core.state.read(cx);
@@ -1389,6 +1498,7 @@ impl Architecture {
         if self.file.saving.is_some() || !self.core.state.read(cx).interactive {
             return;
         }
+        self.discard_history_scrub(cx);
         if self.layout_preview.is_some() || self.layout_open {
             self.discard_layout_preview(cx);
         }

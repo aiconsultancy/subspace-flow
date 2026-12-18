@@ -137,6 +137,7 @@ pub fn document(state: &FlowState) -> Document {
         .with_layout_constraints(state.layout_constraints.clone())
         .with_presentation_frames(state.presentation_frames.clone())
         .with_components(state.components.clone())
+        .with_versions(state.version_snapshots.clone())
 }
 
 pub fn empty_page_document() -> Document {

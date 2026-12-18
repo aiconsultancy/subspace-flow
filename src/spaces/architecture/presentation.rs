@@ -82,6 +82,7 @@ impl Architecture {
     }
 
     pub(super) fn toggle_present_popover(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.discard_history_scrub(cx);
         if self.present_open {
             self.close_present_popover(Some(w), cx);
             return;

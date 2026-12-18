@@ -98,6 +98,28 @@ pub(crate) fn link_editable(n: &gpui_flow::FlowNode) -> bool {
     !n.locked && !n.hidden && !n.user_hidden && n.stroke_points.is_empty()
 }
 
+pub(crate) fn versions_json(diagram: &Diagram) -> Value {
+    Value::Array(
+        diagram
+            .state
+            .version_snapshots
+            .iter()
+            .map(|snapshot| {
+                json!({
+                    "id": snapshot.id,
+                    "label": snapshot.label,
+                    "createdAt": snapshot.created_at,
+                    "trigger": snapshot.trigger,
+                    "nodeCount": snapshot.nodes.len(),
+                    "edgeCount": snapshot.edges.len(),
+                    "style": snapshot.style.id(),
+                    "designSystemPreset": snapshot.design_system.preset.id(),
+                })
+            })
+            .collect(),
+    )
+}
+
 pub fn pages_json(diagram: &Diagram) -> Value {
     Value::Array(
         diagram
@@ -198,6 +220,8 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
     graph["components"] = json!(state.components);
     graph["maxComponents"] = json!(gpui_flow::MAX_COMPONENTS);
     if diagram.board == Board::Architecture {
+        graph["versions"] = versions_json(diagram);
+        graph["maxVersions"] = json!(gpui_flow::MAX_VERSION_SNAPSHOTS);
         graph["shapeCycle"] = json!(CYCLE);
         graph["semanticZoom"] = json!({
             "systemMax": gpui_flow::SEMANTIC_SYSTEM_MAX_ZOOM,

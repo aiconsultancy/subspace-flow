@@ -40,6 +40,7 @@ fn truncate_status(text: &str) -> String {
 
 impl Architecture {
     pub(super) fn toggle_design_system(&mut self, cx: &mut Context<Self>) {
+        self.discard_history_scrub(cx);
         if self.design_system_open {
             self.design_system_open = false;
             self.ds_status = None;
