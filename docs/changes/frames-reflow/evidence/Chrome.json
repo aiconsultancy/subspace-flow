@@ -1,0 +1,1 @@
+{"title":"Frames with padding, titles, backgrounds, and reflow in Chrome Draw","panels":[{"image":"Chrome-before.png","label":"Before (no frame controls or resize grips in Chrome; plain boundary outline)"},{"image":"Chrome-after.png","label":"After (frame controls, 8 resize grips, Solid mint Banner, 40 px padding, Grid reflow)"}]}

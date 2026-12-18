@@ -1,0 +1,1 @@
+{"title":"Frames with padding, titles, backgrounds, and reflow in Twilight Two","panels":[{"image":"Twilight-before.png","label":"Before (plain boundary outline; no fill, title style, padding, or reflow controls)"},{"image":"Twilight-after.png","label":"After (Solid mint fill, Teal Banner header, 40 px padding, 2x2 Grid reflow)"}]}
