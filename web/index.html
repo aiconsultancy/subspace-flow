@@ -229,6 +229,7 @@
     <div id="bends"></div>
     <div id="edge-labels" hidden></div>
     <div id="trunks" hidden></div>
+    <div id="ports" hidden></div>
     <div id="endpoints" hidden>
       <span data-endpoint="source" title="Drag to change the source"></span>
       <span data-endpoint="target" title="Drag to change the target"></span>
@@ -268,6 +269,26 @@
       <button id="arrowhead" aria-pressed="false" title="Cycle target marker">
         End: Arrow
       </button>
+      <button
+        type="button"
+        id="source-cardinality"
+        title="Cycle source cardinality"
+      >
+        Src: —
+      </button>
+      <button
+        type="button"
+        id="target-cardinality"
+        title="Cycle target cardinality"
+      >
+        Tgt: —
+      </button>
+      <button type="button" id="source-port" hidden title="Cycle source port">
+        From: Auto
+      </button>
+      <button type="button" id="target-port" hidden title="Cycle target port">
+        To: Auto
+      </button>
       <button id="bend">+ Bend</button>
       <button type="button" id="trunk-toggle" hidden></button>
     </div>
@@ -298,6 +319,16 @@
       <button id="copy" title="Copy style (⌥⌘C)">Copy style</button>
       <button id="paste" title="Paste style (⌥⌘V)">Paste style</button>
       <button id="brush" aria-pressed="false">Brush</button>
+      <button
+        type="button"
+        id="ports-toggle"
+        hidden
+        aria-expanded="false"
+        aria-controls="ports-popover"
+        title="Edit named ports"
+      >
+        Ports
+      </button>
       <div id="frame-controls" hidden>
         <button
           id="frame-mode-toggle"
@@ -397,6 +428,49 @@
         </div>
       </div>
     </div>
+    <section id="ports-popover" hidden role="dialog" aria-label="Named ports">
+      <div class="ports-header">
+        <span class="ports-heading">
+          <span id="ports-node-title">Ports</span>
+          <span id="ports-node-name"></span>
+        </span>
+        <button type="button" id="ports-close" aria-label="Close ports">
+          ×
+        </button>
+      </div>
+      <div id="ports-list" role="list"></div>
+      <form id="ports-form">
+        <input
+          id="ports-input"
+          type="text"
+          maxlength="48"
+          placeholder="Port name (e.g. sql)"
+          autocomplete="off"
+          spellcheck="false"
+          aria-label="Port name"
+        />
+        <div class="ports-form-row">
+          <button
+            type="button"
+            id="ports-role"
+            data-role="Source"
+            title="Toggle port direction"
+          >
+            Out
+          </button>
+          <button
+            type="button"
+            id="ports-side"
+            data-side="Right"
+            title="Cycle port side"
+          >
+            R
+          </button>
+          <button type="submit" id="ports-submit">Add</button>
+          <button type="button" id="ports-cancel-edit" hidden>Cancel</button>
+        </div>
+      </form>
+    </section>
     <div id="minimap-wrap" hidden>
       <button
         id="minimap-toggle"

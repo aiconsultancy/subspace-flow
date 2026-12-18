@@ -12,6 +12,7 @@ use crate::spaces::{
     builder::document::{Document, write_file},
 };
 use gpui_flow::{Connection, FlowPoint, FlowState};
+use gpui_kit::SharedString;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -127,6 +128,12 @@ pub struct Layout {
     #[serde(default)]
     endpoints: HashMap<String, Endpoints>,
     #[serde(default)]
+    pub source_cardinalities: HashMap<String, Option<String>>,
+    #[serde(default)]
+    pub target_cardinalities: HashMap<String, Option<String>>,
+    #[serde(default)]
+    pub ports: HashMap<String, Vec<gpui_flow::HandleDef>>,
+    #[serde(default)]
     pub collapsed: BTreeMap<String, bool>,
     #[serde(default)]
     pub user_hidden: BTreeMap<String, bool>,
@@ -181,6 +188,9 @@ impl Layout {
             || !self.start_markers.is_empty()
             || !self.dashes.is_empty()
             || !self.endpoints.is_empty()
+            || !self.source_cardinalities.is_empty()
+            || !self.target_cardinalities.is_empty()
+            || !self.ports.is_empty()
             || !self.collapsed.is_empty()
             || !self.user_hidden.is_empty()
             || !self.locked.is_empty()
@@ -345,6 +355,14 @@ struct Arrow {
     id: String,
     source: String,
     target: String,
+    #[serde(default)]
+    source_handle: Option<String>,
+    #[serde(default)]
+    target_handle: Option<String>,
+    #[serde(default)]
+    source_cardinality: Option<String>,
+    #[serde(default)]
+    target_cardinality: Option<String>,
     direction: Option<Direction>,
     inherit: Option<String>,
 }
@@ -353,6 +371,8 @@ struct Arrow {
 #[serde(deny_unknown_fields)]
 pub struct Probe {
     source: Option<String>,
+    #[serde(default)]
+    pub source_handle: Option<String>,
     start: Option<FlowPoint>,
     point: FlowPoint,
     zoom: f32,
@@ -381,23 +401,64 @@ enum End {
 struct Endpoints {
     source: String,
     target: String,
+    #[serde(default)]
+    source_handle: Option<String>,
+    #[serde(default)]
+    target_handle: Option<String>,
 }
 
 pub(crate) fn reconnectable(e: &gpui_flow::FlowEdge) -> bool {
-    e.selectable
-        && !e.hidden
-        && !e.temporary
-        && e.source_handle.is_none()
-        && e.target_handle.is_none()
+    e.selectable && !e.hidden && !e.temporary
 }
 
 fn connection(edge: &gpui_flow::FlowEdge) -> Connection {
     Connection {
         source: edge.source.clone(),
         target: edge.target.clone(),
-        source_handle: None,
-        target_handle: None,
+        source_handle: edge.source_handle.clone(),
+        target_handle: edge.target_handle.clone(),
     }
+}
+
+fn nearest_named_port(
+    state: &FlowState,
+    point: FlowPoint,
+    zoom: f32,
+    desired_type: gpui_flow::HandleType,
+    ignore_node: Option<&str>,
+) -> Option<(SharedString, SharedString, FlowPoint)> {
+    let radius = 22.0 / zoom.max(0.25);
+    let mut best: Option<(f32, SharedString, SharedString, FlowPoint)> = None;
+    for node in &state.nodes {
+        if node.hidden
+            || node.user_hidden
+            || node.locked
+            || kind(node) == "Boundary"
+            || ignore_node.is_some_and(|id| id == node.id.as_ref())
+        {
+            continue;
+        }
+        for (index, handle) in node.handles.iter().enumerate() {
+            let Some(id) = handle.id.as_ref() else {
+                continue;
+            };
+            if !handle.is_connectable || handle.handle_type != desired_type {
+                continue;
+            }
+            let Some(position) = gpui_flow::node_handle_world_position(node, index) else {
+                continue;
+            };
+            let distance = (position.x - point.x).hypot(position.y - point.y);
+            if distance <= radius
+                && best
+                    .as_ref()
+                    .is_none_or(|(closest, ..)| distance < *closest)
+            {
+                best = Some((distance, node.id.clone(), id.clone(), position));
+            }
+        }
+    }
+    best.map(|(_, node, handle, position)| (node, handle, position))
 }
 
 #[derive(Deserialize)]
@@ -450,6 +511,31 @@ fn valid_text(text: &str) -> bool {
     !text
         .chars()
         .any(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+}
+
+fn handle_exists(state: &FlowState, node_id: &str, handle: &Option<SharedString>) -> bool {
+    state.nodes.iter().any(|node| {
+        node.id.as_ref() == node_id
+            && handle.as_ref().is_none_or(|id| {
+                node.handles
+                    .iter()
+                    .any(|candidate| candidate.id.as_ref() == Some(id))
+            })
+    })
+}
+
+fn normalize_cardinality(value: Option<String>) -> Result<Option<SharedString>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if !gpui_flow::is_valid_cardinality(trimmed) {
+        return Err("Invalid connector cardinality".into());
+    }
+    Ok(Some(trimmed.to_owned().into()))
 }
 
 fn valid_size(size: [f32; 2]) -> bool {
@@ -641,41 +727,146 @@ impl Diagram {
                 .iter()
                 .position(|e| e.id.as_ref() == reconnect.id && reconnectable(e))
                 .ok_or("Unknown connector")?;
+            let edge = &s.edges[index];
+            let fixed_node = match reconnect.end {
+                End::Source => edge.target.clone(),
+                End::Target => edge.source.clone(),
+            };
+            let desired_type = match reconnect.end {
+                End::Source => gpui_flow::HandleType::Source,
+                End::Target => gpui_flow::HandleType::Target,
+            };
+            let mut candidate = connection(edge);
+            if let Some((node_id, port_id, position)) = nearest_named_port(
+                s,
+                probe.point,
+                probe.zoom,
+                desired_type,
+                Some(fixed_node.as_str()),
+            ) {
+                match reconnect.end {
+                    End::Source => {
+                        candidate.source = node_id.clone();
+                        candidate.source_handle = Some(port_id.clone());
+                    }
+                    End::Target => {
+                        candidate.target = node_id.clone();
+                        candidate.target_handle = Some(port_id.clone());
+                    }
+                }
+                if !s.is_valid_reconnection(&candidate, Some(&s.edges[index].id)) {
+                    return Ok(json!({"state":"blocked"}));
+                }
+                let edge = &mut s.edges[index];
+                edge.source = candidate.source;
+                edge.target = candidate.target;
+                edge.source_handle = candidate.source_handle;
+                edge.target_handle = candidate.target_handle;
+                if edge.source_handle.is_some() || edge.target_handle.is_some() {
+                    edge.floating = false;
+                }
+                return Ok(json!({
+                    "state": "attached",
+                    "target": node_id,
+                    "handle": port_id,
+                    "handleType": desired_type,
+                    "point": [position.x, position.y],
+                }));
+            }
             let Some(node) = tools::snap_node(s, probe.point, probe.zoom) else {
                 return Ok(json!({"state":"loose"}));
             };
-            let edge = &s.edges[index];
-            let mut candidate = connection(edge);
-            let end = match reconnect.end {
-                End::Source => &mut candidate.source,
-                End::Target => &mut candidate.target,
+            let current_end = match reconnect.end {
+                End::Source => candidate.source.clone(),
+                End::Target => candidate.target.clone(),
             };
-            if *end == node {
+            if current_end == node {
                 return Ok(json!({"state":"blocked"}));
             }
-            *end = node.clone();
-            if !s.is_valid_reconnection(&candidate, Some(&edge.id)) {
+            match reconnect.end {
+                End::Source => {
+                    candidate.source = node.clone();
+                    candidate.source_handle = None;
+                }
+                End::Target => {
+                    candidate.target = node.clone();
+                    candidate.target_handle = None;
+                }
+            }
+            if !s.is_valid_reconnection(&candidate, Some(&s.edges[index].id)) {
                 return Ok(json!({"state":"blocked"}));
             }
             let edge = &mut s.edges[index];
             edge.source = candidate.source;
             edge.target = candidate.target;
-            return Ok(json!({"state":"attached","target":node}));
+            edge.source_handle = candidate.source_handle;
+            edge.target_handle = candidate.target_handle;
+            if edge.source_handle.is_some() || edge.target_handle.is_some() {
+                edge.floating = false;
+            }
+            return Ok(json!({"state":"attached","target":node,"handle":null}));
         }
         if let Some(source) = probe.source {
             if probe.start.is_some() || probe.tool.is_some() || probe.shift {
                 return Err("Invalid connection preview".into());
             }
-            let drop = tools::target_at_zoom(s, source.into(), probe.point, probe.zoom);
-            return match drop {
-                LinkDrop::Loose => Ok(json!({"state":"loose"})),
-                LinkDrop::Attached(c) if s.edges.len() < 5000 => {
-                    let id = s.unique_id("preview");
-                    tools::append_link(s, &c, id, true);
-                    Ok(json!({"state":"attached","target":c.target}))
+            let source_id: SharedString = source.clone().into();
+            let source_handle = if let Some(id) = probe.source_handle.as_deref() {
+                let Some(node) = s.get_node(&source_id) else {
+                    return Err("Invalid connection preview".into());
+                };
+                if !node
+                    .handles
+                    .iter()
+                    .any(|handle| handle.id.as_deref() == Some(id))
+                {
+                    return Err("Invalid connection preview".into());
                 }
-                _ => Ok(json!({"state":"blocked"})),
+                Some(SharedString::from(id))
+            } else {
+                None
             };
+            if let Some((node_id, port_id, position)) = nearest_named_port(
+                s,
+                probe.point,
+                probe.zoom,
+                gpui_flow::HandleType::Target,
+                Some(source.as_str()),
+            ) {
+                let c = Connection {
+                    source: source_id,
+                    target: node_id.clone(),
+                    source_handle,
+                    target_handle: Some(port_id.clone()),
+                };
+                if s.edges.len() >= 5000 || !s.is_valid_connection(&c) {
+                    return Ok(json!({"state":"blocked"}));
+                }
+                let id = s.unique_id("preview");
+                tools::append_link(s, &c, id, true);
+                return Ok(json!({
+                    "state": "attached",
+                    "target": node_id,
+                    "handle": port_id,
+                    "handleType": "Target",
+                    "point": [position.x, position.y],
+                }));
+            }
+            let Some(node) = tools::snap_node(s, probe.point, probe.zoom) else {
+                return Ok(json!({"state":"loose"}));
+            };
+            let c = Connection {
+                source: source_id,
+                target: node,
+                source_handle,
+                target_handle: None,
+            };
+            if s.edges.len() >= 5000 || !s.is_valid_connection(&c) {
+                return Ok(json!({"state":"blocked"}));
+            }
+            let id = s.unique_id("preview");
+            tools::append_link(s, &c, id, true);
+            return Ok(json!({"state":"attached","target":c.target,"handle":null}));
         }
         let Some(start) = probe.start else {
             return Err("Invalid connection preview".into());
@@ -882,6 +1073,9 @@ impl Diagram {
             || !layout.start_markers.is_empty()
             || !layout.dashes.is_empty()
             || !layout.endpoints.is_empty()
+            || !layout.source_cardinalities.is_empty()
+            || !layout.target_cardinalities.is_empty()
+            || !layout.ports.is_empty()
             || !layout.add_nodes.is_empty()
             || !layout.remove_nodes.is_empty()
             || !layout.positions.is_empty()
@@ -916,6 +1110,9 @@ impl Diagram {
         let rollback = (!collapsed.is_empty()
             || has_layers
             || !layout.edge_label_layouts.is_empty()
+            || !layout.source_cardinalities.is_empty()
+            || !layout.target_cardinalities.is_empty()
+            || !layout.ports.is_empty()
             || has_pin_edits
             || !frames.is_empty()
             || !reflow_frames.is_empty()
@@ -938,6 +1135,9 @@ impl Diagram {
             || !layout.start_markers.is_empty()
             || !layout.dashes.is_empty()
             || !layout.endpoints.is_empty()
+            || !layout.source_cardinalities.is_empty()
+            || !layout.target_cardinalities.is_empty()
+            || !layout.ports.is_empty()
         {
             if self.board != Board::Architecture
                 || layout.remove_edges.len() > self.state.edges.len()
@@ -960,6 +1160,10 @@ impl Diagram {
                 let mut start_markers = std::mem::take(&mut layout.start_markers);
                 let mut dashes = std::mem::take(&mut layout.dashes);
                 let mut endpoints = std::mem::take(&mut layout.endpoints);
+                let endpoint_ids: HashSet<String> = endpoints.keys().cloned().collect();
+                let mut source_cardinalities = std::mem::take(&mut layout.source_cardinalities);
+                let mut target_cardinalities = std::mem::take(&mut layout.target_cardinalities);
+                let ports = std::mem::take(&mut layout.ports);
                 let mut unplaced: HashSet<_> =
                     layout.add_nodes.iter().map(|n| n.id.clone()).collect();
                 self.state
@@ -976,27 +1180,107 @@ impl Diagram {
                     {
                         edge.source = ends.source.into();
                         edge.target = ends.target.into();
+                        edge.source_handle = ends.source_handle.map(Into::into);
+                        edge.target_handle = ends.target_handle.map(Into::into);
                         moved.push(i);
                     }
                 }
-                let changed = self.apply_node_batch(layout, &locked)?;
+                let mut changed = self.apply_node_batch(layout, &locked)?;
+                for (node_id, handles) in ports {
+                    let index = self
+                        .state
+                        .nodes
+                        .iter()
+                        .position(|node| node.id.as_ref() == node_id.as_str())
+                        .ok_or("Unknown port node")?;
+                    let node = &self.state.nodes[index];
+                    if !crate::web::scene::ports_editable(node) {
+                        return Err("Node ports are not editable".into());
+                    }
+                    if handles.len() > gpui_flow::MAX_NODE_HANDLES {
+                        return Err(format!(
+                            "Node may have at most {} handles",
+                            gpui_flow::MAX_NODE_HANDLES
+                        ));
+                    }
+                    let mut seen = HashSet::new();
+                    for handle in &handles {
+                        if let Some(id) = handle.id.as_ref()
+                            && (!gpui_flow::is_valid_handle_id(id)
+                                || !seen.insert((handle.handle_type, id.clone())))
+                        {
+                            return Err("Invalid or duplicate named port".into());
+                        }
+                    }
+                    let old = &self.state.nodes[index].handles;
+                    let removed = |handle_type: gpui_flow::HandleType| -> HashSet<SharedString> {
+                        old.iter()
+                            .filter(|handle| handle.handle_type == handle_type)
+                            .filter_map(|handle| handle.id.clone())
+                            .filter(|id| {
+                                !handles.iter().any(|candidate| {
+                                    candidate.handle_type == handle_type
+                                        && candidate.id.as_ref() == Some(id)
+                                })
+                            })
+                            .collect()
+                    };
+                    let removed_sources = removed(gpui_flow::HandleType::Source);
+                    let removed_targets = removed(gpui_flow::HandleType::Target);
+                    self.state.nodes[index].handles = handles;
+                    for edge in &mut self.state.edges {
+                        if endpoint_ids.contains(edge.id.as_ref()) {
+                            continue;
+                        }
+                        if edge.source.as_ref() == node_id.as_str()
+                            && edge
+                                .source_handle
+                                .as_ref()
+                                .is_some_and(|id| removed_sources.contains(id))
+                        {
+                            edge.source_handle = None;
+                        }
+                        if edge.target.as_ref() == node_id.as_str()
+                            && edge
+                                .target_handle
+                                .as_ref()
+                                .is_some_and(|id| removed_targets.contains(id))
+                        {
+                            edge.target_handle = None;
+                        }
+                    }
+                    changed.push(index);
+                }
                 if !endpoints.is_empty()
                     || moved.into_iter().any(|i| {
                         let edge = &self.state.edges[i];
-                        !self
-                            .state
-                            .is_valid_reconnection(&connection(edge), Some(&edge.id))
+                        !handle_exists(&self.state, edge.source.as_str(), &edge.source_handle)
+                            || !handle_exists(
+                                &self.state,
+                                edge.target.as_str(),
+                                &edge.target_handle,
+                            )
+                            || !self
+                                .state
+                                .is_valid_reconnection(&connection(edge), Some(&edge.id))
                     })
                 {
                     return Err("Invalid connector endpoints".into());
                 }
                 for edge in add {
+                    let source_cardinality = normalize_cardinality(edge.source_cardinality)?;
+                    let target_cardinality = normalize_cardinality(edge.target_cardinality)?;
                     let c = Connection {
                         source: edge.source.into(),
                         target: edge.target.into(),
-                        source_handle: None,
-                        target_handle: None,
+                        source_handle: edge.source_handle.map(Into::into),
+                        target_handle: edge.target_handle.map(Into::into),
                     };
+                    if !handle_exists(&self.state, c.source.as_str(), &c.source_handle)
+                        || !handle_exists(&self.state, c.target.as_str(), &c.target_handle)
+                    {
+                        return Err("Invalid connector handle".into());
+                    }
                     let id = gpui_flow::EdgeId::from(edge.id);
                     if let Some(direction) = edge.direction {
                         if !unplaced.remove(c.target.as_ref()) {
@@ -1022,6 +1306,10 @@ impl Diagram {
                         || !tools::append_link(&mut self.state, &c, id, true)
                     {
                         return Err("Invalid or duplicate arrow".into());
+                    }
+                    if let Some(outgoing) = self.state.edges.last_mut() {
+                        outgoing.source_cardinality = source_cardinality;
+                        outgoing.target_cardinality = target_cardinality;
                     }
                     if let Some(id) = edge.inherit {
                         let (outgoing, existing) = self.state.edges.split_last_mut().unwrap();
@@ -1080,6 +1368,12 @@ impl Diagram {
                     }
                     if let Some(dashed) = dashes.remove(edge.id.as_ref()) {
                         edge.dashed = dashed;
+                    }
+                    if let Some(value) = source_cardinalities.remove(edge.id.as_ref()) {
+                        edge.source_cardinality = normalize_cardinality(value)?;
+                    }
+                    if let Some(value) = target_cardinalities.remove(edge.id.as_ref()) {
+                        edge.target_cardinality = normalize_cardinality(value)?;
                     }
                     if let Some(route) = routes.remove(edge.id.as_ref()) {
                         if !route.valid() {
@@ -1145,6 +1439,8 @@ impl Diagram {
                     || !markers.is_empty()
                     || !start_markers.is_empty()
                     || !dashes.is_empty()
+                    || !source_cardinalities.is_empty()
+                    || !target_cardinalities.is_empty()
                 {
                     return Err("Unknown connector".into());
                 }
@@ -3127,7 +3423,7 @@ mod tests {
                 json!({"source":"a","point":{"x":350,"y":20},"zoom":1.})
             )
             .unwrap(),
-            json!({"state":"attached","target":"b"})
+            json!({"state":"attached","target":"b","handle":null})
         );
         assert_eq!(d.state.edges.len(), 1);
         assert_eq!(
@@ -3178,7 +3474,7 @@ mod tests {
                 json!({"source":"a","point":{"x":650,"y":20},"zoom":1.,"reconnect":{"id":"link","end":"target"}})
             )
             .unwrap(),
-            json!({"state":"attached","target":"c"})
+            json!({"state":"attached","target":"c","handle":null})
         );
         assert_eq!(d.state.edges[0].target, "c");
         assert_eq!(
@@ -4148,7 +4444,7 @@ Handles orders",
         );
         assert_eq!(
             scene::visibility(&diagram)["a"],
-            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group"})
+            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": true})
         );
         assert!(scene::highlight(&mut diagram, "external").unwrap()["endpoints"].is_object());
 
@@ -4200,9 +4496,9 @@ Handles orders",
             scene::visibility(&diagram),
             json!({
                 "group": {"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": true, "z": -1, "parent": null, "childCount": 2, "proxyCount": 1, "frame": {"padding": 24, "gap": gpui_flow::DEFAULT_FRAME_GAP, "title": "inline", "background": "tinted", "reflow": "none", "fill": null, "stroke": 0x147eba}, "resize": {"minWidth": 160.0, "minHeight": 96.0, "maxWidth": null, "maxHeight": null, "ratio": false}},
-                "a": {"hidden": true, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group"},
-                "b": {"hidden": true, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group"},
-                "out": {"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": null}
+                "a": {"hidden": true, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": false},
+                "b": {"hidden": true, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": false},
+                "out": {"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": null, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": true}
             })
         );
         let collapsed_connections = scene::connections(&diagram);
@@ -4462,7 +4758,7 @@ Handles orders",
         let visibility = scene::visibility(&diagram);
         assert_eq!(
             visibility["b"],
-            json!({"hidden": true, "userHidden": true, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group"})
+            json!({"hidden": true, "userHidden": true, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": false})
         );
         assert_eq!(visibility["c"]["z"], json!(7));
         assert_eq!(visibility["c"]["parent"], json!("inner"));
@@ -6126,5 +6422,648 @@ Handles orders",
             assert!(err.contains(needle), "{err}");
             assert_eq!(diagram.state.nodes, before);
         }
+    }
+    #[test]
+    fn layout_cardinalities_validate_apply_and_roll_back_atomically() {
+        use gpui_flow::{HandleDef, HandlePosition};
+
+        let nodes = vec![
+            shape("a", 0., 0.),
+            shape("b", 300., 0.),
+            shape("c", 600., 0.),
+        ];
+        let edges = vec![
+            gpui_flow::FlowEdge::new("e1", "a", "b"),
+            gpui_flow::FlowEdge::new("e2", "b", "c"),
+        ];
+        let mut diagram = diagram_with(nodes, edges);
+        let edit = |source: Value, target: Value| -> Layout {
+            layout_edit(json!({
+                "positions": {"a": {"x": 42., "y": 50.}},
+                "source_cardinalities": source,
+                "target_cardinalities": target
+            }))
+        };
+        diagram
+            .apply_layout(edit(
+                json!({"e1": "1", "e2": "0..*"}),
+                json!({"e1": "0..1", "e2": "*"}),
+            ))
+            .unwrap();
+        assert_eq!(
+            diagram.state.edges[0].source_cardinality.as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            diagram.state.edges[0].target_cardinality.as_deref(),
+            Some("0..1")
+        );
+        assert_eq!(
+            diagram.state.edges[1].source_cardinality.as_deref(),
+            Some("0..*")
+        );
+        assert_eq!(
+            diagram.state.edges[1].target_cardinality.as_deref(),
+            Some("*")
+        );
+        assert_eq!(diagram.state.nodes[0].position, FlowPoint::new(42., 50.));
+
+        diagram
+            .apply_layout(edit(
+                json!({"e1": null, "e2": "   "}),
+                json!({"e1": "", "e2": null}),
+            ))
+            .unwrap();
+        assert!(
+            diagram
+                .state
+                .edges
+                .iter()
+                .all(|edge| edge.source_cardinality.is_none() && edge.target_cardinality.is_none())
+        );
+
+        let cleared = diagram.state.edges.clone();
+        let position = diagram.state.nodes[0].position;
+        let too_long = "x".repeat(gpui_flow::MAX_CARDINALITY_LEN + 1);
+        assert!(
+            diagram
+                .apply_layout(edit(json!({"e1": too_long}), json!({})))
+                .is_err()
+        );
+        assert_eq!(diagram.state.edges, cleared);
+        assert_eq!(diagram.state.nodes[0].position, position);
+
+        assert!(
+            diagram
+                .apply_layout(edit(json!({"missing": "1"}), json!({})))
+                .is_err()
+        );
+        assert_eq!(diagram.state.edges, cleared);
+        assert_eq!(diagram.state.nodes[0].position, position);
+
+        let mut invalid = edit(json!({"e1": "1"}), json!({}));
+        invalid
+            .positions
+            .insert("a".into(), FlowPoint::new(99., 99.));
+        diagram.state.edges[0].selectable = false;
+        assert!(diagram.apply_layout(invalid).is_err());
+        diagram.state.edges[0].selectable = true;
+        assert_eq!(diagram.state.edges, cleared);
+        assert_eq!(diagram.state.nodes[0].position, position);
+
+        let mut add_diagram = diagram_with(vec![shape("a", 0., 0.), shape("b", 300., 0.)], vec![]);
+        let add = layout_edit(json!({
+            "positions": {},
+            "ports": {
+                "a": [
+                    HandleDef::source(HandlePosition::Right).id("sql"),
+                    HandleDef::target(HandlePosition::Left).id("in")
+                ],
+                "b": [
+                    HandleDef::target(HandlePosition::Left).id("rows"),
+                    HandleDef::source(HandlePosition::Right).id("out")
+                ]
+            },
+            "add_edges": [{
+                "id": "arrow-1",
+                "source": "a",
+                "target": "b",
+                "source_handle": "sql",
+                "target_handle": "rows",
+                "source_cardinality": "1",
+                "target_cardinality": "0..*"
+            }]
+        }));
+        add_diagram.apply_layout(add).unwrap();
+        let added = &add_diagram.state.edges[0];
+        assert_eq!(added.source_handle.as_deref(), Some("sql"));
+        assert_eq!(added.target_handle.as_deref(), Some("rows"));
+        assert_eq!(added.source_cardinality.as_deref(), Some("1"));
+        assert_eq!(added.target_cardinality.as_deref(), Some("0..*"));
+
+        let before_nodes = add_diagram.state.nodes.clone();
+        let before_edges = add_diagram.state.edges.clone();
+        let bad = layout_edit(json!({
+            "positions": {"a": {"x": 80., "y": 80.}},
+            "ports": {
+                "b": [HandleDef::target(HandlePosition::Left).id("rows")]
+            },
+            "add_edges": [{
+                "id": "arrow-2",
+                "source": "a",
+                "target": "b",
+                "source_handle": "sql",
+                "target_handle": "rows",
+                "source_cardinality": "line\nbreak"
+            }]
+        }));
+        assert!(add_diagram.apply_layout(bad).is_err());
+        assert_eq!(add_diagram.state.nodes, before_nodes);
+        assert_eq!(add_diagram.state.edges, before_edges);
+
+        let bad_handle = layout_edit(json!({
+            "positions": {},
+            "add_edges": [{
+                "id": "arrow-2",
+                "source": "a",
+                "target": "b",
+                "source_handle": "missing"
+            }]
+        }));
+        assert!(add_diagram.apply_layout(bad_handle).is_err());
+        assert_eq!(add_diagram.state.edges, before_edges);
+    }
+
+    #[test]
+    fn layout_ports_endpoints_and_dangling_cleanup_are_atomic() {
+        use gpui_flow::{HandleDef, HandlePosition};
+
+        let default_handles = shape("template", 0., 0.).handles;
+        let node = |id: &str, x: f32| {
+            let mut n = shape(id, x, 0.);
+            n.handles = default_handles.clone();
+            n
+        };
+        let sql = HandleDef::source(HandlePosition::Right).id("sql");
+        let rows = HandleDef::target(HandlePosition::Left).id("rows");
+        let api = HandleDef::source(HandlePosition::Right).id("api");
+        let nodes = vec![node("a", 0.), node("b", 300.), node("c", 600.)];
+        let edges = vec![gpui_flow::FlowEdge::new("e", "a", "b")];
+        let mut diagram = diagram_with(nodes, edges);
+        let edit = |body: Value| -> Layout { layout_edit(body) };
+
+        let mut first_handles = default_handles.clone();
+        first_handles.push(sql.clone());
+        let mut target_handles = default_handles.clone();
+        target_handles.push(rows.clone());
+        let changed = diagram
+            .apply_layout(edit(json!({
+                "positions": {},
+                "ports": {
+                    "a": first_handles,
+                    "b": target_handles
+                },
+                "endpoints": {
+                    "e": {
+                        "source": "a",
+                        "target": "b",
+                        "source_handle": "sql",
+                        "target_handle": "rows"
+                    }
+                }
+            })))
+            .unwrap();
+        assert_eq!(changed, vec![0, 1]);
+        assert_eq!(diagram.state.edges[0].source_handle.as_deref(), Some("sql"));
+        assert_eq!(
+            diagram.state.edges[0].target_handle.as_deref(),
+            Some("rows")
+        );
+        assert!(
+            diagram.state.nodes[0]
+                .handles
+                .iter()
+                .any(|h| h.id.as_deref() == Some("sql"))
+        );
+
+        let before_nodes = diagram.state.nodes.clone();
+        let before_edges = diagram.state.edges.clone();
+        let invalid_handle = edit(json!({
+            "positions": {"a": {"x": 12., "y": 34.}},
+            "ports": {
+                "c": [HandleDef::source(HandlePosition::Right).id("api")]
+            },
+            "endpoints": {
+                "e": {
+                    "source": "a",
+                    "target": "c",
+                    "source_handle": "sql",
+                    "target_handle": "missing"
+                }
+            }
+        }));
+        assert!(diagram.apply_layout(invalid_handle).is_err());
+        assert_eq!(diagram.state.nodes, before_nodes);
+        assert_eq!(diagram.state.edges, before_edges);
+        assert_eq!(diagram.state.nodes[0].position, FlowPoint::new(0., 0.));
+
+        let bad_id = edit(json!({
+            "positions": {"a": {"x": 12., "y": 34.}},
+            "ports": {
+                "c": [HandleDef::source(HandlePosition::Right).id("bad\nid")]
+            }
+        }));
+        assert!(diagram.apply_layout(bad_id).is_err());
+        assert_eq!(diagram.state.nodes, before_nodes);
+        assert_eq!(diagram.state.edges, before_edges);
+
+        diagram.state.nodes[2].locked = true;
+        let locked = edit(json!({
+            "positions": {"a": {"x": 12., "y": 34.}},
+            "ports": {
+                "c": [HandleDef::source(HandlePosition::Right).id("api")]
+            }
+        }));
+        assert!(diagram.apply_layout(locked).is_err());
+        assert_eq!(diagram.state.nodes[2].handles, before_nodes[2].handles);
+        assert_eq!(diagram.state.nodes[0].position, FlowPoint::new(0., 0.));
+        diagram.state.nodes[2].locked = false;
+
+        // Removing the referenced source port clears the dangling edge handle.
+        let without_sql = edit(json!({
+            "positions": {},
+            "ports": {"a": default_handles.clone()}
+        }));
+        diagram.apply_layout(without_sql).unwrap();
+        assert_eq!(diagram.state.edges[0].source_handle, None);
+        assert_eq!(
+            diagram.state.edges[0].target_handle.as_deref(),
+            Some("rows")
+        );
+
+        // Overriding the edge in the same batch avoids the dangling cleanup and
+        // can attach it to a newly created port atomically.
+        let mut replacement = default_handles.clone();
+        replacement.push(api.clone());
+        diagram
+            .apply_layout(edit(json!({
+                "positions": {},
+                "ports": {"a": replacement},
+                "endpoints": {
+                    "e": {
+                        "source": "a",
+                        "target": "b",
+                        "source_handle": "api",
+                        "target_handle": "rows"
+                    }
+                }
+            })))
+            .unwrap();
+        assert_eq!(diagram.state.edges[0].source_handle.as_deref(), Some("api"));
+        assert_eq!(
+            diagram.state.edges[0].target_handle.as_deref(),
+            Some("rows")
+        );
+
+        // Duplicate or over-cap ports are rejected atomically.
+        let duplicate = edit(json!({
+            "positions": {},
+            "ports": {
+                "a": [
+                    HandleDef::source(HandlePosition::Right).id("api"),
+                    HandleDef::source(HandlePosition::Left).id("api")
+                ]
+            }
+        }));
+        let before = diagram.state.nodes.clone();
+        assert!(diagram.apply_layout(duplicate).is_err());
+        assert_eq!(diagram.state.nodes, before);
+
+        let too_many: Vec<HandleDef> = (0..=gpui_flow::MAX_NODE_HANDLES)
+            .map(|i| HandleDef::source(HandlePosition::Right).id(format!("p{i}")))
+            .collect();
+        assert!(
+            diagram
+                .apply_layout(edit(json!({
+                    "positions": {},
+                    "ports": {"c": too_many}
+                })))
+                .is_err()
+        );
+        assert_eq!(diagram.state.nodes, before);
+    }
+
+    #[test]
+    fn connection_preview_snaps_to_named_ports_for_new_connectors_and_reconnections() {
+        use gpui_flow::{HandleDef, HandlePosition};
+
+        let default_handles = shape("template", 0., 0.).handles;
+        let with_ports = |id: &str, x: f32, extra: Vec<HandleDef>| {
+            let mut n = shape(id, x, 0.);
+            n.handles = default_handles.clone();
+            n.handles.extend(extra);
+            n
+        };
+        let nodes = vec![
+            with_ports(
+                "a",
+                0.,
+                vec![HandleDef::source(HandlePosition::Right).id("sql")],
+            ),
+            with_ports(
+                "b",
+                300.,
+                vec![HandleDef::target(HandlePosition::Left).id("rows")],
+            ),
+            with_ports(
+                "c",
+                600.,
+                vec![
+                    HandleDef::target(HandlePosition::Left).id("api"),
+                    HandleDef::source(HandlePosition::Right).id("out"),
+                ],
+            ),
+        ];
+        let port_position = |diagram: &Diagram, node_id: &str, port_id: &str| {
+            let node = diagram
+                .state
+                .nodes
+                .iter()
+                .find(|n| n.id.as_ref() == node_id)
+                .unwrap();
+            let index = node
+                .handles
+                .iter()
+                .position(|h| h.id.as_deref() == Some(port_id))
+                .unwrap();
+            gpui_flow::node_handle_world_position(node, index).unwrap()
+        };
+
+        // New connector from a named source port snaps to a named target port.
+        let mut d = diagram_with(nodes.clone(), vec![]);
+        let rows = port_position(&d, "b", "rows");
+        let attached = preview(
+            &mut d,
+            json!({
+                "source": "a",
+                "source_handle": "sql",
+                "point": {"x": rows.x + 4., "y": rows.y - 3.},
+                "zoom": 1.
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            attached,
+            json!({
+                "state": "attached",
+                "target": "b",
+                "handle": "rows",
+                "handleType": "Target",
+                "point": [rows.x, rows.y]
+            })
+        );
+        assert_eq!(d.state.edges.len(), 1);
+        assert_eq!(d.state.edges[0].source_handle.as_deref(), Some("sql"));
+        assert_eq!(d.state.edges[0].target_handle.as_deref(), Some("rows"));
+
+        // Invalid source_handle in the probe is rejected.
+        let mut d = diagram_with(nodes.clone(), vec![]);
+        assert!(
+            preview(
+                &mut d,
+                json!({
+                    "source": "a",
+                    "source_handle": "missing",
+                    "point": {"x": 350., "y": 20.},
+                    "zoom": 1.
+                }),
+            )
+            .is_err()
+        );
+
+        // Falling back to the node perimeter keeps source_handle and reports handle: null.
+        let mut d = diagram_with(nodes.clone(), vec![]);
+        let fallback = preview(
+            &mut d,
+            json!({
+                "source": "a",
+                "source_handle": "sql",
+                "point": {"x": 400., "y": 40.},
+                "zoom": 1.
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            fallback,
+            json!({"state": "attached", "target": "b", "handle": null})
+        );
+        assert_eq!(d.state.edges.len(), 1);
+        assert_eq!(d.state.edges[0].source_handle.as_deref(), Some("sql"));
+        assert_eq!(d.state.edges[0].target_handle, None);
+
+        // Duplicate named-port connections are blocked during preview.
+        let mut d = diagram_with(
+            nodes.clone(),
+            vec![
+                gpui_flow::FlowEdge::new("existing", "a", "b")
+                    .source_handle("sql")
+                    .target_handle("rows"),
+            ],
+        );
+        let rows = port_position(&d, "b", "rows");
+        assert_eq!(
+            preview(
+                &mut d,
+                json!({
+                    "source": "a",
+                    "source_handle": "sql",
+                    "point": {"x": rows.x, "y": rows.y},
+                    "zoom": 1.
+                }),
+            )
+            .unwrap(),
+            json!({"state": "blocked"})
+        );
+
+        // Reconnecting a named-port edge now works and snaps to target ports.
+        let mut d = diagram_with(
+            nodes.clone(),
+            vec![
+                gpui_flow::FlowEdge::new("e", "a", "b")
+                    .source_handle("sql")
+                    .target_handle("rows"),
+            ],
+        );
+        let api = port_position(&d, "c", "api");
+        let reconnected = preview(
+            &mut d,
+            json!({
+                "source": "a",
+                "point": {"x": api.x, "y": api.y},
+                "zoom": 1.,
+                "reconnect": {"id": "e", "end": "target"}
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            reconnected,
+            json!({
+                "state": "attached",
+                "target": "c",
+                "handle": "api",
+                "handleType": "Target",
+                "point": [api.x, api.y]
+            })
+        );
+        assert_eq!(d.state.edges[0].target, "c");
+        assert_eq!(d.state.edges[0].source_handle.as_deref(), Some("sql"));
+        assert_eq!(d.state.edges[0].target_handle.as_deref(), Some("api"));
+
+        // Reconnecting the source end snaps to a named source port, keeping target handle.
+        let mut d = diagram_with(
+            nodes.clone(),
+            vec![
+                gpui_flow::FlowEdge::new("e", "a", "b")
+                    .source_handle("sql")
+                    .target_handle("rows"),
+            ],
+        );
+        let out = port_position(&d, "c", "out");
+        let reconnected = preview(
+            &mut d,
+            json!({
+                "source": "c",
+                "point": {"x": out.x, "y": out.y},
+                "zoom": 1.,
+                "reconnect": {"id": "e", "end": "source"}
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            reconnected,
+            json!({
+                "state": "attached",
+                "target": "c",
+                "handle": "out",
+                "handleType": "Source",
+                "point": [out.x, out.y]
+            })
+        );
+        assert_eq!(d.state.edges[0].source, "c");
+        assert_eq!(d.state.edges[0].source_handle.as_deref(), Some("out"));
+        assert_eq!(d.state.edges[0].target_handle.as_deref(), Some("rows"));
+
+        // Reconnect fallback to a node perimeter clears only the dragged handle.
+        let mut d = diagram_with(
+            nodes.clone(),
+            vec![
+                gpui_flow::FlowEdge::new("e", "a", "b")
+                    .source_handle("sql")
+                    .target_handle("rows"),
+            ],
+        );
+        let perimeter = preview(
+            &mut d,
+            json!({
+                "source": "a",
+                "point": {"x": 700., "y": 30.},
+                "zoom": 1.,
+                "reconnect": {"id": "e", "end": "target"}
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            perimeter,
+            json!({"state": "attached", "target": "c", "handle": null})
+        );
+        assert_eq!(d.state.edges[0].target, "c");
+        assert_eq!(d.state.edges[0].source_handle.as_deref(), Some("sql"));
+        assert_eq!(d.state.edges[0].target_handle, None);
+
+        // Duplicate port reconnection is blocked.
+        let mut d = diagram_with(
+            nodes.clone(),
+            vec![
+                gpui_flow::FlowEdge::new("e", "a", "b")
+                    .source_handle("sql")
+                    .target_handle("rows"),
+                gpui_flow::FlowEdge::new("other", "a", "c")
+                    .source_handle("sql")
+                    .target_handle("api"),
+            ],
+        );
+        let api = port_position(&d, "c", "api");
+        assert_eq!(
+            preview(
+                &mut d,
+                json!({
+                    "source": "a",
+                    "point": {"x": api.x, "y": api.y},
+                    "zoom": 1.,
+                    "reconnect": {"id": "e", "end": "target"}
+                }),
+            )
+            .unwrap(),
+            json!({"state": "blocked"})
+        );
+
+        // Self-loop reconnection is blocked.
+        let mut d = diagram_with(
+            nodes.clone(),
+            vec![
+                gpui_flow::FlowEdge::new("e", "a", "b")
+                    .source_handle("sql")
+                    .target_handle("rows"),
+            ],
+        );
+        assert_eq!(
+            preview(
+                &mut d,
+                json!({
+                    "source": "a",
+                    "point": {"x": 20., "y": 20.},
+                    "zoom": 1.,
+                    "reconnect": {"id": "e", "end": "target"}
+                }),
+            )
+            .unwrap(),
+            json!({"state": "blocked"})
+        );
+    }
+
+    #[test]
+    fn scene_exposes_cardinalities_ports_and_named_port_highlight_endpoints() {
+        use gpui_flow::{HandleDef, HandlePosition};
+
+        let mut a = shape("a", 0., 0.);
+        a.handles
+            .push(HandleDef::source(HandlePosition::Right).id("sql"));
+        let mut b = shape("b", 300., 0.);
+        b.handles
+            .push(HandleDef::target(HandlePosition::Left).id("rows"));
+        let mut locked = shape("locked", 600., 0.);
+        locked.locked = true;
+        let boundary = card("frame", "Frame", "Boundary");
+        let edge = gpui_flow::FlowEdge::new("e", "a", "b")
+            .source_handle("sql")
+            .target_handle("rows")
+            .source_cardinality("1")
+            .target_cardinality("0..*");
+        let mut diagram = diagram_with(vec![a, b, locked, boundary], vec![edge]);
+
+        let scene = scene::describe(&diagram, "draw");
+        assert_eq!(scene["cardinalities"], json!(gpui_flow::CARDINALITY_CYCLE));
+        let nodes = scene["nodes"].as_array().unwrap();
+        let scene_node = |id: &str| {
+            nodes
+                .iter()
+                .find(|node| node["id"].as_str() == Some(id))
+                .unwrap()
+        };
+        assert_eq!(scene_node("a")["portsEditable"], json!(true));
+        assert_eq!(scene_node("locked")["portsEditable"], json!(false));
+        assert_eq!(scene_node("frame")["portsEditable"], json!(false));
+
+        let visibility = scene::visibility(&diagram);
+        assert_eq!(visibility["a"]["portsEditable"], json!(true));
+        assert_eq!(visibility["locked"]["portsEditable"], json!(false));
+        assert_eq!(visibility["b"]["portsEditable"], json!(true));
+        assert!(
+            visibility["a"]["handles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|handle| handle["id"] == "sql")
+        );
+        assert!(visibility["frame"].get("handles").is_none());
+        assert!(visibility["frame"].get("portsEditable").is_none());
+
+        let highlighted = scene::highlight(&mut diagram, "e").unwrap();
+        assert!(highlighted["endpoints"]["source"]["x"].is_number());
+        assert!(highlighted["endpoints"]["target"]["x"].is_number());
+        assert_eq!(
+            scene::describe(&diagram, "draw")["nodes"][0]["handles"][2]["id"],
+            json!("sql")
+        );
     }
 }

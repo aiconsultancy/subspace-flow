@@ -4,6 +4,19 @@ const canvas = document.querySelector("main");
 const world = $("world");
 const trunksLayer = $("trunks"),
   trunkToggleButton = $("trunk-toggle");
+const portsLayer = $("ports"),
+  portsPopover = $("ports-popover"),
+  portsToggle = $("ports-toggle"),
+  portsList = $("ports-list"),
+  portsForm = $("ports-form"),
+  portsInput = $("ports-input"),
+  portsRole = $("ports-role"),
+  portsSide = $("ports-side"),
+  portsSubmit = $("ports-submit"),
+  portsCancelEdit = $("ports-cancel-edit"),
+  portsNodeTitle = $("ports-node-title"),
+  portsNodeName = $("ports-node-name"),
+  portsClose = $("ports-close");
 const buttons = new Map();
 const selection = new Set();
 let selectionOrder = [];
@@ -32,6 +45,7 @@ for (const [side, arrow] of Object.entries({
   grips.append(handle);
 }
 function showGrips() {
+  renderPorts();
   const n = selection.size === 1 && [...selection][0];
   const bar = $("format");
   if (!bar.hidden) {
@@ -284,6 +298,12 @@ let graph,
   drag,
   saving = false,
   conflict = false;
+let snapPortTarget = null,
+  blockedPortTarget = null;
+const portPins = new Map();
+let portsPopoverOpen = false,
+  portsPopoverNodeId = null,
+  portEditState = { editing: null, role: "Source", side: "Right" };
 let zoom = 1,
   tx = 0,
   ty = 0;
@@ -2444,6 +2464,7 @@ function syncDetailTier(force = false) {
     }
     if (linesRaw) applySearchLines();
   }
+  renderPorts();
 }
 
 function cycleSemanticZoom() {
@@ -2684,6 +2705,10 @@ function applyVisibility(result) {
       node.frame = cloneFrame(info.frame);
     if (Object.hasOwn(info, "appearance"))
       node.appearance = info.appearance ?? node.appearance;
+    if (Object.hasOwn(info, "handles"))
+      node.handles = cloneHandles(info.handles);
+    if (Object.hasOwn(info, "portsEditable"))
+      node.portsEditable = Boolean(info.portsEditable);
     if (typeof info.childCount === "number") node.childCount = info.childCount;
     if (typeof info.proxyCount === "number") node.proxyCount = info.proxyCount;
     normalizeNode(node);
@@ -2705,6 +2730,8 @@ function applyVisibility(result) {
   renderLayers();
   if (layoutOpen) renderLayoutMenu();
   applySearchHighlight();
+  renderPorts();
+  syncPortsPopover();
   syncSearchAfterChange();
   return true;
 }
@@ -2743,6 +2770,7 @@ function toggleBoundaryCollapse(node) {
 function place(n) {
   const el = buttons.get(n.id);
   if (el) el.style.transform = `translate(${n.x}px,${n.y}px)`;
+  renderPorts();
 }
 
 function view() {
@@ -2753,6 +2781,7 @@ function view() {
   showTrunks();
   world.style.transform = `translate(${tx}px,${ty}px) scale(${zoom})`;
   $("scale").textContent = `${Math.round(zoom * 100)}%`;
+  renderPorts();
   renderMinimap();
   syncDetailTier();
 }
@@ -2880,6 +2909,8 @@ function snapshot(nodes) {
     childCount: n.childCount,
     proxyCount: n.proxyCount,
     frame: n.kind === "Boundary" ? cloneFrame(n.frame) : null,
+    handles: cloneHandles(n.handles),
+    portsEditable: Boolean(n.portsEditable),
   }));
 }
 
@@ -2921,6 +2952,8 @@ function baselinePreview() {
         ? { proxyCount: item.proxyCount }
         : {}),
       ...(item.frame ? { frame: cloneFrame(item.frame) } : {}),
+      handles: cloneHandles(item.handles),
+      portsEditable: Boolean(item.portsEditable),
     };
     bounds[n.id] = {
       x: n.x,
@@ -2943,6 +2976,656 @@ function baselinePreview() {
     ...(hasVisibility ? { visibility, bounds } : {}),
     ...(hasSymbols ? { symbols } : {}),
   };
+}
+
+const CARDINALITY_CYCLE = ["", "1", "0..1", "1..*", "0..*", "*"];
+function cardinalityCycle() {
+  return Array.isArray(graph?.cardinalities) && graph.cardinalities.length
+    ? graph.cardinalities
+    : CARDINALITY_CYCLE;
+}
+function nextCardinality(value) {
+  const cycle = cardinalityCycle();
+  const current = value ?? "";
+  const index = cycle.indexOf(current);
+  const next = index < 0 ? "" : cycle[(index + 1) % cycle.length];
+  return next || null;
+}
+
+const PORT_SIDES = ["Right", "Bottom", "Left", "Top"];
+const PORT_SIDE_LABELS = { Right: "R", Bottom: "B", Left: "L", Top: "T" };
+const PORT_ROLE_LABELS = { Source: "Out", Target: "In" };
+const MAX_NODE_HANDLES = 16;
+const MAX_PORT_NAME_LENGTH = 48;
+
+function cloneHandles(list) {
+  return (Array.isArray(list) ? list : []).map((handle) => ({
+    id: handle?.id ?? null,
+    handle_type: handle?.handle_type === "Target" ? "Target" : "Source",
+    position: ["Top", "Right", "Bottom", "Left"].includes(handle?.position)
+      ? handle.position
+      : "Right",
+    is_connectable: handle?.is_connectable !== false,
+    max_connections: handle?.max_connections ?? null,
+    color: handle?.color ?? null,
+  }));
+}
+
+function sameHandles(a, b) {
+  return JSON.stringify(cloneHandles(a)) === JSON.stringify(cloneHandles(b));
+}
+
+function namedHandles(node, role = null) {
+  return (Array.isArray(node?.handles) ? node.handles : [])
+    .map((handle, index) => ({ handle, index }))
+    .filter(
+      ({ handle }) =>
+        handle &&
+        handle.id != null &&
+        String(handle.id) !== "" &&
+        (!role || handle.handle_type === role),
+    );
+}
+
+function handleSlotFraction(count, slotIdx) {
+  return count <= 1 ? 0.5 : 0.14 + 0.72 * (slotIdx / (count - 1));
+}
+
+function nodeHandleWorldPos(node, handleIndex) {
+  const handles = Array.isArray(node?.handles) ? node.handles : [];
+  const handle = handles[handleIndex];
+  if (!handle)
+    return { x: node.x + node.width / 2, y: node.y + node.height / 2 };
+  const side = handles.filter(
+    (item) => item && item.position === handle.position,
+  );
+  const slotIdx =
+    handle.id != null
+      ? Math.max(
+          0,
+          side.findIndex((item) => item.id === handle.id),
+        )
+      : 0;
+  const fraction = handleSlotFraction(side.length, slotIdx);
+  const { x, y, width, height } = node;
+  switch (handle.position) {
+    case "Top":
+      return { x: x + width * fraction, y };
+    case "Bottom":
+      return { x: x + width * fraction, y: y + height };
+    case "Left":
+      return { x, y: y + height * fraction };
+    case "Right":
+      return { x: x + width, y: y + height * fraction };
+    default:
+      return { x: x + width / 2, y: y + height / 2 };
+  }
+}
+
+function nearestNamedPortAt(point, zoomValue, role, ignoreNodeId) {
+  if (!point || !graph?.nodes) return null;
+  const radius = 22 / Math.max(0.25, zoomValue || 1);
+  let best = null;
+  for (const node of graph.nodes) {
+    if (
+      !node ||
+      node.hidden ||
+      node.userHidden ||
+      node.locked ||
+      node.kind === "Boundary" ||
+      (ignoreNodeId && node.id === ignoreNodeId)
+    )
+      continue;
+    const handles = Array.isArray(node.handles) ? node.handles : [];
+    handles.forEach((handle, index) => {
+      if (
+        !handle ||
+        handle.id == null ||
+        String(handle.id) === "" ||
+        handle.is_connectable === false ||
+        handle.handle_type !== role
+      )
+        return;
+      const pos = nodeHandleWorldPos(node, index);
+      const distance = Math.hypot(pos.x - point.x, pos.y - point.y);
+      if (distance <= radius && (!best || distance < best.distance)) {
+        best = {
+          distance,
+          nodeId: node.id,
+          portId: String(handle.id),
+          role,
+        };
+      }
+    });
+  }
+  return best
+    ? { nodeId: best.nodeId, portId: best.portId, role: best.role }
+    : null;
+}
+
+function nodeIsConnecting(nodeId) {
+  if (!drag?.probe) return false;
+  if (drag.probe.source === nodeId) return true;
+  if (snapPortTarget?.nodeId === nodeId) return true;
+  if (blockedPortTarget?.nodeId === nodeId) return true;
+  if (drag.target?.dataset?.id === nodeId) return true;
+  if (drag.probe.reconnect && selectedEdge) {
+    if (
+      selectedEdge.link.source === nodeId ||
+      selectedEdge.link.target === nodeId
+    )
+      return true;
+  }
+  return false;
+}
+
+function renderPorts() {
+  if (!portsLayer) return;
+  if (!graph?.nodes) {
+    for (const pin of portPins.values()) pin.remove();
+    portPins.clear();
+    portsLayer.hidden = true;
+    return;
+  }
+  const desired = new Map();
+  for (const node of graph.nodes) {
+    if (!node || node.hidden || node.collapsed) continue;
+    const handles = Array.isArray(node.handles) ? node.handles : [];
+    handles.forEach((handle, index) => {
+      if (!handle || handle.id == null || String(handle.id) === "") return;
+      const key = `${node.id}\u0001${handle.handle_type}\u0001${handle.id}`;
+      desired.set(key, { node, handle, index });
+    });
+  }
+  for (const [key, pin] of [...portPins]) {
+    if (!desired.has(key)) {
+      pin.remove();
+      portPins.delete(key);
+    }
+  }
+  const searching = Boolean(searchHighlight?.active);
+  const isolated = searching ? null : activeIsolation();
+  for (const [key, { node, handle, index }] of desired) {
+    let pin = portPins.get(key);
+    if (!pin) {
+      pin = document.createElement("button");
+      pin.type = "button";
+      pin.className = "port-pin";
+      const tag = document.createElement("span");
+      tag.className = "port-tag";
+      pin.append(tag);
+      portPins.set(key, pin);
+    }
+    if (pin.parentNode !== portsLayer) portsLayer.append(pin);
+    const portId = String(handle.id);
+    const role = handle.handle_type === "Target" ? "Target" : "Source";
+    const side = ["Top", "Right", "Bottom", "Left"].includes(handle.position)
+      ? handle.position
+      : "Right";
+    pin.dataset.nodeId = node.id;
+    pin.dataset.portId = portId;
+    pin.dataset.role = role;
+    pin.dataset.side = side;
+    const pos = nodeHandleWorldPos(node, index);
+    pin.style.left = `${tx + pos.x * zoom}px`;
+    pin.style.top = `${ty + pos.y * zoom}px`;
+    if (handle.color != null && Number.isFinite(Number(handle.color)))
+      pin.style.setProperty("--port-tint", rgb(Number(handle.color)));
+    else pin.style.removeProperty("--port-tint");
+    const tag = pin.querySelector(".port-tag");
+    if (tag && tag.textContent !== portId) tag.textContent = portId;
+    const label = firstLine(node.label) || node.id;
+    pin.title =
+      role === "Source"
+        ? `${portId} · drag to connect from this output`
+        : `${portId} · input port`;
+    pin.setAttribute(
+      "aria-label",
+      `${role === "Source" ? "Output" : "Input"} port ${portId} on ${label}`,
+    );
+    const selected = selection.has(node);
+    const connecting = nodeIsConnecting(node.id);
+    const snapMatch = Boolean(
+      snapPortTarget &&
+      snapPortTarget.nodeId === node.id &&
+      snapPortTarget.portId === portId &&
+      (snapPortTarget.role == null || snapPortTarget.role === role),
+    );
+    const blockedMatch = Boolean(
+      blockedPortTarget &&
+      blockedPortTarget.nodeId === node.id &&
+      blockedPortTarget.portId === portId &&
+      (blockedPortTarget.role == null || blockedPortTarget.role === role),
+    );
+    pin.classList.toggle("selected", selected);
+    pin.classList.toggle("connecting", connecting);
+    pin.classList.toggle("target", snapMatch);
+    pin.classList.toggle("blocked", blockedMatch && !snapMatch);
+    pin.classList.toggle("locked", Boolean(node.locked));
+    pin.classList.toggle(
+      "search-dim",
+      searching &&
+        node.id !== searchHighlight.activeNodeId &&
+        !searchHighlight.matchedNodeIds.has(node.id),
+    );
+    pin.classList.toggle(
+      "search-match",
+      searching &&
+        node.id !== searchHighlight.activeNodeId &&
+        searchHighlight.matchedNodeIds.has(node.id),
+    );
+    pin.classList.toggle(
+      "search-active",
+      searching && node.id === searchHighlight.activeNodeId,
+    );
+    pin.classList.toggle(
+      "iso-dim",
+      Boolean(isolated && !isolated.ids.has(node.id)),
+    );
+  }
+  portsLayer.hidden = desired.size === 0;
+}
+
+function selectedPortsNode() {
+  if (selection.size !== 1) return null;
+  const [node] = selection;
+  if (!node || node.hidden || node.locked || node.collapsed) return null;
+  if (!node.portsEditable) return null;
+  return node;
+}
+
+function updatePortsToggle(node = selectedPortsNode()) {
+  if (!portsToggle) return;
+  const show = Boolean(node) && !$("format").hidden;
+  portsToggle.hidden = !show;
+  if (!show) {
+    portsToggle.setAttribute("aria-expanded", "false");
+    return;
+  }
+  const count = namedHandles(node).length;
+  portsToggle.textContent = count ? `Ports · ${count}` : "Ports";
+  portsToggle.title = count
+    ? `Edit named ports (${count})`
+    : "Edit named ports";
+  portsToggle.setAttribute("aria-expanded", String(portsPopoverOpen));
+  portsToggle.disabled = saving || conflict;
+}
+
+function resetPortEdit() {
+  portEditState = { editing: null, role: "Source", side: "Right" };
+  if (portsInput) {
+    portsInput.value = "";
+    portsInput.removeAttribute("aria-invalid");
+  }
+}
+
+function syncPortForm() {
+  if (!portsRole) return;
+  const editing = portEditState.editing;
+  const locked = saving || conflict;
+  portsRole.disabled = Boolean(editing) || locked;
+  portsSide.disabled = Boolean(editing) || locked;
+  portsRole.dataset.role = portEditState.role;
+  portsRole.textContent = PORT_ROLE_LABELS[portEditState.role] ?? "Out";
+  portsRole.title =
+    portEditState.role === "Source"
+      ? "Output port (Source) · click for input"
+      : "Input port (Target) · click for output";
+  portsSide.dataset.side = portEditState.side;
+  portsSide.textContent = PORT_SIDE_LABELS[portEditState.side] ?? "R";
+  portsSide.title = `Side: ${portEditState.side} · click to cycle`;
+  portsSubmit.disabled = locked;
+  portsSubmit.textContent = editing ? "Rename" : "Add";
+  portsCancelEdit.hidden = !editing;
+  portsCancelEdit.disabled = locked;
+  portsInput.disabled = locked;
+  portsInput.placeholder = editing
+    ? `Rename ${editing.oldId}`
+    : "Port name (e.g. sql)";
+}
+
+function renderPortsPopover(node) {
+  if (!portsPopover || !portsList) return;
+  if (portsNodeTitle) portsNodeTitle.textContent = "Ports";
+  if (portsNodeName)
+    portsNodeName.textContent = firstLine(node.label) || node.id;
+  const entries = namedHandles(node);
+  const editingEntry = portEditState.editing
+    ? entries.find(
+        ({ handle }) =>
+          handle.handle_type === portEditState.editing.role &&
+          String(handle.id) === portEditState.editing.oldId,
+      )
+    : null;
+  if (portEditState.editing && !editingEntry) resetPortEdit();
+  else if (editingEntry) {
+    portEditState.role = editingEntry.handle.handle_type;
+    portEditState.side = editingEntry.handle.position;
+  }
+  if (!entries.length) {
+    const empty = document.createElement("div");
+    empty.className = "ports-empty";
+    empty.textContent = "No named ports yet";
+    portsList.replaceChildren(empty);
+  } else {
+    const rows = [];
+    const locked = saving || conflict || Boolean(node.locked);
+    for (const { handle } of entries) {
+      const role = handle.handle_type === "Target" ? "Target" : "Source";
+      const portId = String(handle.id);
+      const row = document.createElement("div");
+      row.className = "port-row";
+      row.dataset.portId = portId;
+      row.dataset.role = role;
+      const editing =
+        portEditState.editing &&
+        portEditState.editing.role === role &&
+        portEditState.editing.oldId === portId;
+      row.classList.toggle("editing", Boolean(editing));
+      const badge = document.createElement("span");
+      badge.className = `port-role ${role === "Source" ? "out" : "in"}`;
+      badge.textContent = role === "Source" ? "Out" : "In";
+      const name = document.createElement("span");
+      name.className = "port-name";
+      name.textContent = portId;
+      name.title = portId;
+      const side = document.createElement("button");
+      side.type = "button";
+      side.className = "port-side";
+      side.dataset.side = handle.position;
+      side.textContent = PORT_SIDE_LABELS[handle.position] ?? "R";
+      side.title = `Side: ${handle.position} · click to cycle`;
+      side.setAttribute("aria-label", `Cycle side for port ${portId}`);
+      side.disabled = locked;
+      side.onclick = () => {
+        movePort(node, role, portId, nextPortSide(handle.position));
+      };
+      const rename = document.createElement("button");
+      rename.type = "button";
+      rename.className = "port-act";
+      rename.textContent = "✎";
+      rename.title = `Rename ${portId}`;
+      rename.setAttribute("aria-label", `Rename port ${portId}`);
+      rename.disabled = locked;
+      rename.onclick = () => {
+        portEditState.editing = { role, oldId: portId };
+        portEditState.role = role;
+        portEditState.side = handle.position;
+        portsInput.value = portId;
+        portsInput.removeAttribute("aria-invalid");
+        renderPortsPopover(node);
+        portsInput.focus({ preventScroll: true });
+        portsInput.select();
+      };
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "port-act";
+      remove.textContent = "×";
+      remove.title = `Delete ${portId}`;
+      remove.setAttribute("aria-label", `Delete port ${portId}`);
+      remove.disabled = locked;
+      remove.onclick = () => {
+        removePort(node, role, portId);
+      };
+      row.append(badge, name, side, rename, remove);
+      rows.push(row);
+    }
+    portsList.replaceChildren(...rows);
+  }
+  syncPortForm();
+}
+
+function syncPortsPopover() {
+  if (!portsPopover) return;
+  const node = selectedPortsNode();
+  const available =
+    Boolean(node) && !$("format").hidden && tool === "select" && !editor;
+  if (!available) {
+    if (portsPopoverOpen || !portsPopover.hidden) {
+      portsPopoverOpen = false;
+      portsPopoverNodeId = null;
+      resetPortEdit();
+    }
+    portsPopover.hidden = true;
+    updatePortsToggle(null);
+    return;
+  }
+  if (portsPopoverOpen && portsPopoverNodeId !== node.id) {
+    portsPopoverNodeId = node.id;
+    resetPortEdit();
+  }
+  updatePortsToggle(node);
+  if (!portsPopoverOpen) {
+    portsPopover.hidden = true;
+    return;
+  }
+  portsPopover.hidden = false;
+  renderPortsPopover(node);
+}
+
+function setPortsPopover(open, refocus = false) {
+  const node = selectedPortsNode();
+  const next = Boolean(open && node && !saving && !conflict);
+  if (!next && !portsPopoverOpen) {
+    portsPopover.hidden = true;
+    updatePortsToggle();
+    return;
+  }
+  if (next) {
+    setPaperMenu(false);
+    setViewsMenu(false);
+    if (layoutOpen || layoutPreview || layoutPending) setLayoutMenu(false);
+    closeSlash(false);
+    portsPopoverOpen = true;
+    portsPopoverNodeId = node.id;
+    resetPortEdit();
+  } else {
+    portsPopoverOpen = false;
+    portsPopoverNodeId = null;
+    resetPortEdit();
+  }
+  portsPopover.hidden = !portsPopoverOpen;
+  updatePortsToggle();
+  if (portsPopoverOpen) {
+    renderPortsPopover(node);
+    portsInput.focus({ preventScroll: true });
+    controls();
+  } else if (refocus) {
+    controls();
+    canvas.focus({ preventScroll: true });
+  } else {
+    controls();
+  }
+}
+
+function nextPortSide(side) {
+  const index = PORT_SIDES.indexOf(side);
+  return PORT_SIDES[(index < 0 ? 0 : index + 1) % PORT_SIDES.length];
+}
+
+function validatePortName(node, rawName, role, editing = null) {
+  const name = String(rawName ?? "").trim();
+  if (!name) return { error: "Port name is required" };
+  if (Array.from(name).length > MAX_PORT_NAME_LENGTH)
+    return { error: "Port name is too long" };
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(name))
+    return { error: "Port name cannot contain control characters" };
+  const duplicate = (node.handles ?? []).some(
+    (handle) =>
+      handle &&
+      handle.handle_type === role &&
+      String(handle.id ?? "") === name &&
+      !(editing && editing.role === role && editing.oldId === name),
+  );
+  if (duplicate) return { error: `Port "${name}" already exists` };
+  return { name };
+}
+
+function portError(message) {
+  status(message);
+  if (portsInput) {
+    portsInput.setAttribute("aria-invalid", "true");
+    portsInput.focus({ preventScroll: true });
+  }
+  return false;
+}
+
+function capturePortEdgeFields() {
+  const map = Object.create(null);
+  for (const edge of graph?.edges ?? []) {
+    map[edge.id] = {
+      source_handle: edge.source_handle ?? null,
+      target_handle: edge.target_handle ?? null,
+    };
+  }
+  return map;
+}
+
+function applyPortEdgeFields(map) {
+  if (!map) return;
+  for (const edge of graph?.edges ?? []) {
+    const saved = map[edge.id];
+    if (!saved) continue;
+    edge.source_handle = saved.source_handle ?? null;
+    edge.target_handle = saved.target_handle ?? null;
+  }
+}
+
+function renamePortEdges(node, role, oldId, newId) {
+  for (const edge of graph?.edges ?? []) {
+    if (
+      role === "Source" &&
+      edge.source === node.id &&
+      (edge.source_handle ?? null) === oldId
+    )
+      edge.source_handle = newId;
+    if (
+      role === "Target" &&
+      edge.target === node.id &&
+      (edge.target_handle ?? null) === oldId
+    )
+      edge.target_handle = newId;
+  }
+}
+
+function clearPortEdges(node, role, id) {
+  for (const edge of graph?.edges ?? []) {
+    if (
+      role === "Source" &&
+      edge.source === node.id &&
+      (edge.source_handle ?? null) === id
+    )
+      edge.source_handle = null;
+    if (
+      role === "Target" &&
+      edge.target === node.id &&
+      (edge.target_handle ?? null) === id
+    )
+      edge.target_handle = null;
+  }
+}
+
+function applyPortsEdit(node, mutate) {
+  if (!node || node.locked) {
+    status("Layer is locked — unlock in Layers to edit");
+    return false;
+  }
+  if (saving || conflict || drag || editor) return false;
+  const beforeHandles = cloneHandles(node.handles);
+  const edgeBefore = capturePortEdgeFields();
+  mutate();
+  const afterHandles = cloneHandles(node.handles);
+  const edgeAfter = capturePortEdgeFields();
+  if (
+    sameHandles(beforeHandles, afterHandles) &&
+    JSON.stringify(edgeBefore) === JSON.stringify(edgeAfter)
+  )
+    return false;
+  undo.push({
+    portsEdit: {
+      nodeId: node.id,
+      beforeHandles,
+      afterHandles,
+      edgeBefore,
+      edgeAfter,
+    },
+  });
+  redo.length = 0;
+  return true;
+}
+
+function afterPortsMutation() {
+  renderPorts();
+  syncPortsPopover();
+  controls();
+  preview();
+}
+
+function addPort(node, rawName, role, side) {
+  if (!node) return false;
+  if ((node.handles ?? []).length >= MAX_NODE_HANDLES)
+    return portError(`A node can have at most ${MAX_NODE_HANDLES} ports`);
+  const valid = validatePortName(node, rawName, role);
+  if (valid.error) return portError(valid.error);
+  const handle = cloneHandles([
+    {
+      id: valid.name,
+      handle_type: role === "Target" ? "Target" : "Source",
+      position: PORT_SIDES.includes(side) ? side : "Right",
+      is_connectable: true,
+      max_connections: null,
+      color: null,
+    },
+  ])[0];
+  const changed = applyPortsEdit(node, () => {
+    if (!Array.isArray(node.handles)) node.handles = [];
+    node.handles.push(handle);
+  });
+  if (changed) afterPortsMutation();
+  return changed;
+}
+
+function renamePort(node, role, oldId, rawName) {
+  const handle = (node.handles ?? []).find(
+    (item) =>
+      item && item.handle_type === role && String(item.id ?? "") === oldId,
+  );
+  if (!handle) return false;
+  const valid = validatePortName(node, rawName, role, { role, oldId });
+  if (valid.error) return portError(valid.error);
+  if (valid.name === oldId) return true;
+  const changed = applyPortsEdit(node, () => {
+    handle.id = valid.name;
+    renamePortEdges(node, role, oldId, valid.name);
+  });
+  if (changed) afterPortsMutation();
+  return changed;
+}
+
+function movePort(node, role, id, side) {
+  const handle = (node.handles ?? []).find(
+    (item) => item && item.handle_type === role && String(item.id ?? "") === id,
+  );
+  if (!handle || !PORT_SIDES.includes(side)) return false;
+  if (handle.position === side) return false;
+  const changed = applyPortsEdit(node, () => {
+    handle.position = side;
+  });
+  if (changed) afterPortsMutation();
+  return changed;
+}
+
+function removePort(node, role, id) {
+  const index = (node.handles ?? []).findIndex(
+    (item) => item && item.handle_type === role && String(item.id ?? "") === id,
+  );
+  if (index < 0) return false;
+  const changed = applyPortsEdit(node, () => {
+    node.handles.splice(index, 1);
+    clearPortEdges(node, role, id);
+  });
+  if (changed) afterPortsMutation();
+  return changed;
 }
 
 const markerNames = {
@@ -2969,7 +3652,8 @@ function changes() {
     pinnedEdits = Object.create(null),
     z_indices = Object.create(null),
     parents = Object.create(null),
-    frames = Object.create(null);
+    frames = Object.create(null),
+    ports = Object.create(null);
   for (const {
     n,
     kind,
@@ -2985,6 +3669,7 @@ function changes() {
     z,
     parent,
     frame,
+    handles,
   } of original) {
     if (!added.delete(n)) {
       remove_nodes.push(n.id);
@@ -3016,6 +3701,7 @@ function changes() {
       parents[n.id] = n.parent ?? null;
     if (n.kind === "Boundary" && !sameFrame(n.frame, frame))
       frames[n.id] = cloneFrame(n.frame);
+    if (!sameHandles(n.handles, handles)) ports[n.id] = cloneHandles(n.handles);
   }
   const add_nodes = Array.from(added, nodeDraft);
   const removed = new Set(savedEdges.keys());
@@ -3033,19 +3719,56 @@ function changes() {
   const edge_labels = Object.create(null),
     edge_label_layouts = Object.create(null),
     endpoints = Object.create(null),
+    source_cardinalities = Object.create(null),
+    target_cardinalities = Object.create(null),
     end_markers = Object.create(null),
     start_markers = Object.create(null),
     dashes = Object.create(null),
     edge_routes = Object.create(null);
   for (const [index, edge] of graph.edges.entries()) {
-    const { id, source, target, label } = edge;
+    const {
+      id,
+      source,
+      target,
+      label,
+      source_handle,
+      target_handle,
+      source_cardinality,
+      target_cardinality,
+    } = edge;
+    const sourceHandle = source_handle ?? null;
+    const targetHandle = target_handle ?? null;
+    const sourceCard = source_cardinality ?? null;
+    const targetCard = target_cardinality ?? null;
     const before = savedEdges.get(edge) ?? removedEdges.get(edge);
     if (!removed.delete(edge)) {
       if (before) restore_edges[id] = index;
-      else add_edges.push({ id, source, target, inherit: edge.inherit });
+      else {
+        const payload = { id, source, target, inherit: edge.inherit };
+        if (sourceHandle != null) payload.source_handle = sourceHandle;
+        if (targetHandle != null) payload.target_handle = targetHandle;
+        if (sourceCard != null) payload.source_cardinality = sourceCard;
+        if (targetCard != null) payload.target_cardinality = targetCard;
+        add_edges.push(payload);
+      }
     }
-    if (before && (before.source !== source || before.target !== target))
-      endpoints[id] = { source, target };
+    if (
+      before &&
+      (before.source !== source ||
+        before.target !== target ||
+        (before.source_handle ?? null) !== sourceHandle ||
+        (before.target_handle ?? null) !== targetHandle)
+    )
+      endpoints[id] = {
+        source,
+        target,
+        source_handle: sourceHandle,
+        target_handle: targetHandle,
+      };
+    if (before && (before.source_cardinality ?? null) !== sourceCard)
+      source_cardinalities[id] = sourceCard;
+    if (before && (before.target_cardinality ?? null) !== targetCard)
+      target_cardinalities[id] = targetCard;
     const marker = edge.marker_end ?? graph.arrowHead;
     if (marker !== (before?.marker_end ?? graph.arrowHead))
       end_markers[id] = marker;
@@ -3127,6 +3850,9 @@ function changes() {
     edge_labels,
     edge_label_layouts,
     endpoints,
+    source_cardinalities,
+    target_cardinalities,
+    ports,
     end_markers,
     start_markers,
     dashes,
@@ -3211,6 +3937,10 @@ function rememberEdges() {
         {
           source: e.source,
           target: e.target,
+          source_handle: e.source_handle ?? null,
+          target_handle: e.target_handle ?? null,
+          source_cardinality: e.source_cardinality ?? null,
+          target_cardinality: e.target_cardinality ?? null,
           label: labels.label,
           label_placement: labels.label_placement,
           extra_labels: labels.extra_labels,
@@ -3256,6 +3986,9 @@ function dirty(edits) {
         : Boolean(group && Object.keys(group).length),
     ) ||
     Object.prototype.hasOwnProperty.call(edits, "bookmarks") ||
+    Object.keys(edits.source_cardinalities ?? {}).length > 0 ||
+    Object.keys(edits.target_cardinalities ?? {}).length > 0 ||
+    Object.keys(edits.ports ?? {}).length > 0 ||
     !trunksEqual(expandedTrunks, savedExpandedTrunks) ||
     !constraintsEqual(layoutConstraints, savedLayoutConstraints)
   );
@@ -4480,6 +5213,12 @@ $("arrowhead").onclick = () => {
   controls();
   preview();
 };
+$("source-cardinality").onclick = () =>
+  cycleEdgeCardinality("source_cardinality");
+$("target-cardinality").onclick = () =>
+  cycleEdgeCardinality("target_cardinality");
+$("source-port").onclick = () => cycleEdgePort("source_handle", "Source");
+$("target-port").onclick = () => cycleEdgePort("target_handle", "Target");
 const routes = [...$("route").querySelectorAll("[data-route]")];
 function applyRoute(link, next) {
   if (next.waypoints.some((p) => Math.abs(p.x) > 1e6 || Math.abs(p.y) > 1e6))
@@ -5319,6 +6058,72 @@ function showRoute() {
         ? "Use obstacle-aware Elbow routing"
         : `Use ${button.dataset.route} routing`;
   }
+  const link = selectedEdge.link;
+  const sourceCard = link.source_cardinality ?? "";
+  const targetCard = link.target_cardinality ?? "";
+  const sourceCardButton = $("source-cardinality");
+  const targetCardButton = $("target-cardinality");
+  sourceCardButton.disabled = saving || conflict;
+  targetCardButton.disabled = saving || conflict;
+  sourceCardButton.textContent = `Src: ${sourceCard || "—"}`;
+  targetCardButton.textContent = `Tgt: ${targetCard || "—"}`;
+  sourceCardButton.setAttribute("aria-pressed", String(Boolean(sourceCard)));
+  targetCardButton.setAttribute("aria-pressed", String(Boolean(targetCard)));
+  sourceCardButton.title = `Cycle source cardinality (next: ${nextCardinality(link.source_cardinality) ?? "—"})`;
+  targetCardButton.title = `Cycle target cardinality (next: ${nextCardinality(link.target_cardinality) ?? "—"})`;
+  const sourceNode = graph.nodes.find((n) => n.id === link.source);
+  const targetNode = graph.nodes.find((n) => n.id === link.target);
+  const sourcePorts = namedHandles(sourceNode, "Source");
+  const targetPorts = namedHandles(targetNode, "Target");
+  const sourceHandle = link.source_handle || null;
+  const targetHandle = link.target_handle || null;
+  const sourcePortButton = $("source-port");
+  const targetPortButton = $("target-port");
+  sourcePortButton.hidden = !(sourcePorts.length || sourceHandle);
+  targetPortButton.hidden = !(targetPorts.length || targetHandle);
+  sourcePortButton.disabled = saving || conflict;
+  targetPortButton.disabled = saving || conflict;
+  sourcePortButton.textContent = `From: ${sourceHandle ?? "Auto"}`;
+  targetPortButton.textContent = `To: ${targetHandle ?? "Auto"}`;
+  sourcePortButton.setAttribute("aria-pressed", String(sourceHandle != null));
+  targetPortButton.setAttribute("aria-pressed", String(targetHandle != null));
+  sourcePortButton.title = sourcePorts.length
+    ? "Cycle source port"
+    : "Cycle source port (no named outputs)";
+  targetPortButton.title = targetPorts.length
+    ? "Cycle target port"
+    : "Cycle target port (no named inputs)";
+}
+
+function cycleEdgeCardinality(key) {
+  if (!selectedEdge || editingBlocked()) return;
+  const { link } = selectedEdge;
+  const next = nextCardinality(link[key]);
+  if ((link[key] ?? null) === next) return;
+  undo.push({ link, previous: { [key]: link[key] ?? null } });
+  redo.length = 0;
+  link[key] = next;
+  controls();
+  preview();
+}
+
+function cycleEdgePort(handleKey, role) {
+  if (!selectedEdge || editingBlocked()) return;
+  const { link } = selectedEdge;
+  const current = link[handleKey] ?? null;
+  const nodeId = handleKey === "source_handle" ? link.source : link.target;
+  const node = graph.nodes.find((n) => n.id === nodeId);
+  const ids = namedHandles(node, role).map(({ handle }) => String(handle.id));
+  if (!ids.length && current == null) return;
+  const options = [null, ...ids];
+  const index = options.indexOf(current);
+  const next = options[(index + 1) % options.length];
+  if (next === current) return;
+  undo.push({ link, previous: { [handleKey]: current } });
+  redo.length = 0;
+  link[handleKey] = next;
+  controls();
+  preview();
 }
 
 function newNote(point) {
@@ -5800,11 +6605,23 @@ const presetLabels = {
 function showStyle() {
   const [n] = selection;
   const row = $("colours");
-  const frameMode =
-    !$("format").hidden && selection.size === 1 && n?.kind === "Boundary";
+  const formatVisible = !$("format").hidden;
+  const single = formatVisible && selection.size === 1 ? n : null;
+  const frameMode = Boolean(single && single.kind === "Boundary");
+  const shapeMode = Boolean(single && !frameMode && single.appearance);
+  const portsEligible =
+    formatVisible &&
+    Boolean(single) &&
+    !single.locked &&
+    !single.hidden &&
+    Boolean(single.portsEditable);
+  const portsOnly = formatVisible && !frameMode && !shapeMode && portsEligible;
   $("format").classList.toggle("frame-mode", frameMode);
+  $("format").classList.toggle("ports-only", portsOnly);
   $("frame-controls").hidden = !frameMode;
   if (frameMode) {
+    portsToggle.hidden = true;
+    portsToggle.setAttribute("aria-expanded", "false");
     styleToggle.hidden = true;
     row.hidden = true;
     $("presets").hidden = true;
@@ -5814,10 +6631,22 @@ function showStyle() {
     syncFrameControls();
     return;
   }
+  if (portsOnly) {
+    styleToggle.hidden = true;
+    row.hidden = true;
+    $("presets").hidden = true;
+    $("copy").hidden = true;
+    $("paste").hidden = true;
+    $("brush").hidden = true;
+    syncFrameControls();
+    updatePortsToggle(n);
+    return;
+  }
   $("copy").hidden = false;
   $("paste").hidden = false;
   $("brush").hidden = false;
   syncFrameControls();
+  updatePortsToggle(portsEligible ? single : null);
   styleToggle.hidden = $("format").hidden || selection.size !== 1 || brushing;
   row.hidden = styleToggle.hidden || styling;
   $("presets").hidden = styleToggle.hidden || !styling;
@@ -6697,6 +7526,7 @@ function applySearchHighlight() {
   }
   applySearchLines();
   showTrunks();
+  renderPorts();
   renderMinimap();
 }
 
@@ -7072,14 +7902,21 @@ function controls(message) {
   showRoute();
   const frameSelected =
     selection.size === 1 && selectedShape?.kind === "Boundary";
+  const portsSelected =
+    selection.size === 1 &&
+    Boolean(selectedShape) &&
+    !selectedShape.locked &&
+    !selectedShape.hidden &&
+    Boolean(selectedShape.portsEditable);
   $("format").hidden =
     !!editor ||
     !!drag?.probe ||
-    (!selectedShape?.appearance && !frameSelected) ||
+    (!selectedShape?.appearance && !frameSelected && !portsSelected) ||
     lockedSelected ||
     tool !== "select";
   showStyle();
   showGrips();
+  syncPortsPopover();
   syncPaperControls();
   renderViews();
   renderMinimap();
@@ -7272,6 +8109,7 @@ function renderNodes(result, applyBounds = true) {
     if (hasSymbol && typeof svg === "string") n.symbol = svg;
   }
   showGrips();
+  renderPorts();
   renderMinimap();
   refreshBoundarySymbols();
   renderLayers();
@@ -7365,6 +8203,24 @@ function restore(from, to) {
   picking?.abort();
   picking = null;
   const group = from.pop();
+  if (group.portsEdit) {
+    clearEdge();
+    const edit = group.portsEdit;
+    const goingBack = from === undo;
+    const node = graph.nodes.find((n) => n.id === edit.nodeId);
+    if (node)
+      node.handles = cloneHandles(
+        goingBack ? edit.beforeHandles : edit.afterHandles,
+      );
+    applyPortEdgeFields(goingBack ? edit.edgeBefore : edit.edgeAfter);
+    to.push(group);
+    renderPorts();
+    syncPortsPopover();
+    controls();
+    preview();
+    syncSearchAfterChange();
+    return;
+  }
   if (group.collapse) {
     clearEdge();
     to.push(group);
@@ -7676,6 +8532,44 @@ function aimLink(e) {
 }
 
 function showTarget(arrow) {
+  const snap = arrow?.handle
+    ? {
+        nodeId: arrow.target,
+        portId: String(arrow.handle),
+        role: arrow.handleType ?? null,
+      }
+    : null;
+  if (!drag.tool && arrow?.state === "blocked" && snap) {
+    blockedPortTarget = snap;
+    snapPortTarget = null;
+  } else if (!drag.tool && arrow?.state === "blocked" && drag.probe?.point) {
+    const reconnect = drag.probe.reconnect;
+    let role = null;
+    let ignoreNode = null;
+    if (reconnect && selectedEdge) {
+      role = reconnect.end === "source" ? "Source" : "Target";
+      ignoreNode =
+        reconnect.end === "source"
+          ? selectedEdge.link.target
+          : selectedEdge.link.source;
+    } else if (drag.probe.source) {
+      role = "Target";
+      ignoreNode = drag.probe.source;
+    }
+    blockedPortTarget = role
+      ? nearestNamedPortAt(
+          drag.probe.point,
+          drag.probe.zoom ?? zoom,
+          role,
+          ignoreNode,
+        )
+      : null;
+    snapPortTarget = null;
+  } else {
+    snapPortTarget = !drag.tool ? snap : null;
+    blockedPortTarget = null;
+  }
+  renderPorts();
   if (drag.tool) {
     for (const button of drag.targets) button.classList.remove("target");
     drag.targets = [];
@@ -7766,23 +8660,41 @@ function showTarget(arrow) {
   const { state, target } = arrow;
   if (drag.released) {
     const reconnect = drag.probe.reconnect;
-    if (target && reconnect) {
+    const handle = arrow.handle ?? null;
+    if (state === "attached" && target && reconnect) {
       const { link } = selectedEdge;
       const key = reconnect.end;
-      undo.push({ link, previous: { [key]: link[key] } });
-      link[key] = target;
+      const previous = {
+        source: link.source,
+        target: link.target,
+        source_handle: link.source_handle ?? null,
+        target_handle: link.target_handle ?? null,
+      };
+      undo.push({ link, previous });
       redo.length = 0;
-    } else if (target) {
+      link[key] = target;
+      if (key === "source") link.source_handle = handle;
+      else link.target_handle = handle;
+      endArrow();
+      controls();
+      preview();
+    } else if (state === "attached" && target) {
       const edge = {
         id: `arrow-${crypto.randomUUID()}`,
         source: drag.probe.source,
         target,
+        source_handle: drag.probe.source_handle ?? null,
+        target_handle: handle,
       };
       graph.edges.push(edge);
       undo.push({ edge });
       redo.length = 0;
+      endArrow();
+      preview();
+    } else {
+      endArrow();
+      preview();
     }
-    endArrow();
     return;
   }
   drag.line.hidden = !!target;
@@ -7802,7 +8714,10 @@ function endArrow() {
   drag.target?.classList.remove("target");
   for (const button of drag.targets ?? []) button.classList.remove("target");
   drag.line.remove();
+  snapPortTarget = null;
+  blockedPortTarget = null;
   drag = null;
+  renderPorts();
   controls();
 }
 
@@ -7818,10 +8733,53 @@ canvas.onpointerdown = (e) => {
   editor?.blur();
   if (
     e.target.closest(
-      "#format,#tools,#route,#exit-focus,#slash-palette,#minimap-wrap,#search-bar,#layers-panel",
+      "#format,#tools,#route,#exit-focus,#slash-palette,#minimap-wrap,#search-bar,#layers-panel,#ports-popover",
     )
   )
     return;
+  const portPin = e.target.closest?.(".port-pin");
+  if (portPin && tool === "select") {
+    e.preventDefault();
+    if (portPin.dataset.role !== "Source") return;
+    const nodeId = portPin.dataset.nodeId;
+    const portId = portPin.dataset.portId;
+    const node = graph.nodes.find((n) => n.id === nodeId);
+    if (node?.locked) {
+      status("Layer is locked — unlock in Layers to edit");
+      return;
+    }
+    if (conflict) return;
+    clearEdge();
+    const box = canvas.getBoundingClientRect();
+    const rect = portPin.getBoundingClientRect();
+    const anchor = {
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+    };
+    const line = document.createElement("div");
+    line.id = "arrow-preview";
+    line.style.left = `${anchor.x - box.left}px`;
+    line.style.top = `${anchor.y - box.top}px`;
+    line.hidden = true;
+    canvas.append(line);
+    canvas.setPointerCapture(e.pointerId);
+    snapPortTarget = null;
+    blockedPortTarget = null;
+    drag = {
+      id: e.pointerId,
+      line,
+      start: { x: e.clientX, y: e.clientY },
+      anchor,
+      probe: {
+        source: nodeId,
+        source_handle: portId,
+        zoom,
+      },
+    };
+    controls("Drag to another shape · Esc to cancel");
+    renderPorts();
+    return;
+  }
   const labelButton = e.target.closest?.("button[data-edge-label]");
   if (labelButton && selectedEdge && !conflict) {
     const target = labelButton.dataset.edgeLabel;
@@ -8335,7 +9293,7 @@ canvas.onpointercancel = canvas.onlostpointercapture = (e) => {
 canvas.addEventListener(
   "wheel",
   (e) => {
-    if (editor) return;
+    if (editor || e.target.closest?.("#ports-popover")) return;
     e.preventDefault();
     if (!drag)
       scale(
@@ -8379,6 +9337,13 @@ canvas.addEventListener("pointerleave", () => {
   lastPointer = null;
 });
 document.onkeydown = (e) => {
+  if (e.target.closest?.("#ports-popover")) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      setPortsPopover(false, true);
+    }
+    return;
+  }
   if (e.target.closest?.("#views-menu")) {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -8476,6 +9441,11 @@ document.onkeydown = (e) => {
     if (paperOpen) {
       setPaperMenu(false);
       canvas.focus({ preventScroll: true });
+      return;
+    }
+    if (portsPopoverOpen) {
+      e.preventDefault();
+      setPortsPopover(false, true);
       return;
     }
     if (cancelCamera()) return;
@@ -8879,6 +9849,65 @@ document.addEventListener("pointerdown", (e) => {
   )
     cancelLayoutPreview();
 });
+portsToggle.onclick = () => {
+  if (!selectedPortsNode()) return;
+  setPortsPopover(!portsPopoverOpen);
+};
+portsClose.onclick = () => setPortsPopover(false, true);
+portsRole.onclick = () => {
+  if (portEditState.editing) return;
+  const next = portEditState.role === "Source" ? "Target" : "Source";
+  portEditState.role = next;
+  portEditState.side = next === "Source" ? "Right" : "Left";
+  syncPortForm();
+};
+portsSide.onclick = () => {
+  if (portEditState.editing) return;
+  portEditState.side = nextPortSide(portEditState.side);
+  syncPortForm();
+};
+portsForm.onsubmit = (e) => {
+  e.preventDefault();
+  const node = selectedPortsNode();
+  if (!node || saving || conflict) return;
+  const editing = portEditState.editing;
+  if (editing) {
+    const ok = renamePort(node, editing.role, editing.oldId, portsInput.value);
+    if (ok) {
+      resetPortEdit();
+      syncPortForm();
+      syncPortsPopover();
+    }
+    return;
+  }
+  const ok = addPort(
+    node,
+    portsInput.value,
+    portEditState.role,
+    portEditState.side,
+  );
+  if (ok) {
+    portsInput.value = "";
+    portsInput.removeAttribute("aria-invalid");
+    syncPortForm();
+    syncPortsPopover();
+    portsInput.focus({ preventScroll: true });
+  }
+};
+portsCancelEdit.onclick = () => {
+  resetPortEdit();
+  syncPortForm();
+  syncPortsPopover();
+  portsInput.focus({ preventScroll: true });
+};
+portsInput.oninput = () => portsInput.removeAttribute("aria-invalid");
+portsInput.onkeydown = (e) => {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+    setPortsPopover(false, true);
+  }
+};
 $("focus").onclick = () => setFocus(!focus.on);
 $("exit-focus").onclick = () => setFocus(false);
 const findButton = $("find");
@@ -8988,8 +10017,12 @@ window.onbeforeunload = (e) => {
 };
 try {
   graph = await request("/api/scene");
+  if (!Array.isArray(graph.cardinalities))
+    graph.cardinalities = CARDINALITY_CYCLE;
   for (const node of graph.nodes ?? []) {
     normalizeNode(node);
+    node.handles = cloneHandles(node.handles);
+    node.portsEditable = Boolean(node.portsEditable);
     node.pinned = Boolean(node.pinned);
     if (node.locked) node._wasLockedLoad = true;
     ensureUnlockedMetadata(node);

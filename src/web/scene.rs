@@ -94,6 +94,15 @@ pub fn highlight(diagram: &mut Diagram, id: &str) -> Option<Value> {
     Some(json!({"id":id,"center":center,"endpoints":endpoints,"labels":labels,"svg":svg}))
 }
 
+pub(crate) fn ports_editable(n: &gpui_flow::FlowNode) -> bool {
+    !n.locked
+        && !n.hidden
+        && !n.user_hidden
+        && kind(n) != "Boundary"
+        && n.stroke_points.is_empty()
+        && !kind(n).starts_with("icon:")
+}
+
 pub(crate) fn frame_json(n: &gpui_flow::FlowNode) -> Value {
     json!({
         "padding": n.frame_style.padding,
@@ -133,6 +142,7 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
         graph["bendOffset"] = json!(crate::flow_space::BEND_OFFSET_PX);
         graph["arrowHead"] = json!(crate::flow_space::ARROW_HEAD);
         graph["markers"] = json!(crate::flow_space::MARKER_CYCLE);
+        graph["cardinalities"] = json!(gpui_flow::CARDINALITY_CYCLE);
         graph["routes"] = json!({"Straight":gpui_flow::EdgeType::Straight,"Elbow":crate::flow_space::ELBOW,"Curve":gpui_flow::EdgeType::SimpleBezier});
         graph["palette"] = palette::browser_palette(state);
         graph["slash"] = crate::spaces::architecture::slash::browser_catalog();
@@ -195,6 +205,7 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
         node["userHidden"] = json!(n.user_hidden);
         node["locked"] = json!(n.locked);
         node["pinned"] = json!(n.pinned);
+        node["portsEditable"] = json!(ports_editable(n));
         if node.get("asset").is_some()
             || (diagram.board != Board::Architecture
                 && n.hidden
@@ -295,6 +306,9 @@ pub fn visibility(diagram: &Diagram) -> Value {
             info["proxyCount"] = json!(state.boundary_proxy_edge_count(n.id.as_str()));
             info["frame"] = frame_json(n);
             info["resize"] = boundary_resize_json(n).unwrap_or(Value::Null);
+        } else {
+            info["handles"] = json!(n.handles);
+            info["portsEditable"] = json!(ports_editable(n));
         }
         nodes.insert(n.id.to_string(), info);
     }

@@ -96,6 +96,10 @@ pub struct Architecture {
     library: Rc<RefCell<Library>>,
     pane: Pane,
     label: Entity<TextareaState>,
+    port_input: Entity<InputState>,
+    port_role: gpui_flow::HandleType,
+    port_side: gpui_flow::HandlePosition,
+    port_renaming: Option<(SharedString, gpui_flow::HandleType, SharedString)>,
     pointer: Option<Point<Pixels>>,
     slash: Option<slash::SlashState>,
     slash_input: Entity<InputState>,
@@ -369,6 +373,39 @@ impl Architecture {
         }
         cx.notify();
     }
+    fn commit_port_input(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let text = self.port_input.read(cx).value().trim().to_owned();
+        let renaming = self.port_renaming.clone();
+        if let Some((node_id, role, old_id)) = renaming {
+            if !text.is_empty() && text != old_id.as_ref() {
+                let new_id: SharedString = text.into();
+                self.edit(cx, |st| {
+                    st.rename_node_port(&node_id, role, old_id.as_str(), new_id);
+                });
+            }
+        } else if !text.is_empty()
+            && let Some(node_id) = self.core.state.read(cx).selected_node_id()
+        {
+            let role = self.port_role;
+            let side = self.port_side;
+            let id: SharedString = text.into();
+            self.edit(cx, |st| {
+                st.add_node_port(&node_id, id, role, side);
+            });
+        }
+        self.port_renaming = None;
+        self.port_input
+            .update(cx, |input, cx| input.set_value("", w, cx));
+        w.focus(&self.core.flow.focus_handle(cx), cx);
+        cx.notify();
+    }
+    fn cancel_port_input(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.port_renaming = None;
+        self.port_input
+            .update(cx, |input, cx| input.set_value("", w, cx));
+        w.focus(&self.core.flow.focus_handle(cx), cx);
+        cx.notify();
+    }
     fn replace(
         &mut self,
         graph: document::Document,
@@ -384,6 +421,7 @@ impl Architecture {
         self.slash = None;
         self.views_open = false;
         self.renaming_bookmark = None;
+        self.port_renaming = None;
         self.clear_find_state(cx);
         self.clear_layers_state(cx);
         self.library.borrow_mut().extend(assets);
@@ -1943,6 +1981,23 @@ impl Render for Architecture {
             .size_full()
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
                 let k = &e.keystroke;
+                if s.port_input.focus_handle(cx).is_focused(w) {
+                    if k.key == "enter"
+                        && !k.modifiers.platform
+                        && !k.modifiers.alt
+                        && !k.modifiers.control
+                    {
+                        cx.stop_propagation();
+                        if !e.is_held {
+                            s.commit_port_input(w, cx);
+                        }
+                        return;
+                    } else if k.key == "escape" {
+                        cx.stop_propagation();
+                        s.cancel_port_input(w, cx);
+                        return;
+                    }
+                }
                 if k.modifiers.platform && !k.modifiers.alt && !k.modifiers.control && k.key == "s"
                 {
                     cx.stop_propagation();
@@ -2167,6 +2222,14 @@ impl Dashboard for Architecture {
             }
         })
         .detach();
+        let port_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Port name (e.g. sql)"));
+        cx.subscribe_in(&port_input, window, |s, _, event: &InputEvent, w, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                s.commit_port_input(w, cx);
+            }
+        })
+        .detach();
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search AWS, Azure, SQL…"));
         cx.subscribe(&search, |s, _, event: &InputEvent, cx| {
@@ -2236,6 +2299,10 @@ impl Dashboard for Architecture {
             search,
             page: 0,
             label: cx.new(|cx| TextareaState::new(window, cx).rows(3)),
+            port_input,
+            port_role: gpui_flow::HandleType::Source,
+            port_side: gpui_flow::HandlePosition::Right,
+            port_renaming: None,
             source: cx.new(|cx| TextareaState::new(window, cx).rows(16)),
             target: None,
             pending_source: None,

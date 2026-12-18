@@ -173,6 +173,14 @@ impl Document {
                     return Err("Edge handle does not exist".into());
                 }
             }
+            for cardinality in [&edge.source_cardinality, &edge.target_cardinality]
+                .into_iter()
+                .flatten()
+            {
+                if !gpui_flow::is_valid_cardinality(cardinality) {
+                    return Err("Edge cardinality is invalid".into());
+                }
+            }
             if edge
                 .stroke_width
                 .is_some_and(|value| !value.is_finite() || value <= 0.0)
@@ -323,12 +331,21 @@ fn validate_node(node: &FlowNode) -> Result<(), String> {
             gpui_flow::MAX_FRAME_GAP
         ));
     }
+    if node.handles.len() > gpui_flow::MAX_NODE_HANDLES {
+        return Err(format!(
+            "Node may have at most {} handles",
+            gpui_flow::MAX_NODE_HANDLES
+        ));
+    }
     let mut handles = HashSet::new();
     for handle in &node.handles {
-        if let Some(id) = &handle.id
-            && (id.is_empty() || !handles.insert((handle.handle_type, id.clone())))
-        {
-            return Err("Node has duplicate handle IDs of the same type".into());
+        if let Some(id) = &handle.id {
+            if !gpui_flow::is_valid_handle_id(id) {
+                return Err("Node handle ID is invalid".into());
+            }
+            if !handles.insert((handle.handle_type, id.clone())) {
+                return Err("Node has duplicate handle IDs of the same type".into());
+            }
         }
     }
     Ok(())
@@ -706,5 +723,119 @@ mod tests {
         assert!(gap_error.contains("gap"));
         assert!(invalid_padding(24, gpui_flow::MAX_FRAME_GAP + 1).is_err());
         assert!(invalid_padding(gpui_flow::MAX_FRAME_PADDING, gpui_flow::MIN_FRAME_GAP).is_ok());
+    }
+
+    #[test]
+    fn cardinality_round_trips_omits_when_unset_and_rejects_invalid_values() {
+        use gpui_flow::{HandleDef, HandlePosition};
+
+        let nodes = vec![
+            FlowNode::new("a", 0., 0.)
+                .handles(vec![HandleDef::source(HandlePosition::Right).id("sql")]),
+            FlowNode::new("b", 200., 0.)
+                .handles(vec![HandleDef::target(HandlePosition::Left).id("rows")]),
+        ];
+        let plain = Document::new(
+            nodes.clone(),
+            vec![FlowEdge::new("e", "a", "b")],
+            Viewport::default(),
+        );
+        let plain_json = String::from_utf8(plain.encode().unwrap()).unwrap();
+        assert!(!plain_json.contains("source_cardinality"));
+        assert!(!plain_json.contains("target_cardinality"));
+
+        let edge = FlowEdge::new("e", "a", "b")
+            .source_handle("sql")
+            .target_handle("rows")
+            .source_cardinality("1")
+            .target_cardinality("0..*");
+        let document = Document::new(nodes.clone(), vec![edge.clone()], Viewport::default());
+        let bytes = document.encode().unwrap();
+        let json = String::from_utf8(bytes.clone()).unwrap();
+        assert!(json.contains(r#""source_cardinality": "1""#));
+        assert!(json.contains(r#""target_cardinality": "0..*""#));
+        let restored = Document::decode(&bytes).unwrap();
+        assert_eq!(restored.edges[0], edge);
+
+        let invalid = |source: Option<&str>, target: Option<&str>| {
+            let mut bad = FlowEdge::new("e", "a", "b");
+            bad.source_cardinality = source.map(Into::into);
+            bad.target_cardinality = target.map(Into::into);
+            Document::new(nodes.clone(), vec![bad], Viewport::default()).encode()
+        };
+        assert!(invalid(Some(""), None).is_err());
+        assert!(invalid(Some(" 1"), None).is_err());
+        assert!(invalid(None, Some("0..* ")).is_err());
+        assert!(
+            invalid(
+                None,
+                Some(
+                    "line
+break"
+                )
+            )
+            .is_err()
+        );
+        assert!(invalid(Some(&"x".repeat(gpui_flow::MAX_CARDINALITY_LEN + 1)), None).is_err());
+        assert!(invalid(Some(&"x".repeat(gpui_flow::MAX_CARDINALITY_LEN)), Some("*")).is_ok());
+    }
+
+    #[test]
+    fn named_handles_enforce_cap_identifier_and_duplicate_rules() {
+        use gpui_flow::{HandleDef, HandlePosition, HandleType};
+
+        let node_with = |handles: Vec<HandleDef>| {
+            Document::new(
+                vec![FlowNode::new("a", 0., 0.).handles(handles)],
+                vec![],
+                Viewport::default(),
+            )
+            .encode()
+        };
+        let source = |id: &str| HandleDef {
+            id: Some(id.to_owned().into()),
+            handle_type: HandleType::Source,
+            position: HandlePosition::Right,
+            is_connectable: true,
+            max_connections: None,
+            color: None,
+        };
+        assert!(node_with(vec![source("sql")]).is_ok());
+        assert!(node_with(vec![source(" sql")]).is_err());
+        assert!(node_with(vec![source("")]).is_err());
+        assert!(
+            node_with(vec![source(
+                "bad
+id"
+            )])
+            .is_err()
+        );
+        assert!(node_with(vec![source(&"x".repeat(gpui_flow::MAX_HANDLE_ID_LEN + 1))]).is_err());
+        assert!(
+            node_with(vec![
+                source(&"x".repeat(gpui_flow::MAX_HANDLE_ID_LEN)),
+                HandleDef::target(HandlePosition::Left).id("rows"),
+            ])
+            .is_ok()
+        );
+        assert!(node_with(vec![source("sql"), source("sql")]).is_err());
+        assert!(
+            node_with(vec![
+                source("shared"),
+                HandleDef {
+                    handle_type: HandleType::Target,
+                    ..source("shared")
+                },
+            ])
+            .is_ok()
+        );
+        let too_many: Vec<HandleDef> = (0..=gpui_flow::MAX_NODE_HANDLES)
+            .map(|i| source(&format!("p{i}")))
+            .collect();
+        assert!(node_with(too_many).is_err());
+        let at_cap: Vec<HandleDef> = (0..gpui_flow::MAX_NODE_HANDLES)
+            .map(|i| source(&format!("p{i}")))
+            .collect();
+        assert!(node_with(at_cap).is_ok());
     }
 }

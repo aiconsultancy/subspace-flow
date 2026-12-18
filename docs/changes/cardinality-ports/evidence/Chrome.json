@@ -1,0 +1,1 @@
+{"title":"Endpoint cardinalities and named-port editing in Chrome Draw","panels":[{"image":"Chrome-before.png","label":"Before (no endpoint cardinalities, named port pins, or port pickers in Chrome)"},{"image":"Chrome-after.png","label":"After (live sql/events/write port pins, Src: 1 / Tgt: 0..* / From: sql / To: write controls, magnetic port snap)"}]}
