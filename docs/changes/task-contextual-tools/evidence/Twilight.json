@@ -1,0 +1,13 @@
+{
+  "title": "Task-contextual tool tray without shifting familiar controls in Twilight Two",
+  "panels": [
+    {
+      "image": "Twilight-before.png",
+      "label": "Before (Arrow tool active with no task controls below the dock; route, dash, and markers could only be changed after drawing)"
+    },
+    {
+      "image": "Twilight-after.png",
+      "label": "After (primary tool dock stays in identical coordinates while the independent task tray below surfaces Elbow, Dashed, Start/End markers, and Keep tool)"
+    }
+  ]
+}

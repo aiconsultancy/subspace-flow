@@ -1,0 +1,13 @@
+{
+  "title": "Task-contextual tool tray without shifting familiar controls in Chrome Draw",
+  "panels": [
+    {
+      "image": "Chrome-before.png",
+      "label": "Before (Arrow tool active with no creation defaults below #tools and no multi-select align/distribute/frame controls)"
+    },
+    {
+      "image": "Chrome-after.png",
+      "label": "After (#tools buttons stay at 0.00 px drift while #task-tray below surfaces Elbow, Dashed, Diamond start marker, End marker, and Keep tool)"
+    }
+  ]
+}

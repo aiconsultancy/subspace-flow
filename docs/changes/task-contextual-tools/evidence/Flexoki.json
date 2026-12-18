@@ -1,0 +1,13 @@
+{
+  "title": "Task-contextual tool tray without shifting familiar controls in Flexoki Light",
+  "panels": [
+    {
+      "image": "Flexoki-before.png",
+      "label": "Before (Arrow tool active with no task controls below the dock; route, dash, and markers could only be changed after drawing)"
+    },
+    {
+      "image": "Flexoki-after.png",
+      "label": "After (primary tool dock stays fixed in Flexoki Light while the independent task tray below surfaces Elbow, Dashed, Start/End markers, and Keep tool)"
+    }
+  ]
+}
