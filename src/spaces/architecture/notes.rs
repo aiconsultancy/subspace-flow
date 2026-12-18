@@ -1,5 +1,5 @@
 use super::{FlowNode, kind};
-use gpui_flow::{RichSpan, SpanStyle, TextFont, VisualStyle};
+use gpui_flow::{DesignSystem, RichSpan, SpanStyle, TextFont, VisualStyle};
 use std::sync::LazyLock;
 use ttf_parser::Face;
 use unicode_segmentation::UnicodeSegmentation;
@@ -50,40 +50,75 @@ fn measure(face: &Face, text: &str, font_size: f32) -> f32 {
         .sum()
 }
 
-pub(super) fn font_family_for(n: &FlowNode, doc_style: VisualStyle) -> &'static str {
-    match n.text_style.font {
-        TextFont::Auto => auto_font_family(doc_style, n.sketch),
+fn resolved_text_font(
+    n: &FlowNode,
+    doc_style: VisualStyle,
+    design_system: &DesignSystem,
+) -> TextFont {
+    if !n.text_style.font.is_auto() {
+        return n.text_style.font;
+    }
+    if let Some((_, token)) = design_system.resolve_node_token(n.semantic_role, kind(n))
+        && !token.font.is_auto()
+    {
+        return token.font;
+    }
+    doc_style.effective(n.sketch).auto_font()
+}
+
+pub(super) fn font_family_with_design(
+    n: &FlowNode,
+    doc_style: VisualStyle,
+    design_system: &DesignSystem,
+) -> &'static str {
+    match resolved_text_font(n, doc_style, design_system) {
         TextFont::Sans => "Inter",
         TextFont::Hand => "Kalam",
         TextFont::Mono => "JetBrains Mono",
+        TextFont::Auto => auto_font_family(doc_style, n.sketch),
     }
 }
 
+pub(super) fn font_family_for(n: &FlowNode, doc_style: VisualStyle) -> &'static str {
+    font_family_with_design(n, doc_style, &DesignSystem::default())
+}
+
+#[allow(dead_code)]
 pub(super) fn font_family(n: &FlowNode) -> &'static str {
     font_family_for(n, VisualStyle::Clean)
 }
 
-pub(super) fn svg_font_family_for(
-    font: TextFont,
-    sketch: bool,
-    doc_style: VisualStyle,
-) -> &'static str {
+fn svg_font_stack(font: TextFont) -> &'static str {
     match font {
-        TextFont::Auto => match doc_style.effective(sketch).auto_font() {
-            TextFont::Sans => "Inter, system-ui, sans-serif",
-            TextFont::Hand => "Kalam, Chalkboard SE, cursive",
-            TextFont::Mono => "JetBrains Mono, ui-monospace, monospace",
-            TextFont::Auto => "Inter, system-ui, sans-serif",
-        },
-        TextFont::Sans => "Inter, system-ui, sans-serif",
+        TextFont::Sans | TextFont::Auto => "Inter, system-ui, sans-serif",
         TextFont::Hand => "Kalam, Chalkboard SE, cursive",
         TextFont::Mono => "JetBrains Mono, ui-monospace, monospace",
     }
 }
 
+pub(super) fn svg_font_family_with_design(
+    n: &FlowNode,
+    doc_style: VisualStyle,
+    design_system: &DesignSystem,
+) -> &'static str {
+    svg_font_stack(resolved_text_font(n, doc_style, design_system))
+}
+
+fn svg_font_family_for_raw(font: TextFont, sketch: bool, doc_style: VisualStyle) -> &'static str {
+    svg_font_stack(match font {
+        TextFont::Auto => doc_style.effective(sketch).auto_font(),
+        font => font,
+    })
+}
+
+#[allow(dead_code)]
+pub(super) fn svg_font_family_for(n: &FlowNode, doc_style: VisualStyle) -> &'static str {
+    svg_font_family_with_design(n, doc_style, &DesignSystem::default())
+}
+
 #[allow(dead_code)]
 pub(super) fn svg_font_family(font: TextFont, sketch: bool) -> &'static str {
-    svg_font_family_for(font, sketch, VisualStyle::Clean)
+    svg_font_family_for_raw(font, sketch, VisualStyle::Clean)
 }
 
 pub(super) fn note_metrics(family: &str) -> (f32, f32) {

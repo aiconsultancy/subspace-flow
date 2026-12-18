@@ -710,6 +710,8 @@ impl Architecture {
         self.component_renaming = None;
         self.present_open = false;
         self.editing_slide_id = None;
+        self.design_system_open = false;
+        self.ds_status = None;
         self.slash = None;
         self.bookmark_input
             .update(cx, |input, cx| input.set_value("", w, cx));

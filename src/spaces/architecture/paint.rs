@@ -3,8 +3,8 @@ use crate::flow_space::flow_tokens;
 use crate::sketch;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui_flow::{
-    DetailLevel, FlowNode, FlowState, FrameBackground, FrameReflow, FrameTitleStyle, RichSpan,
-    TextAlign, VisualStyle,
+    DesignSystem, DetailLevel, FlowNode, FlowState, FrameBackground, FrameReflow, FrameTitleStyle,
+    RichSpan, RoleToken, SemanticRole, ShapeStyle, TextAlign, VisualStyle,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -56,6 +56,106 @@ pub(super) fn default_stroke(fill: u32) -> u32 {
 
 fn is_c4_kind(k: &str) -> bool {
     C4.iter().any(|(key, _)| *key == k)
+}
+
+fn effective_stroke(
+    n: &FlowNode,
+    eff: VisualStyle,
+    resolved: Option<(SemanticRole, RoleToken)>,
+) -> Option<u32> {
+    if n.stroke_color.is_some() {
+        n.stroke_color
+    } else if matches!(
+        eff,
+        VisualStyle::Clean | VisualStyle::Pencil | VisualStyle::Marker
+    ) {
+        resolved.map(|(_, token)| token.stroke)
+    } else {
+        None
+    }
+}
+
+fn effective_shape_style(
+    base: ShapeStyle,
+    resolved: Option<(SemanticRole, RoleToken)>,
+) -> ShapeStyle {
+    let mut style = base;
+    if let Some((_, token)) = resolved {
+        if style.radius.is_none() {
+            style.radius = token.radius;
+        }
+        if style.stroke_width.is_none() {
+            style.stroke_width = token.stroke_width;
+        }
+    }
+    style
+}
+
+fn effective_fill(n: &FlowNode, k: &str, resolved: Option<(SemanticRole, RoleToken)>) -> u32 {
+    n.fill_color.unwrap_or_else(|| {
+        resolved
+            .map(|(_, token)| token.fill)
+            .unwrap_or_else(|| color(k))
+    })
+}
+
+fn role_tag_badge(role: SemanticRole, ink: Hsla, z: f32) -> AnyElement {
+    h_flex()
+        .absolute()
+        .top(px(5. * z))
+        .left(px(7. * z))
+        .items_center()
+        .justify_center()
+        .px(px(5.))
+        .py(px(1.))
+        .rounded_sm()
+        .bg(ink.opacity(0.12))
+        .border_1()
+        .border_color(ink.opacity(0.22))
+        .text_size(px(8.))
+        .line_height(px(10.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ink.opacity(0.88))
+        .flex_shrink_0()
+        .child(role.tag())
+        .into_any_element()
+}
+
+fn role_tag_inline(role: SemanticRole, ink: Hsla) -> AnyElement {
+    h_flex()
+        .items_center()
+        .justify_center()
+        .px(px(4.))
+        .py(px(1.))
+        .rounded_sm()
+        .bg(ink.opacity(0.12))
+        .border_1()
+        .border_color(ink.opacity(0.22))
+        .text_size(px(8.))
+        .line_height(px(10.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(ink.opacity(0.88))
+        .flex_shrink_0()
+        .child(role.tag())
+        .into_any_element()
+}
+
+fn svg_role_tag(role: SemanticRole, x: f32, y: f32, ink: u32) -> String {
+    let label = role.tag();
+    let width = label.chars().count() as f32 * 5.6 + 10.0;
+    let coord = |value: f32| {
+        if (value - value.round()).abs() < 0.05 {
+            format!("{}", value.round() as i32)
+        } else {
+            format!("{value:.1}")
+        }
+    };
+    format!(
+        r##"<g data-role-tag="{}" data-detail="detail" transform="translate({} {})"><rect width="{width:.1}" height="12" rx="3" fill="#{ink:06x}" fill-opacity="0.12" stroke="#{ink:06x}" stroke-opacity="0.28" stroke-width="0.6"/><text x="5" y="9" text-anchor="start" font-size="8" font-weight="600" letter-spacing="0.5" fill="#{ink:06x}" fill-opacity="0.88">{label}</text></g>"##,
+        role.id(),
+        coord(x),
+        coord(y),
+    )
 }
 
 fn is_special_visual(v: &str) -> bool {
@@ -903,11 +1003,13 @@ pub fn node(
     state: Option<Entity<FlowState>>,
     links: Option<&LinkContext>,
     doc_style: VisualStyle,
+    design_system: &DesignSystem,
     cx: &App,
 ) -> AnyElement {
     let t = flow_tokens(cx);
     let k = kind(n);
     let eff = doc_style.effective(n.sketch);
+    let resolved_tok = design_system.resolve_node_token(n.semantic_role, k);
     let dark = t.bg.l < 0.5;
     let label = n.label.lines().next().unwrap_or("").to_owned();
     if !n.stroke_points.is_empty() {
@@ -927,7 +1029,7 @@ pub fn node(
     if k == "text" {
         let overview = detail == DetailLevel::System;
         let z = if overview { zoom.max(0.55) } else { zoom };
-        let font = notes::font_family_for(n, doc_style);
+        let font = notes::font_family_with_design(n, doc_style, design_system);
         let font_size = notes::size_for(n, doc_style) * z;
         let line_height = notes::leading_for(n, doc_style) * z;
         let height = px(line_height);
@@ -1017,7 +1119,7 @@ pub fn node(
     let text = div()
         .text_size(px(if boosted {
             if n.sketch { 19. * z } else { 15. * z }
-        } else if n.stroke_color.is_some() {
+        } else if effective_stroke(n, eff, resolved_tok).is_some() {
             (13. * z).max(10.5)
         } else {
             13. * z
@@ -1041,7 +1143,7 @@ pub fn node(
     if k == "Boundary" {
         let (w, h) = n.dimensions();
         let fs = n.frame_style;
-        let boundary_font = notes::font_family_for(n, doc_style);
+        let boundary_font = notes::font_family_with_design(n, doc_style, design_system);
         let boundary_spans = gpui_flow::parse_rich_line(n.label.lines().next().unwrap_or(""));
         let boundary_kalam = boundary_font == "Kalam";
         let boundary_weight = if boundary_kalam {
@@ -1065,15 +1167,27 @@ pub fn node(
         } else {
             t.muted
         };
+        let boundary_token = resolved_tok.filter(|_| {
+            matches!(
+                eff,
+                VisualStyle::Clean | VisualStyle::Pencil | VisualStyle::Marker
+            )
+        });
+        let boundary_stroke_opt = n
+            .stroke_color
+            .or_else(|| boundary_token.map(|(_, token)| token.stroke));
+        let boundary_fill_opt = n
+            .fill_color
+            .or_else(|| boundary_token.map(|(_, token)| token.fill));
         let stroke = boundary_stroke(
-            n.stroke_color,
+            boundary_stroke_opt,
             eff,
             dark,
             crate::flow_space::hsla_to_u32(t.line),
         );
         if n.collapsed {
             let active_ink = super::tools::active_ink(&t);
-            let accent_bar = match n.stroke_color {
+            let accent_bar = match boundary_stroke_opt {
                 Some(color) => rgb(color).into(),
                 None if eff != VisualStyle::Clean => rgb(stroke).into(),
                 None => t.accent.mix_oklab(t.fg_strong, 0.5),
@@ -1105,7 +1219,7 @@ pub fn node(
                             .gap_1p5()
                             .min_w_0()
                             .flex_1()
-                            .when_some(n.stroke_color, |row, color| {
+                            .when_some(boundary_stroke_opt, |row, color| {
                                 row.child(div().bg(rgb(color)).size(px(10. * z)).rounded_sm())
                             })
                             .child(div().min_w_0().flex_1().overflow_hidden().child(
@@ -1123,7 +1237,11 @@ pub fn node(
                                     eff,
                                     z,
                                 ),
-                            )),
+                            ))
+                            .when_some(
+                                n.semantic_role.filter(|_| detail == DetailLevel::Detail),
+                                |row, role| row.child(role_tag_inline(role, boundary_ink)),
+                            ),
                     )
                     .when(n.component_id.is_some(), |row| {
                         row.child(component_pill(n.component_overrides.count(), t, z))
@@ -1204,13 +1322,13 @@ pub fn node(
                     row.child(chip)
                 });
             let overlay = if fs.background != FrameBackground::None {
-                match (n.fill_color, n.stroke_color) {
+                match (boundary_fill_opt, boundary_stroke_opt) {
                     (Some(fill), _) => Some(rgba((fill << 8) | 0x1c)),
                     (None, Some(stroke)) => Some(rgba((stroke << 8) | 0x12)),
                     (None, None) => None,
                 }
             } else {
-                n.stroke_color.map(|stroke| rgba((stroke << 8) | 0x12))
+                boundary_stroke_opt.map(|stroke| rgba((stroke << 8) | 0x12))
             };
             return v_flex()
                 .size_full()
@@ -1271,7 +1389,7 @@ pub fn node(
             VisualStyle::Comic if fs.background != FrameBackground::None => {
                 Some(rgba(((if dark { 0x1c1a24 } else { 0xfffbec }) << 8) | 0x66).into())
             }
-            _ => match frame_paint_tint(fs.background, n.fill_color, n.stroke_color) {
+            _ => match frame_paint_tint(fs.background, boundary_fill_opt, boundary_stroke_opt) {
                 FramePaintTint::Fill(fill) => Some(rgba((fill << 8) | 0x24).into()),
                 FramePaintTint::Stroke(stroke) => Some(rgba((stroke << 8) | 0x10).into()),
                 FramePaintTint::Neutral => Some(t.button_hover.opacity(0.24)),
@@ -1284,7 +1402,7 @@ pub fn node(
                 eff,
                 VisualStyle::Blueprint | VisualStyle::Architectural | VisualStyle::Comic
             ))
-        .then_some(n.fill_color)
+        .then_some(boundary_fill_opt)
         .flatten();
         let dashed = n.parent_id.is_some() && fs.background != FrameBackground::Solid;
         let stroke_hex = format!("#{stroke:06x}");
@@ -1330,7 +1448,7 @@ pub fn node(
             .items_center()
             .gap_2()
             .min_w_0()
-            .when_some(n.stroke_color, |row, c| {
+            .when_some(boundary_stroke_opt, |row, c| {
                 row.child(div().bg(rgb(c)).size(px(10. * z)).rounded_sm())
             })
             .child(
@@ -1352,6 +1470,10 @@ pub fn node(
                         eff,
                         z,
                     )),
+            )
+            .when_some(
+                n.semantic_role.filter(|_| detail == DetailLevel::Detail),
+                |row, role| row.child(role_tag_inline(role, boundary_ink)),
             )
             .when_some(reflow_tag, |row, tag| row.child(tag))
             .when(system && child_count > 0, |row| {
@@ -1432,9 +1554,8 @@ pub fn node(
                     VisualStyle::Comic => {
                         rgba((0x111827u32 << 8) | (if dark { 0x30 } else { 0x18 })).into()
                     }
-                    _ => n
-                        .stroke_color
-                        .or(n.fill_color)
+                    _ => boundary_stroke_opt
+                        .or(boundary_fill_opt)
                         .map(|c| rgba((c << 8) | 0x22).into())
                         .unwrap_or_else(|| t.button_hover.opacity(0.45)),
                 };
@@ -1553,7 +1674,7 @@ pub fn node(
             })
             .into_any_element();
     }
-    let base_fill = n.fill_color.unwrap_or_else(|| color(k));
+    let base_fill = effective_fill(n, k, resolved_tok);
     let fill = styled_fill(base_fill, k, eff, dark);
     let ink_hex = styled_ink(fill, eff);
     let ink: Hsla = rgb(ink_hex).into();
@@ -1563,7 +1684,9 @@ pub fn node(
         ink
     };
     let dark_bg = ink_hex == 0xffffff;
-    let resolved_font = notes::font_family_for(n, doc_style);
+    let resolved_font = notes::font_family_with_design(n, doc_style, design_system);
+    let stroke_color = effective_stroke(n, eff, resolved_tok);
+    let shape_style = effective_shape_style(n.shape_style, resolved_tok);
     let kalam = resolved_font == "Kalam";
     let style_scale = n.text_style.size.scale();
     let (shape_base, shape_line_base) = notes::shape_metrics(resolved_font);
@@ -1579,7 +1702,7 @@ pub fn node(
     };
     let font_px = shape_base * style_scale * boost * z;
     let line_px = shape_line_base * style_scale * line_boost * z;
-    let font_px = if !boosted && !kalam && n.stroke_color.is_some() {
+    let font_px = if !boosted && !kalam && stroke_color.is_some() {
         font_px.max(10.5)
     } else {
         font_px
@@ -1677,6 +1800,10 @@ pub fn node(
         let (w, h) = n.dimensions();
         (w.clamp(8., 4096.), h.clamp(8., 4096.))
     };
+    let role_badge = n
+        .semantic_role
+        .filter(|_| detail == DetailLevel::Detail)
+        .map(|role| role_tag_badge(role, ink, z));
     base.justify_center()
         .child(div().absolute().inset_0().child(sketch::shape_ink(
             size.0,
@@ -1686,14 +1813,15 @@ pub fn node(
                 base_fill,
                 n.sketch,
                 &n.id,
-                n.stroke_color,
+                stroke_color,
                 size,
-                n.shape_style,
+                shape_style,
                 doc_style,
                 dark,
             ),
         )))
         .child(body)
+        .when_some(role_badge, |el, badge| el.child(badge))
         .when_some(corner_badges(n, t, z), |el, badges| el.child(badges))
         .when_some(corner_link_badge(n, links, detail, t, z), |el, badge| {
             el.child(badge)
@@ -1915,14 +2043,23 @@ fn comic_frame_svg(w: f32, h: f32, stroke: u32, dark: bool) -> String {
     )
 }
 
-fn svg_title_width(n: &FlowNode, text: &str) -> f32 {
+fn svg_title_width_with_design(
+    n: &FlowNode,
+    text: &str,
+    doc_style: VisualStyle,
+    design_system: &DesignSystem,
+) -> f32 {
     let spans = gpui_flow::parse_rich_line(text);
-    let font_size = if notes::font_family(n) == "Kalam" {
+    let font_size = if notes::font_family_with_design(n, doc_style, design_system) == "Kalam" {
         17.0
     } else {
         13.0
     };
     notes::rich_line_width(n, &spans, font_size)
+}
+
+fn svg_title_width(n: &FlowNode, text: &str) -> f32 {
+    svg_title_width_with_design(n, text, VisualStyle::Clean, &DesignSystem::default())
 }
 pub fn svg(state: &FlowState, lib: &Library) -> Result<String, String> {
     svg_with_pages(state, lib, &HashMap::new())
@@ -1936,13 +2073,14 @@ pub fn svg_with_pages(
     let data = STANDARD.encode(Drawing::snapshot(state, lib).encode()?);
     let doc_style = state.active_visual_style();
     let mut svg = state.export_svg_with_nodes(false, |n| {
-        Some(fragment_with_pages_styled(
+        Some(fragment_with_pages_with_design(
             n,
             lib,
             state.boundary_descendant_count(n.id.as_str()),
             state.boundary_proxy_edge_count(n.id.as_str()),
             Some(page_names),
             doc_style,
+            &state.design_system,
         ))
     });
     svg = svg.replace(
@@ -1982,6 +2120,7 @@ pub(crate) fn fragment_with_pages(
         VisualStyle::Clean,
     )
 }
+#[allow(dead_code)]
 pub(crate) fn fragment_styled(n: &FlowNode, lib: &Library, doc_style: VisualStyle) -> String {
     fragment_with_pages_styled(n, lib, 0, 0, None, doc_style)
 }
@@ -1993,17 +2132,49 @@ pub(crate) fn fragment_with_pages_styled(
     page_names: Option<&HashMap<String, String>>,
     doc_style: VisualStyle,
 ) -> String {
+    fragment_with_pages_with_design(
+        n,
+        lib,
+        child_count,
+        proxy_count,
+        page_names,
+        doc_style,
+        &DesignSystem::default(),
+    )
+}
+pub(crate) fn fragment_with_pages_with_design(
+    n: &FlowNode,
+    lib: &Library,
+    child_count: usize,
+    proxy_count: usize,
+    page_names: Option<&HashMap<String, String>>,
+    doc_style: VisualStyle,
+    design_system: &DesignSystem,
+) -> String {
     let (w, h) = n.dimensions();
     let (x, y) = (n.position.x, n.position.y);
     let k = kind(n);
     let eff = doc_style.effective(n.sketch);
+    let resolved_tok = design_system.resolve_node_token(n.semantic_role, k);
+    let boundary_token = resolved_tok.filter(|_| {
+        matches!(
+            eff,
+            VisualStyle::Clean | VisualStyle::Pencil | VisualStyle::Marker
+        )
+    });
+    let boundary_stroke_opt = n
+        .stroke_color
+        .or_else(|| boundary_token.map(|(_, token)| token.stroke));
+    let boundary_fill_opt = n
+        .fill_color
+        .or_else(|| boundary_token.map(|(_, token)| token.fill));
     let text = escape(n.label.lines().next().unwrap_or(""));
     let cx = w / 2.;
     let content = if !n.stroke_points.is_empty() {
         super::ink::render_styled(n, 0x273449, doc_style, false)
     } else if k == "Boundary" && n.collapsed {
-        let stroke = boundary_stroke(n.stroke_color, eff, false, 0x526479);
-        let has_stroke = n.stroke_color.is_some() || eff != VisualStyle::Clean;
+        let stroke = boundary_stroke(boundary_stroke_opt, eff, false, 0x526479);
+        let has_stroke = boundary_stroke_opt.is_some() || eff != VisualStyle::Clean;
         let hard_style = matches!(
             eff,
             VisualStyle::Architectural | VisualStyle::Blueprint | VisualStyle::Comic
@@ -2056,7 +2227,7 @@ pub(crate) fn fragment_with_pages_styled(
         let card_h = (h - 1.).max(0.);
         let bar_h = (h - 2.).max(0.);
         let fill_wash = if n.frame_style.background != FrameBackground::None {
-            n.fill_color
+            boundary_fill_opt
                 .map(|fill| {
                     format!(
                         r##"<rect x="0.5" y="0.5" width="{card_w}" height="{card_h}" rx="{rx}" fill="#{fill:06x}" fill-opacity="0.10"/>"##
@@ -2066,8 +2237,9 @@ pub(crate) fn fragment_with_pages_styled(
         } else {
             String::new()
         };
-        let collapsed_font = notes::font_family_for(n, doc_style);
-        let collapsed_svg_font = notes::svg_font_family_for(n.text_style.font, n.sketch, doc_style);
+        let collapsed_font = notes::font_family_with_design(n, doc_style, design_system);
+        let collapsed_svg_font = notes::svg_font_family_with_design(n, doc_style, design_system);
+        let collapsed_font_differs = collapsed_font != notes::font_family_for(n, doc_style);
         let collapsed_font_size = notes::shape_metrics(collapsed_font).0;
         let collapsed_weight = if collapsed_font == "Kalam" {
             if matches!(eff, VisualStyle::Comic | VisualStyle::Marker) {
@@ -2081,6 +2253,7 @@ pub(crate) fn fragment_with_pages_styled(
         let collapsed_title = if !gpui_flow::has_rich_markup(&n.label)
             && n.text_style.is_default()
             && eff == VisualStyle::Clean
+            && !collapsed_font_differs
         {
             format!(
                 r##"<text x="{title_x}" y="30" text-anchor="start" font-size="13" font-weight="600" fill="#182230" data-detail="system">{text}</text>"##
@@ -2113,12 +2286,25 @@ pub(crate) fn fragment_with_pages_styled(
         } else {
             String::new()
         };
+        let collapsed_role_tag = n
+            .semantic_role
+            .map(|role| {
+                let title_w = svg_title_width_with_design(
+                    n,
+                    n.label.lines().next().unwrap_or(""),
+                    doc_style,
+                    design_system,
+                );
+                let tag_x = (title_x as f32 + title_w + 8.0).min((w - 96.0).max(12.0));
+                svg_role_tag(role, tag_x, 18.0, title_ink)
+            })
+            .unwrap_or_default();
         format!(
-            r##"{shadow}<rect x="0.5" y="0.5" width="{card_w}" height="{card_h}" rx="{rx}" fill="#{card_fill:06x}" stroke="#{stroke:06x}" stroke-width="{stroke_width}"/><rect x="0.5" y="0.5" width="{card_w}" height="{card_h}" rx="{rx}" fill="#{stroke:06x}" fill-opacity="0.06"/>{fill_wash}<rect x="1" y="1" width="4" height="{bar_h}" rx="2" fill="#{stroke:06x}"/>{dot}{collapsed_title}<text x="14" y="58" text-anchor="start" font-size="11" fill="#{sub_ink:06x}" data-detail="service">{summary}</text>"##
+            r##"{shadow}<rect x="0.5" y="0.5" width="{card_w}" height="{card_h}" rx="{rx}" fill="#{card_fill:06x}" stroke="#{stroke:06x}" stroke-width="{stroke_width}"/><rect x="0.5" y="0.5" width="{card_w}" height="{card_h}" rx="{rx}" fill="#{stroke:06x}" fill-opacity="0.06"/>{fill_wash}<rect x="1" y="1" width="4" height="{bar_h}" rx="2" fill="#{stroke:06x}"/>{dot}{collapsed_title}{collapsed_role_tag}<text x="14" y="58" text-anchor="start" font-size="11" fill="#{sub_ink:06x}" data-detail="service">{summary}</text>"##
         )
     } else if k == "Boundary" {
         let fs = n.frame_style;
-        let stroke = boundary_stroke(n.stroke_color, eff, false, 0x72859b);
+        let stroke = boundary_stroke(boundary_stroke_opt, eff, false, 0x72859b);
         let stroke_hex = format!("#{stroke:06x}");
         let dashed = n.parent_id.is_some() && fs.background != FrameBackground::Solid;
         let frame = match eff {
@@ -2150,9 +2336,8 @@ pub(crate) fn fragment_with_pages_styled(
             ),
             VisualStyle::Architectural => String::new(),
             VisualStyle::Comic if fs.background != FrameBackground::None => {
-                let solid = n
-                    .fill_color
-                    .map_or(0xfffbec, |fill| blend_hex(0xfffbec, fill, 0.22));
+                let solid =
+                    boundary_fill_opt.map_or(0xfffbec, |fill| blend_hex(0xfffbec, fill, 0.22));
                 let opacity = if fs.background == FrameBackground::Solid {
                     "0.92"
                 } else {
@@ -2164,7 +2349,7 @@ pub(crate) fn fragment_with_pages_styled(
             }
             VisualStyle::Comic => String::new(),
             _ => match fs.background {
-                FrameBackground::Tinted => match (n.fill_color, n.stroke_color) {
+                FrameBackground::Tinted => match (boundary_fill_opt, boundary_stroke_opt) {
                     (Some(fill), _) => format!(
                         r##"<rect x="1" y="1" width="{inner_w}" height="{inner_h}" rx="8" fill="#{fill:06x}" fill-opacity="0.14"/>"##
                     ),
@@ -2176,9 +2361,8 @@ pub(crate) fn fragment_with_pages_styled(
                     ),
                 },
                 FrameBackground::Solid => {
-                    let solid = n
-                        .fill_color
-                        .map_or(0xffffff, |fill| blend_hex(0xffffff, fill, 0.18));
+                    let solid =
+                        boundary_fill_opt.map_or(0xffffff, |fill| blend_hex(0xffffff, fill, 0.18));
                     format!(
                         r##"<rect x="1" y="1" width="{inner_w}" height="{inner_h}" rx="8" fill="#{solid:06x}"/>"##
                     )
@@ -2187,10 +2371,11 @@ pub(crate) fn fragment_with_pages_styled(
             },
         };
         let label_raw = n.label.lines().next().unwrap_or("");
-        let title_w = svg_title_width(n, label_raw);
+        let title_w = svg_title_width_with_design(n, label_raw, doc_style, design_system);
         let boundary_spans = gpui_flow::parse_rich_line(label_raw);
-        let boundary_font = notes::font_family_for(n, doc_style);
-        let boundary_svg_font = notes::svg_font_family_for(n.text_style.font, n.sketch, doc_style);
+        let boundary_font = notes::font_family_with_design(n, doc_style, design_system);
+        let boundary_svg_font = notes::svg_font_family_with_design(n, doc_style, design_system);
+        let boundary_font_differs = boundary_font != notes::font_family_for(n, doc_style);
         let (boundary_font_size, _) = notes::shape_metrics(boundary_font);
         let boundary_weight = if eff == VisualStyle::Clean {
             600
@@ -2210,13 +2395,14 @@ pub(crate) fn fragment_with_pages_styled(
             _ => 0x182230,
         };
         let dot_color = if eff == VisualStyle::Clean {
-            n.stroke_color
+            boundary_stroke_opt
         } else {
             Some(stroke)
         };
         let plain_boundary = !gpui_flow::has_rich_markup(&n.label)
             && n.text_style.is_default()
-            && eff == VisualStyle::Clean;
+            && eff == VisualStyle::Clean
+            && !boundary_font_differs;
         let reflow_svg = |x: f32, center_y: f32| -> String {
             if fs.reflow == FrameReflow::None || fs.title == FrameTitleStyle::Hidden {
                 return String::new();
@@ -2244,11 +2430,21 @@ pub(crate) fn fragment_with_pages_styled(
             }
             None => String::new(),
         };
+        let role_label_w = |role: SemanticRole| role.tag().chars().count() as f32 * 4.8 + 10.0;
         let title = match fs.title {
             FrameTitleStyle::Inline => {
                 let title_x = if dot_color.is_some() { 29.0 } else { 12.0 };
                 let badge = badge_dot(12.0);
-                let tag = reflow_svg(title_x + title_w + 8.0, 17.0);
+                let role_gap = if n.semantic_role.is_some() { 8.0 } else { 0.0 };
+                let role_space = n
+                    .semantic_role
+                    .map(|role| role_gap + role_label_w(role) + 6.0)
+                    .unwrap_or(0.0);
+                let tag = reflow_svg(title_x + title_w + 8.0 + role_space, 17.0);
+                let role_svg = n
+                    .semantic_role
+                    .map(|role| svg_role_tag(role, title_x + title_w + role_gap, 11.0, title_ink))
+                    .unwrap_or_default();
                 let title_svg = if plain_boundary {
                     format!(
                         r#"{badge}<text x="{}" y="22" text-anchor="start" data-detail="system">{text}</text>"#,
@@ -2275,7 +2471,7 @@ pub(crate) fn fragment_with_pages_styled(
                         )
                     )
                 };
-                format!("{title_svg}{tag}")
+                format!("{title_svg}{role_svg}{tag}")
             }
             FrameTitleStyle::Banner => {
                 let band_fill = match eff {
@@ -2291,7 +2487,7 @@ pub(crate) fn fragment_with_pages_styled(
                         w - 1.,
                         w - 1.
                     ),
-                    _ => match n.stroke_color.or(n.fill_color) {
+                    _ => match boundary_stroke_opt.or(boundary_fill_opt) {
                         Some(color) => format!(
                             r##"<path d="M9 1H{}Q{} 1 {} 9V36H1V9Q1 1 9 1Z" fill="#{color:06x}" fill-opacity="0.15"/>"##,
                             w - 9.,
@@ -2312,7 +2508,16 @@ pub(crate) fn fragment_with_pages_styled(
                 );
                 let title_x = if dot_color.is_some() { 29.0 } else { 12.0 };
                 let badge = badge_dot(12.0);
-                let tag = reflow_svg(title_x + title_w + 8.0, 18.0);
+                let role_gap = if n.semantic_role.is_some() { 8.0 } else { 0.0 };
+                let role_space = n
+                    .semantic_role
+                    .map(|role| role_gap + role_label_w(role) + 6.0)
+                    .unwrap_or(0.0);
+                let tag = reflow_svg(title_x + title_w + 8.0 + role_space, 18.0);
+                let role_svg = n
+                    .semantic_role
+                    .map(|role| svg_role_tag(role, title_x + title_w + role_gap, 12.0, title_ink))
+                    .unwrap_or_default();
                 let title_svg = if plain_boundary {
                     format!(
                         r#"{badge}<text x="{}" y="23" text-anchor="start" data-detail="system">{text}</text>"#,
@@ -2339,7 +2544,7 @@ pub(crate) fn fragment_with_pages_styled(
                         )
                     )
                 };
-                format!("{band_fill}{divider}{title_svg}{tag}")
+                format!("{band_fill}{divider}{title_svg}{role_svg}{tag}")
             }
             FrameTitleStyle::Pill => {
                 let has_dot = dot_color.is_some();
@@ -2351,7 +2556,12 @@ pub(crate) fn fragment_with_pages_styled(
                     0.0
                 };
                 let tag_gap = if tag_w > 0.0 { 6.0 } else { 0.0 };
-                let pill_w = (text_x - 10.0) + title_w + tag_gap + tag_w + 12.0;
+                let role_gap = if n.semantic_role.is_some() { 6.0 } else { 0.0 };
+                let role_space = n
+                    .semantic_role
+                    .map(|role| role_gap + role_label_w(role) + 6.0)
+                    .unwrap_or(0.0);
+                let pill_w = (text_x - 10.0) + title_w + role_space + tag_gap + tag_w + 12.0;
                 let dot = if let Some(color) = dot_color {
                     format!(
                         r##"<rect x="22" y="14" width="8" height="8" rx="2" fill="#{color:06x}"/>"##
@@ -2359,7 +2569,11 @@ pub(crate) fn fragment_with_pages_styled(
                 } else {
                     String::new()
                 };
-                let tag = reflow_svg(text_x + title_w + tag_gap, 18.0);
+                let tag = reflow_svg(text_x + title_w + role_space + tag_gap, 18.0);
+                let role_svg = n
+                    .semantic_role
+                    .map(|role| svg_role_tag(role, text_x + title_w + role_gap, 12.0, title_ink))
+                    .unwrap_or_default();
                 let title_x = text_x + title_w / 2.0;
                 let text_svg = if plain_boundary {
                     format!(
@@ -2390,10 +2604,13 @@ pub(crate) fn fragment_with_pages_styled(
                     _ => "#ffffff",
                 };
                 format!(
-                    r##"<rect x="10" y="6" width="{pill_w:.1}" height="24" rx="12" fill="{pill_fill}" stroke="#{stroke:06x}" stroke-width="1.2"/>{dot}{text_svg}{tag}"##
+                    r##"<rect x="10" y="6" width="{pill_w:.1}" height="24" rx="12" fill="{pill_fill}" stroke="#{stroke:06x}" stroke-width="1.2"/>{dot}{text_svg}{role_svg}{tag}"##
                 )
             }
-            FrameTitleStyle::Hidden => String::new(),
+            FrameTitleStyle::Hidden => n
+                .semantic_role
+                .map(|role| svg_role_tag(role, 12.0, 8.0, title_ink))
+                .unwrap_or_default(),
         };
         format!("{bg}{frame}{title}")
     } else if k == "text" {
@@ -2404,7 +2621,11 @@ pub(crate) fn fragment_with_pages_styled(
         };
         let lead = notes::leading_for(n, doc_style);
         let size = notes::size_for(n, doc_style);
-        let plain_note = !gpui_flow::has_rich_markup(&n.label) && n.text_style.is_default();
+        let design_font = notes::font_family_with_design(n, doc_style, design_system);
+        let design_font_differs = design_font != notes::font_family_for(n, doc_style);
+        let plain_note = !gpui_flow::has_rich_markup(&n.label)
+            && n.text_style.is_default()
+            && !design_font_differs;
         if plain_note && eff == VisualStyle::Clean {
             let lines = notes::lines(n);
             let first = (h - (lines.len() - 1) as f32 * lead) / 2. + size * 0.32;
@@ -2424,8 +2645,8 @@ pub(crate) fn fragment_with_pages_styled(
                 TextAlign::Center => ("middle", cx),
                 TextAlign::Right => ("end", w - 8.),
             };
-            let svg_font = notes::svg_font_family_for(n.text_style.font, n.sketch, doc_style);
-            let base_weight = if notes::font_family_for(n, doc_style) == "Kalam" {
+            let svg_font = notes::svg_font_family_with_design(n, doc_style, design_system);
+            let base_weight = if design_font == "Kalam" {
                 if matches!(eff, VisualStyle::Comic | VisualStyle::Marker) {
                     700
                 } else {
@@ -2461,7 +2682,7 @@ pub(crate) fn fragment_with_pages_styled(
                 .collect::<String>()
         }
     } else if simple(k) {
-        let base_fill = n.fill_color.unwrap_or_else(|| color(k));
+        let base_fill = effective_fill(n, k, resolved_tok);
         let fill = styled_fill(base_fill, k, eff, false);
         let ink = styled_ink(fill, eff);
         let size = if eff == VisualStyle::Clean || eff == VisualStyle::Pencil {
@@ -2469,23 +2690,25 @@ pub(crate) fn fragment_with_pages_styled(
         } else {
             (w.clamp(8., 4096.), h.clamp(8., 4096.))
         };
+        let stroke_color = effective_stroke(n, eff, resolved_tok);
+        let shape_style = effective_shape_style(n.shape_style, resolved_tok);
         let outline = silhouette_styled(
             k,
             base_fill,
             n.sketch,
             &n.id,
-            n.stroke_color,
+            stroke_color,
             size,
-            n.shape_style,
+            shape_style,
             doc_style,
             false,
         );
         let label_raw = n.label.lines().next().unwrap_or("");
         let spans = gpui_flow::parse_rich_line(label_raw);
-        let font = notes::font_family_for(n, doc_style);
+        let font = notes::font_family_with_design(n, doc_style, design_system);
         let (shape_size, _) = notes::shape_metrics(font);
         let font_size = shape_size * n.text_style.size.scale();
-        let svg_font = notes::svg_font_family_for(n.text_style.font, n.sketch, doc_style);
+        let svg_font = notes::svg_font_family_with_design(n, doc_style, design_system);
         let base_weight = if font == "Kalam" {
             if matches!(eff, VisualStyle::Comic | VisualStyle::Marker) {
                 700
@@ -2516,8 +2739,12 @@ pub(crate) fn fragment_with_pages_styled(
             n,
             eff,
         );
+        let role_svg = n
+            .semantic_role
+            .map(|role| svg_role_tag(role, 8.0, 6.0, ink))
+            .unwrap_or_default();
         format!(
-            r##"<g transform="scale({} {})">{outline}</g>{title_svg}"##,
+            r##"<g transform="scale({} {})">{outline}</g>{title_svg}{role_svg}"##,
             w / size.0,
             h / size.1,
         )
@@ -2529,8 +2756,10 @@ pub(crate) fn fragment_with_pages_styled(
             h - 3.
         )
     } else {
-        let base_fill = n.fill_color.unwrap_or_else(|| color(k));
+        let base_fill = effective_fill(n, k, resolved_tok);
         let fill = styled_fill(base_fill, k, eff, false);
+        let stroke_color = effective_stroke(n, eff, resolved_tok);
+        let shape_style = effective_shape_style(n.shape_style, resolved_tok);
         let raw_title = n.label.lines().next().unwrap_or("");
         let raw_tech = n.label.lines().nth(1).unwrap_or("");
         let raw_desc = n.label.lines().nth(2).unwrap_or("");
@@ -2551,12 +2780,13 @@ pub(crate) fn fragment_with_pages_styled(
             ink
         };
         let plain_c4 = !gpui_flow::has_rich_markup(&n.label) && n.text_style.is_default();
-        let plain_clean = plain_c4 && eff == VisualStyle::Clean;
-        let font = notes::font_family_for(n, doc_style);
+        let font = notes::font_family_with_design(n, doc_style, design_system);
+        let font_differs = font != notes::font_family_for(n, doc_style);
+        let plain_clean = plain_c4 && eff == VisualStyle::Clean && !font_differs;
         let style_scale = n.text_style.size.scale();
         let (shape_size, _) = notes::shape_metrics(font);
         let title_size = shape_size * style_scale;
-        let svg_font = notes::svg_font_family_for(n.text_style.font, n.sketch, doc_style);
+        let svg_font = notes::svg_font_family_with_design(n, doc_style, design_system);
         let base_weight = if font == "Kalam" {
             if matches!(eff, VisualStyle::Comic | VisualStyle::Marker) {
                 700
@@ -2667,9 +2897,13 @@ pub(crate) fn fragment_with_pages_styled(
         } else {
             String::new()
         };
+        let role_svg = n
+            .semantic_role
+            .map(|role| svg_role_tag(role, 8.0, 6.0, ink))
+            .unwrap_or_default();
         if eff == VisualStyle::Clean || eff == VisualStyle::Pencil {
             format!(
-                r##"<g transform="scale({} {})" fill="#{ink:06x}">{}{title_svg}{sub_svg}{desc_svg}</g>"##,
+                r##"<g transform="scale({} {})" fill="#{ink:06x}">{}{title_svg}{sub_svg}{desc_svg}</g>{role_svg}"##,
                 w / 176.,
                 h / 88.,
                 silhouette(
@@ -2677,9 +2911,9 @@ pub(crate) fn fragment_with_pages_styled(
                     base_fill,
                     eff == VisualStyle::Pencil,
                     &n.id,
-                    n.stroke_color,
+                    stroke_color,
                     (176., 88.),
-                    n.shape_style
+                    shape_style
                 ),
             )
         } else {
@@ -2688,14 +2922,14 @@ pub(crate) fn fragment_with_pages_styled(
                 base_fill,
                 n.sketch,
                 &n.id,
-                n.stroke_color,
+                stroke_color,
                 (w.clamp(8., 4096.), h.clamp(8., 4096.)),
-                n.shape_style,
+                shape_style,
                 doc_style,
                 false,
             );
             format!(
-                r##"{outline}<g transform="scale({} {})" fill="#{ink:06x}">{title_svg}{sub_svg}{desc_svg}</g>"##,
+                r##"{outline}<g transform="scale({} {})" fill="#{ink:06x}">{title_svg}{sub_svg}{desc_svg}</g>{role_svg}"##,
                 w / 176.,
                 h / 88.,
             )
@@ -2705,7 +2939,7 @@ pub(crate) fn fragment_with_pages_styled(
     let font = if !lib.contains_key(k) && (n.sketch || eff != VisualStyle::Clean) {
         format!(
             r#" font-family="{}" font-size="17""#,
-            notes::svg_font_family_for(n.text_style.font, n.sketch, doc_style)
+            notes::svg_font_family_with_design(n, doc_style, design_system)
         )
     } else {
         String::new()
@@ -2744,7 +2978,13 @@ pub(crate) fn fragment_with_pages_styled(
     } else {
         String::new()
     };
-    format!(r#"<g transform="translate({x} {y})"{font}>{content}{link}{component}{pin}{lock}</g>"#)
+    let semantic_role_attr = n
+        .semantic_role
+        .map(|role| format!(r#" data-semantic-role="{}""#, role.id()))
+        .unwrap_or_default();
+    format!(
+        r#"<g transform="translate({x} {y})"{font}{semantic_role_attr}>{content}{link}{component}{pin}{lock}</g>"#
+    )
 }
 
 fn link_label(name: &str) -> String {
@@ -3337,5 +3577,172 @@ mod tests {
         assert!(comic_frame.contains(r##"stroke="#111827" stroke-width="2.5""##));
         assert!(comic_frame.contains(r##"fill="#111827""##));
         assert!(comic_frame.contains(r#"font-weight="700""#));
+    }
+
+    #[test]
+    fn default_design_system_without_roles_keeps_exact_legacy_svg() {
+        use super::fragment_with_pages_with_design;
+        use gpui_flow::{DesignSystem, VisualStyle};
+
+        let lib = Library::new();
+        let nodes = [
+            card("rect", "Receive", "rectangle"),
+            card("card", "Orders API\nRust", "Container"),
+            card("frame", "Storefront", "Boundary"),
+            card("note", "Plain note", "text").size(180., 44.),
+        ];
+        for style in [
+            VisualStyle::Clean,
+            VisualStyle::Pencil,
+            VisualStyle::Marker,
+            VisualStyle::Notebook,
+            VisualStyle::Blueprint,
+            VisualStyle::Architectural,
+            VisualStyle::Comic,
+        ] {
+            let default = DesignSystem::default();
+            for node in &nodes {
+                let with_design =
+                    fragment_with_pages_with_design(node, &lib, 0, 0, None, style, &default);
+                let legacy = if style == VisualStyle::Clean {
+                    fragment(node, &lib)
+                } else {
+                    super::fragment_with_pages_styled(node, &lib, 0, 0, None, style)
+                };
+                assert_eq!(with_design, legacy, "legacy output changed for {}", node.id);
+                assert!(!with_design.contains("data-semantic-role"));
+                assert!(!with_design.contains("data-role-tag"));
+            }
+        }
+    }
+
+    #[test]
+    fn design_system_presets_apply_token_fill_stroke_width_radius_and_font() {
+        use super::fragment_with_pages_with_design;
+        use gpui_flow::{DesignSystem, DesignSystemPreset, SemanticRole, VisualStyle};
+
+        let lib = Library::new();
+        let service = card("svc", "Orders", "rectangle").semantic_role(SemanticRole::Service);
+        let queue = card("queue", "Events", "rectangle").semantic_role(SemanticRole::Queue);
+
+        let executive = DesignSystem::from_preset(DesignSystemPreset::ExecutiveSlate);
+        let service_svg = fragment_with_pages_with_design(
+            &service,
+            &lib,
+            0,
+            0,
+            None,
+            VisualStyle::Clean,
+            &executive,
+        );
+        assert!(service_svg.contains(r##"fill="#1e3a5f""##), "{service_svg}");
+        assert!(
+            service_svg.contains(r##"stroke="#0f2540""##),
+            "{service_svg}"
+        );
+        assert!(service_svg.contains('Q'), "{service_svg}");
+        let queue_svg = fragment_with_pages_with_design(
+            &queue,
+            &lib,
+            0,
+            0,
+            None,
+            VisualStyle::Clean,
+            &executive,
+        );
+        assert!(queue_svg.contains(r##"fill="#334155""##), "{queue_svg}");
+        assert!(queue_svg.contains(r##"stroke="#0f172a""##), "{queue_svg}");
+        assert!(
+            queue_svg.contains("JetBrains Mono, ui-monospace, monospace"),
+            "{queue_svg}"
+        );
+
+        let contrast = DesignSystem::from_preset(DesignSystemPreset::HighContrast);
+        let contrast_svg = fragment_with_pages_with_design(
+            &service,
+            &lib,
+            0,
+            0,
+            None,
+            VisualStyle::Clean,
+            &contrast,
+        );
+        assert!(
+            contrast_svg.contains(r##"fill="#ffffff""##),
+            "{contrast_svg}"
+        );
+        assert!(
+            contrast_svg.contains(r##"stroke="#000000""##),
+            "{contrast_svg}"
+        );
+        assert!(
+            contrast_svg.contains(r#"stroke-width="3""#),
+            "{contrast_svg}"
+        );
+        assert!(contrast_svg.contains('Q'), "{contrast_svg}");
+
+        let mono = DesignSystem::from_preset(DesignSystemPreset::PrintMono);
+        let mono_svg =
+            fragment_with_pages_with_design(&service, &lib, 0, 0, None, VisualStyle::Clean, &mono);
+        assert!(mono_svg.contains(r##"fill="#f8fafc""##), "{mono_svg}");
+        assert!(mono_svg.contains(r##"stroke="#1e293b""##), "{mono_svg}");
+        assert!(
+            mono_svg.contains("JetBrains Mono, ui-monospace, monospace"),
+            "{mono_svg}"
+        );
+        assert!(mono_svg.contains('Q'), "{mono_svg}");
+    }
+
+    #[test]
+    fn explicit_semantic_role_emits_tags_and_respects_custom_fill() {
+        use super::fragment_with_pages_with_design;
+        use gpui_flow::{DesignSystem, SemanticRole, VisualStyle};
+
+        let lib = Library::new();
+        let default = DesignSystem::default();
+        let risk = card("risk", "Payments", "rectangle").semantic_role(SemanticRole::Risk);
+        let svg =
+            fragment_with_pages_with_design(&risk, &lib, 0, 0, None, VisualStyle::Clean, &default);
+        assert!(svg.contains(r#"data-semantic-role="risk""#), "{svg}");
+        assert!(svg.contains(r#"data-role-tag="risk""#), "{svg}");
+        assert!(svg.contains(r#"text-anchor="start""#), "{svg}");
+        assert!(svg.contains(r#"data-detail="detail""#), "{svg}");
+        assert!(svg.contains(">RISK</text>"), "{svg}");
+        assert!(svg.contains(r##"fill="#fbd9d0""##), "{svg}");
+
+        let mut custom = risk.clone();
+        custom.fill_color = Some(0x123456);
+        let overridden = fragment_with_pages_with_design(
+            &custom,
+            &lib,
+            0,
+            0,
+            None,
+            VisualStyle::Clean,
+            &default,
+        );
+        assert!(overridden.contains(r##"fill="#123456""##), "{overridden}");
+        assert!(!overridden.contains(r##"fill="#fbd9d0""##), "{overridden}");
+
+        let boundary =
+            card("frame", "Storefront", "Boundary").semantic_role(SemanticRole::Boundary);
+        let boundary_svg = fragment_with_pages_with_design(
+            &boundary,
+            &lib,
+            0,
+            0,
+            None,
+            VisualStyle::Clean,
+            &default,
+        );
+        assert!(
+            boundary_svg.contains(r#"data-semantic-role="boundary""#),
+            "{boundary_svg}"
+        );
+        assert!(
+            boundary_svg.contains(r#"data-role-tag="boundary""#),
+            "{boundary_svg}"
+        );
+        assert!(boundary_svg.contains(">BOUNDARY</text>"), "{boundary_svg}");
     }
 }

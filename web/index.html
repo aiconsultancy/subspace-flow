@@ -56,8 +56,81 @@
         <span id="style-label">Style</span>
       </button>
       <div id="style-menu" role="dialog" aria-label="Visual style" hidden>
-        <div class="style-menu-head">Visual style</div>
-        <div id="style-list" role="group" aria-label="Style presets"></div>
+        <div class="style-tabs" role="tablist" aria-label="Style and tokens">
+          <button
+            type="button"
+            id="style-tab-medium"
+            role="tab"
+            aria-selected="true"
+            aria-controls="style-pane-medium"
+          >
+            Medium
+          </button>
+          <button
+            type="button"
+            id="style-tab-tokens"
+            role="tab"
+            aria-selected="false"
+            aria-controls="style-pane-tokens"
+          >
+            Tokens
+          </button>
+        </div>
+        <div id="style-pane-medium" role="tabpanel">
+          <div class="style-menu-head">Visual style</div>
+          <div id="style-list" role="group" aria-label="Style presets"></div>
+        </div>
+        <div id="style-pane-tokens" role="tabpanel" hidden>
+          <div class="ds-section-head">
+            <span>Design system</span>
+            <span id="ds-active-badge" class="ds-badge">Default</span>
+          </div>
+          <div
+            id="ds-presets"
+            role="group"
+            aria-label="Design system presets"
+          ></div>
+          <div class="ds-section-head">
+            <span>Role tokens</span>
+            <button type="button" id="ds-reset" hidden>Reset</button>
+          </div>
+          <div id="ds-role-tabs" role="group" aria-label="Semantic roles"></div>
+          <div id="ds-token-editor">
+            <div class="ds-row">
+              <span class="ds-label">Fill</span>
+              <div id="ds-fill-swatches" class="ds-swatches"></div>
+            </div>
+            <div class="ds-row">
+              <span class="ds-label">Stroke</span>
+              <div id="ds-stroke-swatches" class="ds-swatches"></div>
+            </div>
+            <div class="ds-row">
+              <span class="ds-label">Font</span>
+              <div id="ds-font-seg" class="ds-seg"></div>
+            </div>
+            <div class="ds-row">
+              <span class="ds-label">Radius</span>
+              <div id="ds-radius-seg" class="ds-seg"></div>
+            </div>
+          </div>
+          <div class="ds-io">
+            <button type="button" id="ds-copy-json">Copy JSON</button>
+            <button type="button" id="ds-import-toggle">Import JSON</button>
+          </div>
+          <div id="ds-import-box" hidden>
+            <textarea
+              id="ds-import-input"
+              rows="4"
+              placeholder='{"preset":"executive-slate"}'
+              aria-label="Design system JSON"
+            ></textarea>
+            <div class="ds-import-actions">
+              <button type="button" id="ds-import-apply">Apply</button>
+              <button type="button" id="ds-import-cancel">Cancel</button>
+            </div>
+            <p id="ds-import-error" class="ds-error" hidden></p>
+          </div>
+        </div>
       </div>
     </div>
     <div id="paper-wrap" hidden>
@@ -566,6 +639,10 @@
         </svg>
         <span id="component-toggle-label">Component</span>
       </button>
+      <button type="button" id="role-toggle" title="Semantic role" hidden>
+        <span id="role-toggle-dot" class="role-dot" aria-hidden="true"></span>
+        <span id="role-toggle-label">Role</span>
+      </button>
       <div id="frame-controls" hidden>
         <button
           id="frame-mode-toggle"
@@ -764,6 +841,20 @@
           <button type="button" id="comp-inst-detach">Detach</button>
         </div>
       </div>
+    </div>
+    <div id="role-popover" role="dialog" aria-label="Semantic role" hidden>
+      <div class="popover-head">
+        <span class="popover-title">Semantic role</span>
+        <button
+          type="button"
+          id="role-popover-close"
+          class="icon-close"
+          aria-label="Close"
+        >
+          ×
+        </button>
+      </div>
+      <div id="role-list" role="group" aria-label="Assign semantic role"></div>
     </div>
     <div id="minimap-wrap" hidden>
       <button

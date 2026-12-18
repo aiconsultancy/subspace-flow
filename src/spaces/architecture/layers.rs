@@ -435,6 +435,8 @@ impl Architecture {
         self.component_renaming = None;
         self.present_open = false;
         self.editing_slide_id = None;
+        self.design_system_open = false;
+        self.ds_status = None;
         self.slash = None;
         self.branch = None;
         if self.layers_open {

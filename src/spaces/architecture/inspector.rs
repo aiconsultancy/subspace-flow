@@ -12,6 +12,15 @@ impl Architecture {
         let edges = state.edges.iter().filter(|e| e.selected).count();
         let count = nodes + edges;
         let locked_selection = selected_nodes.iter().any(|n| n.locked);
+        let role_target = if nodes == 1 && edges == 0 && !locked_selection {
+            selected_nodes
+                .first()
+                .filter(|node| node.stroke_points.is_empty())
+                .map(|node| (node.id.clone(), node.semantic_role))
+        } else {
+            None
+        };
+        let design_system = state.design_system.clone();
         let first_edge_cardinality = state
             .edges
             .iter()
@@ -381,6 +390,58 @@ impl Architecture {
                         .child(sidebar_heading("Typography", true, &t))
                         .child(section);
                 }
+            }
+            if let Some((_, current_role)) = role_target {
+                panel = panel.child(sidebar_heading("Role", true, &t));
+                let mut chips = h_flex().gap_1().flex_wrap();
+                chips = chips.child(Self::chip(
+                    "inspector-role-none".into(),
+                    "None",
+                    frame_chip_width("None"),
+                    current_role.is_none(),
+                    cx,
+                    move |s, _, cx| {
+                        s.set_selected_semantic_role(None, cx);
+                    },
+                ));
+                for role in gpui_flow::SemanticRole::ALL {
+                    let token = design_system.token(role);
+                    let active = current_role == Some(role);
+                    chips = chips.child(
+                        h_flex()
+                            .id(format!("inspector-role-{}", role.id()))
+                            .role(Role::Button)
+                            .aria_label(format!("Role: {}", role.label()))
+                            .focusable()
+                            .tab_stop(true)
+                            .cursor_pointer()
+                            .items_center()
+                            .gap(px(4.))
+                            .h(px(24.))
+                            .px(px(7.))
+                            .flex_shrink_0()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(if active { t.accent } else { t.line })
+                            .bg(if active { t.button_on } else { t.pane })
+                            .hover(|el| el.bg(t.button_hover))
+                            .text_size(px(10.))
+                            .text_color(if active { t.fg_strong } else { t.fg })
+                            .child(
+                                div()
+                                    .size(px(7.))
+                                    .rounded_full()
+                                    .bg(rgb(token.fill))
+                                    .border_1()
+                                    .border_color(rgb(token.stroke)),
+                            )
+                            .child(role.label())
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.set_selected_semantic_role(Some(role), cx);
+                            })),
+                    );
+                }
+                panel = panel.child(chips);
             }
             if link_picker {
                 panel = panel.child(sidebar_heading("Link to page", true, &t));

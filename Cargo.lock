@@ -3239,6 +3239,7 @@ dependencies = [
  "gpui-fast",
  "resvg",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

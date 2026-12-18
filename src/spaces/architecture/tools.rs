@@ -568,8 +568,9 @@ impl Architecture {
         .into_any_element()
     }
     pub(super) fn style_menu(&self, cx: &mut Context<Self>) -> AnyElement {
-        use gpui_flow::VisualStyle;
+        use gpui_flow::{DesignSystemPreset, VisualStyle};
         let style = self.active_style(cx);
+        let design_system = self.core.state.read(cx).design_system.clone();
         let interactive = self.core.state.read(cx).interactive;
         let owner = cx.weak_entity();
         let label = if style.is_default() {
@@ -587,7 +588,7 @@ impl Architecture {
             (action::Intent::Neutral, false),
             cx,
         )
-        .latched(!style.is_default())
+        .latched(!style.is_default() || !design_system.is_default())
         .dropdown_caret(true)
         .label(label);
         anchored::dropdown_menu(trigger, move |menu, _, _| {
@@ -603,7 +604,27 @@ impl Architecture {
                         }),
                 );
             }
-            menu
+            menu = menu.separator();
+            for preset in DesignSystemPreset::ALL {
+                let owner = owner.clone();
+                let active = design_system.preset == preset && design_system.overrides.is_empty();
+                menu = menu.item(
+                    PopupMenuItem::new(preset.label())
+                        .checked(active)
+                        .disabled(!interactive)
+                        .on_click(move |_, _, cx| {
+                            let _ =
+                                owner.update(cx, |s, cx| s.set_design_system_preset(preset, cx));
+                        }),
+                );
+            }
+            let token_owner = owner.clone();
+            menu.separator()
+                .item(
+                    PopupMenuItem::new("Design tokens… (⇧D)").on_click(move |_, _, cx| {
+                        let _ = token_owner.update(cx, |s, cx| s.toggle_design_system(cx));
+                    }),
+                )
         })
         .into_any_element()
     }
@@ -642,12 +663,13 @@ impl Architecture {
             .screen_to_flow(pos.x.as_f32() - x, pos.y.as_f32() - y)
     }
     pub(super) fn preview(&self, a: FlowPoint, b: FlowPoint, cx: &App) -> AnyElement {
-        let (viewport, detail, doc_style) = {
+        let (viewport, detail, doc_style, design_system) = {
             let state = self.core.state.read(cx);
             (
                 state.viewport,
                 state.detail_level(),
                 state.active_visual_style(),
+                state.design_system.clone(),
             )
         };
         if self.tool == "eraser" {
@@ -711,6 +733,7 @@ impl Architecture {
                     None,
                     None,
                     doc_style,
+                    &design_system,
                     cx,
                 ))
                 .into_any_element();
@@ -763,6 +786,7 @@ impl Architecture {
                 None,
                 None,
                 doc_style,
+                &design_system,
                 cx,
             ))
             .into_any_element()
@@ -842,6 +866,7 @@ impl Architecture {
                                 None,
                                 None,
                                 doc_style,
+                                &state.design_system,
                                 cx,
                             )),
                     )

@@ -158,6 +158,7 @@ pub(crate) fn boundary_resize_json(n: &gpui_flow::FlowNode) -> Option<Value> {
 
 pub fn shape_templates(diagram: &Diagram) -> Value {
     let doc_style = diagram.state.active_visual_style();
+    let design_system = &diagram.state.design_system;
     let mut shapes = serde_json::Map::new();
     for &(kind, _) in BASIC {
         let n = card(kind, "", kind).size(160., 88.);
@@ -167,7 +168,18 @@ pub fn shape_templates(diagram: &Diagram) -> Value {
                 json!({
                     "appearance": style,
                     "resolved": style.resolved(&n),
-                    "symbol": symbol(&n, paint::fragment_styled(&n, &diagram.assets, doc_style)),
+                    "symbol": symbol(
+                        &n,
+                        paint::fragment_with_pages_with_design(
+                            &n,
+                            &diagram.assets,
+                            0,
+                            0,
+                            None,
+                            doc_style,
+                            design_system,
+                        ),
+                    ),
                 }),
             );
         }
@@ -307,6 +319,34 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
         graph["styleCanvases"] = Value::Object(style_canvases);
         graph["shapes"] = shape_templates(diagram);
     }
+    graph["designSystem"] = json!(state.design_system);
+    graph["designSystemPresets"] = json!(
+        gpui_flow::DesignSystemPreset::ALL
+            .iter()
+            .map(|preset| {
+                let mut tokens = serde_json::Map::new();
+                for role in gpui_flow::SemanticRole::ALL {
+                    tokens.insert(role.id().to_owned(), json!(preset.token(role)));
+                }
+                json!({
+                    "id": preset.id(),
+                    "label": preset.label(),
+                    "summary": preset.summary(),
+                    "tokens": Value::Object(tokens),
+                })
+            })
+            .collect::<Vec<_>>()
+    );
+    graph["semanticRoles"] = json!(
+        gpui_flow::SemanticRole::ALL
+            .iter()
+            .map(|role| json!({
+                "id": role.id(),
+                "label": role.label(),
+                "tag": role.tag(),
+            }))
+            .collect::<Vec<_>>()
+    );
     for (i, n) in state.nodes.iter().enumerate() {
         let node = &mut graph["nodes"][i];
         node["userHidden"] = json!(n.user_hidden);
@@ -317,6 +357,7 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
         node["linkEditable"] = json!(link_editable(n));
         node["textEditable"] = json!(notes::editable(n));
         node["textStyle"] = json!(n.text_style);
+        node["semanticRole"] = json!(n.semantic_role);
         node["componentId"] = json!(n.component_id);
         node["componentName"] = json!(
             n.component_id
@@ -357,22 +398,24 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
                     node["collapsed"] = json!(n.collapsed);
                     node["childCount"] = json!(child_count);
                     node["proxyCount"] = json!(proxy_count);
-                    paint::fragment_with_pages_styled(
+                    paint::fragment_with_pages_with_design(
                         n,
                         &diagram.assets,
                         child_count,
                         proxy_count,
                         Some(&names),
                         doc_style,
+                        &state.design_system,
                     )
                 } else {
-                    paint::fragment_with_pages_styled(
+                    paint::fragment_with_pages_with_design(
                         n,
                         &diagram.assets,
                         0,
                         0,
                         Some(&names),
                         doc_style,
+                        &state.design_system,
                     )
                 }
             }
@@ -404,7 +447,7 @@ pub fn ink_piece(diagram: &Diagram, n: &gpui_flow::FlowNode) -> Value {
     let (width, height) = n.dimensions();
     let doc_style = diagram.state.active_visual_style();
     json!({"x":n.position.x,"y":n.position.y,"width":width,"height":height,
-        "stroke_points":n.stroke_points,"symbol":symbol(n,paint::fragment_styled(n,&diagram.assets,doc_style))})
+        "stroke_points":n.stroke_points,"symbol":symbol(n,paint::fragment_with_pages_with_design(n,&diagram.assets,0,0,None,doc_style,&diagram.state.design_system))})
 }
 
 pub fn symbols(diagram: &Diagram, indices: &[usize]) -> Value {
@@ -416,16 +459,25 @@ pub fn symbols(diagram: &Diagram, indices: &[usize]) -> Value {
         let fragment = if kind(n) == "Boundary" {
             let child_count = diagram.state.boundary_descendant_count(n.id.as_str());
             let proxy_count = diagram.state.boundary_proxy_edge_count(n.id.as_str());
-            paint::fragment_with_pages_styled(
+            paint::fragment_with_pages_with_design(
                 n,
                 &diagram.assets,
                 child_count,
                 proxy_count,
                 Some(&names),
                 doc_style,
+                &diagram.state.design_system,
             )
         } else {
-            paint::fragment_with_pages_styled(n, &diagram.assets, 0, 0, Some(&names), doc_style)
+            paint::fragment_with_pages_with_design(
+                n,
+                &diagram.assets,
+                0,
+                0,
+                Some(&names),
+                doc_style,
+                &diagram.state.design_system,
+            )
         };
         result.insert(n.id.to_string(), json!(symbol(n, fragment)));
     }
@@ -449,6 +501,7 @@ pub fn visibility(diagram: &Diagram) -> Value {
             "linkEditable": link_editable(n),
             "textEditable": notes::editable(n),
             "textStyle": n.text_style,
+            "semanticRole": n.semantic_role,
             "componentId": n.component_id,
             "componentName": n.component_id
                 .as_deref()
@@ -473,6 +526,7 @@ pub fn visibility(diagram: &Diagram) -> Value {
         nodes.insert(n.id.to_string(), info);
     }
     nodes.insert("components".into(), json!(state.components));
+    nodes.insert("designSystem".into(), json!(state.design_system));
     Value::Object(nodes)
 }
 

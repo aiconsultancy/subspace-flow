@@ -46,6 +46,8 @@ pub(crate) struct Document {
     pub paper: Option<gpui_flow::Paper>,
     #[serde(default, skip_serializing_if = "is_clean_style")]
     pub style: gpui_flow::VisualStyle,
+    #[serde(default, skip_serializing_if = "gpui_flow::DesignSystem::is_default")]
+    pub design_system: gpui_flow::DesignSystem,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bookmarks: Vec<gpui_flow::ViewportBookmark>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -72,6 +74,7 @@ impl Document {
             viewport,
             paper: None,
             style: gpui_flow::VisualStyle::Clean,
+            design_system: gpui_flow::DesignSystem::default(),
             bookmarks: Vec::new(),
             expanded_trunks: Vec::new(),
             layout_constraints: Vec::new(),
@@ -87,6 +90,11 @@ impl Document {
 
     pub fn with_style(mut self, style: gpui_flow::VisualStyle) -> Self {
         self.style = style;
+        self
+    }
+
+    pub fn with_design_system(mut self, design_system: gpui_flow::DesignSystem) -> Self {
+        self.design_system = design_system;
         self
     }
 
@@ -152,6 +160,9 @@ impl Document {
     pub(crate) fn validate(&self) -> Result<(), String> {
         if self.version != 1 {
             return Err(format!("Unsupported document version {}", self.version));
+        }
+        if !self.design_system.is_valid() {
+            return Err("Invalid design system".into());
         }
         if !self.viewport.x.is_finite()
             || !self.viewport.y.is_finite()
@@ -1149,5 +1160,64 @@ id"
             .encode()
             .is_err()
         );
+    }
+
+    #[test]
+    fn design_system_round_trips_omits_default_and_rejects_invalid_tokens() {
+        let nodes = vec![
+            FlowNode::new("default", 0.0, 0.0),
+            FlowNode::new("risk", 20.0, 0.0).semantic_role(gpui_flow::SemanticRole::Risk),
+        ];
+        let default_doc = Document::new(nodes, vec![], Viewport::default());
+        let default_json = String::from_utf8(default_doc.encode().unwrap()).unwrap();
+        assert!(!default_json.contains("design_system"));
+        let from_default = Document::decode(default_json.as_bytes()).unwrap();
+        assert!(from_default.design_system.is_default());
+        assert_eq!(from_default, default_doc);
+
+        let token = gpui_flow::RoleToken {
+            fill: 0x123456,
+            stroke: 0xabcdef,
+            font: gpui_flow::TextFont::Mono,
+            radius: Some(12),
+            stroke_width: Some(3),
+        };
+        let mut design_system =
+            gpui_flow::DesignSystem::from_preset(gpui_flow::DesignSystemPreset::ExecutiveSlate);
+        design_system.set_role_token(gpui_flow::SemanticRole::Risk, token);
+        let document = Document::new(default_doc.nodes.clone(), vec![], Viewport::default())
+            .with_design_system(design_system.clone());
+        let bytes = document.encode().unwrap();
+        let json = String::from_utf8(bytes.clone()).unwrap();
+        assert!(json.contains(r#""design_system""#));
+        assert!(json.contains(r#""preset": "executive-slate""#));
+        assert!(json.contains(r#""semantic_role": "risk""#));
+        let restored = Document::decode(&bytes).unwrap();
+        assert_eq!(restored.design_system, design_system);
+        assert_eq!(
+            restored.design_system.token(gpui_flow::SemanticRole::Risk),
+            token
+        );
+        assert_eq!(
+            restored.nodes[1].semantic_role,
+            Some(gpui_flow::SemanticRole::Risk)
+        );
+        assert_eq!(restored, document);
+
+        let mut invalid =
+            gpui_flow::DesignSystem::from_preset(gpui_flow::DesignSystemPreset::Default);
+        invalid.set_role_token(
+            gpui_flow::SemanticRole::Service,
+            gpui_flow::RoleToken {
+                fill: 0xffffff,
+                stroke: 0x000000,
+                font: gpui_flow::TextFont::Auto,
+                radius: Some(33),
+                stroke_width: None,
+            },
+        );
+        let invalid_doc = Document::new(default_doc.nodes.clone(), vec![], Viewport::default())
+            .with_design_system(invalid);
+        assert!(invalid_doc.encode().is_err());
     }
 }

@@ -113,6 +113,8 @@ impl Architecture {
         self.renaming_page = None;
         self.components_open = false;
         self.component_renaming = None;
+        self.design_system_open = false;
+        self.ds_status = None;
         if self.find_open {
             if let Some(w) = window.as_deref_mut() {
                 self.close_find(w, cx);
@@ -239,6 +241,7 @@ impl Architecture {
         let formats::DrawingPage { graph, .. } = target;
         let paper = graph.paper.unwrap_or_default();
         let style = graph.style;
+        let design_system = graph.design_system;
         let bookmarks = graph.bookmarks;
         let expanded_trunks = graph.expanded_trunks;
         let layout_constraints = graph.layout_constraints;
@@ -253,6 +256,7 @@ impl Architecture {
             state.sync_boundary_collapse();
             state.paper = paper;
             state.style = style;
+            state.design_system = design_system;
             state.bookmarks = bookmarks;
             state.set_expanded_trunks(expanded_trunks);
             state.set_layout_constraints(layout_constraints);
@@ -304,10 +308,13 @@ impl Architecture {
             n += 1;
         };
         let current_style = self.core.state.read(cx).active_visual_style();
+        let current_design_system = self.core.state.read(cx).design_system.clone();
         self.doc_pages.push(formats::DrawingPage {
             id: id.clone(),
             name: name.clone(),
-            graph: formats::empty_page_document().with_style(current_style),
+            graph: formats::empty_page_document()
+                .with_style(current_style)
+                .with_design_system(current_design_system),
         });
         self.sync_active_page(cx);
         let linked = !link_nodes.is_empty();
@@ -561,6 +568,8 @@ impl Architecture {
         self.component_renaming = None;
         self.present_open = false;
         self.editing_slide_id = None;
+        self.design_system_open = false;
+        self.ds_status = None;
         self.slash = None;
         self.branch = None;
         self.pages_open = true;
