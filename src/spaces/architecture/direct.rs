@@ -227,7 +227,8 @@ impl Architecture {
                 .text_color(if locked { ink } else { t.muted }),
             )
             .on_click(cx.listener(|s, _, w, cx| {
-                s.keep_tool = !s.keep_tool;
+                let next = !s.keep_tool;
+                s.set_sticky_default(next, cx);
                 w.focus(&s.core.flow.focus_handle(cx), cx);
                 cx.notify();
             }));

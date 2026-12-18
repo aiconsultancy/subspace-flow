@@ -258,6 +258,8 @@ pub struct Layout {
     #[serde(default)]
     pub design_system: Option<gpui_flow::DesignSystem>,
     #[serde(default)]
+    pub tool_defaults: Option<gpui_flow::ToolDefaults>,
+    #[serde(default)]
     pub semantic_roles: HashMap<String, Option<gpui_flow::SemanticRole>>,
     #[serde(default)]
     pub bookmarks: Option<Vec<gpui_flow::ViewportBookmark>>,
@@ -335,6 +337,7 @@ impl Layout {
             || self.paper.is_some()
             || self.style.is_some()
             || self.design_system.is_some()
+            || self.tool_defaults.is_some()
             || !self.semantic_roles.is_empty()
             || self.bookmarks.is_some()
             || self.expanded_trunks.is_some()
@@ -937,6 +940,7 @@ impl Diagram {
         let presentation_frames = doc.presentation_frames;
         let components = doc.components;
         let design_system = doc.design_system;
+        let tool_defaults = doc.tool_defaults;
         let versions = doc.versions;
         let mut state = FlowState::new(doc.nodes, doc.edges);
         state.sync_boundary_collapse();
@@ -944,6 +948,7 @@ impl Diagram {
         state.paper = doc.paper.unwrap_or_default();
         state.style = doc.style;
         state.design_system = design_system;
+        state.tool_defaults = tool_defaults;
         state.bookmarks = doc.bookmarks;
         state.set_expanded_trunks(doc.expanded_trunks);
         state.set_layout_constraints(doc.layout_constraints);
@@ -1005,6 +1010,7 @@ impl Diagram {
             "edges":self.state.edges,"assets":artwork,"viewport":self.state.viewport,
             "paper":self.state.paper,"style":self.state.active_visual_style().id(),
             "design_system":self.state.design_system,
+            "tool_defaults":self.state.tool_defaults,
             "bookmarks":self.state.bookmarks,
             "expanded_trunks":self.state.expanded_trunks,
             "layout_constraints":self.state.layout_constraints,
@@ -1322,6 +1328,7 @@ impl Diagram {
         let paper = layout.paper.take();
         let style = layout.style.take();
         let design_system = layout.design_system.take();
+        let tool_defaults = layout.tool_defaults.take();
         let semantic_roles = std::mem::take(&mut layout.semantic_roles);
         let has_design_edits = design_system.is_some() || !semantic_roles.is_empty();
         let bookmarks = layout.bookmarks.take();
@@ -1363,6 +1370,14 @@ impl Diagram {
             && !next.is_valid()
         {
             return Err("Invalid design system".into());
+        }
+        if tool_defaults.is_some() && self.board != Board::Architecture {
+            return Err("Tool defaults require a Draw document".into());
+        }
+        if let Some(ref next) = tool_defaults
+            && !next.is_valid()
+        {
+            return Err("Invalid tool defaults".into());
         }
         if semantic_roles
             .keys()
@@ -1462,6 +1477,7 @@ impl Diagram {
             && (paper.is_some()
                 || style.is_some()
                 || design_system.is_some()
+                || tool_defaults.is_some()
                 || !semantic_roles.is_empty()
                 || bookmarks.is_some()
                 || expanded_trunks.is_some()
@@ -1499,6 +1515,9 @@ impl Diagram {
             if let Some(next) = design_system {
                 self.state.design_system = next;
             }
+            if let Some(next) = tool_defaults.clone() {
+                self.state.tool_defaults = next;
+            }
             let mut changed = apply_component_bindings(&mut self.state, component_bindings);
             self.state.sync_component_overrides();
             changed.extend(apply_semantic_roles(&mut self.state.nodes, &semantic_roles));
@@ -1516,6 +1535,7 @@ impl Diagram {
             || has_pin_edits
             || style.is_some()
             || design_system.is_some()
+            || tool_defaults.is_some()
             || !semantic_roles.is_empty()
             || !frames.is_empty()
             || !reflow_frames.is_empty()
@@ -1532,6 +1552,7 @@ impl Diagram {
                 self.state.presentation_frames.clone(),
                 self.state.style,
                 self.state.design_system.clone(),
+                self.state.tool_defaults.clone(),
                 self.state.components.clone(),
             )
         });
@@ -1891,6 +1912,7 @@ impl Diagram {
             && paper.is_none()
             && style.is_none()
             && design_system.is_none()
+            && tool_defaults.is_none()
             && semantic_roles.is_empty()
             && bookmarks.is_none()
             && expanded_trunks.is_none()
@@ -1960,6 +1982,9 @@ impl Diagram {
             if let Some(next) = design_system {
                 self.state.design_system = next;
             }
+            if let Some(next) = tool_defaults {
+                self.state.tool_defaults = next;
+            }
             let mut role_changes = apply_semantic_roles(&mut self.state.nodes, &semantic_roles);
             changed.append(&mut role_changes);
             changed.sort_unstable();
@@ -1975,6 +2000,7 @@ impl Diagram {
                 presentation_frames,
                 old_style,
                 old_design_system,
+                old_tool_defaults,
                 old_components,
             )) = rollback
         {
@@ -1985,6 +2011,7 @@ impl Diagram {
             self.state.presentation_frames = presentation_frames;
             self.state.style = old_style;
             self.state.design_system = old_design_system;
+            self.state.tool_defaults = old_tool_defaults;
             self.state.components = old_components;
             self.state.rebuild_lookup();
         }
@@ -3029,6 +3056,7 @@ impl Diagram {
         let paper = graph.paper.unwrap_or_default();
         let style = graph.style;
         let design_system = graph.design_system;
+        let tool_defaults = graph.tool_defaults;
         let bookmarks = graph.bookmarks;
         let expanded_trunks = graph.expanded_trunks;
         let layout_constraints = graph.layout_constraints;
@@ -3044,6 +3072,7 @@ impl Diagram {
         state.paper = paper;
         state.style = style;
         state.design_system = design_system;
+        state.tool_defaults = tool_defaults;
         state.bookmarks = bookmarks;
         state.set_expanded_trunks(expanded_trunks);
         state.set_layout_constraints(layout_constraints);
@@ -3068,6 +3097,7 @@ impl Diagram {
         let backup_paper = self.state.paper;
         let backup_style = self.state.style;
         let backup_design_system = self.state.design_system.clone();
+        let backup_tool_defaults = self.state.tool_defaults.clone();
         let backup_bookmarks = self.state.bookmarks.clone();
         let backup_trunks = self.state.expanded_trunks.clone();
         let backup_constraints = self.state.layout_constraints.clone();
@@ -3127,12 +3157,14 @@ impl Diagram {
                     }
                     let current_style = self.state.active_visual_style();
                     let current_design_system = self.state.design_system.clone();
+                    let current_tool_defaults = self.state.tool_defaults.clone();
                     self.pages.push(DrawingPage {
                         id: id.clone(),
                         name,
                         graph: formats::empty_page_document()
                             .with_style(current_style)
-                            .with_design_system(current_design_system),
+                            .with_design_system(current_design_system)
+                            .with_tool_defaults(current_tool_defaults),
                     });
                     if switch {
                         self.active_page = id.clone();
@@ -3226,6 +3258,7 @@ impl Diagram {
             state.paper = backup_paper;
             state.style = backup_style;
             state.design_system = backup_design_system;
+            state.tool_defaults = backup_tool_defaults;
             state.bookmarks = backup_bookmarks;
             state.set_expanded_trunks(backup_trunks);
             state.set_layout_constraints(backup_constraints);
@@ -3295,6 +3328,7 @@ impl Diagram {
             state.paper = self.state.paper;
             state.style = self.state.style;
             state.design_system = self.state.design_system.clone();
+            state.tool_defaults = self.state.tool_defaults.clone();
             state.bookmarks = self.state.bookmarks.clone();
             state.set_expanded_trunks(self.state.expanded_trunks.clone());
             state.set_layout_constraints(self.state.layout_constraints.clone());
@@ -3306,6 +3340,7 @@ impl Diagram {
             state.paper = snapshot.paper.unwrap_or_default();
             state.style = snapshot.style;
             state.design_system = snapshot.design_system.clone();
+            state.tool_defaults = snapshot.tool_defaults.clone();
             state.bookmarks = snapshot.bookmarks.clone();
             state.set_expanded_trunks(snapshot.expanded_trunks.clone());
             state.set_layout_constraints(snapshot.layout_constraints.clone());
@@ -3338,6 +3373,7 @@ impl Diagram {
         let backup_paper = self.state.paper;
         let backup_style = self.state.style;
         let backup_design_system = self.state.design_system.clone();
+        let backup_tool_defaults = self.state.tool_defaults.clone();
         let backup_bookmarks = self.state.bookmarks.clone();
         let backup_trunks = self.state.expanded_trunks.clone();
         let backup_constraints = self.state.layout_constraints.clone();
@@ -3523,6 +3559,7 @@ impl Diagram {
             state.paper = backup_paper;
             state.style = backup_style;
             state.design_system = backup_design_system;
+            state.tool_defaults = backup_tool_defaults;
             state.bookmarks = backup_bookmarks;
             state.set_expanded_trunks(backup_trunks);
             state.set_layout_constraints(backup_constraints);
@@ -5288,6 +5325,159 @@ mod tests {
         .unwrap();
         assert!(diagram.apply_layout(invalid).is_err());
         assert_eq!(diagram.state.paper, previous);
+    }
+
+    #[test]
+    fn tool_defaults_apply_persist_validate_and_roll_back_atomically() {
+        let mut diagram = diagram_with(vec![shape("a", 0., 0.)], vec![]);
+        let defaults = gpui_flow::ToolDefaults {
+            rectangle: gpui_flow::ShapeToolDefaults {
+                fill: Some(0xdceaff),
+                stroke: Some(0x147565),
+                stroke_width: Some(3),
+            },
+            diamond: gpui_flow::ShapeToolDefaults {
+                fill: Some(0xffefbb),
+                ..Default::default()
+            },
+            arrow: gpui_flow::ConnectorToolDefaults {
+                route: Some(gpui_flow::ConnectorRoute::Elbow),
+                dashed: Some(true),
+                start_marker: Some(gpui_flow::MarkerType::Diamond),
+                end_marker: Some(gpui_flow::MarkerType::ArrowOpen),
+            },
+            pencil: gpui_flow::PencilToolDefaults {
+                color: Some(0x147565),
+                width: Some(5),
+                recognize: Some(false),
+            },
+            eraser: gpui_flow::EraserToolDefaults { whole: Some(true) },
+            note: gpui_flow::NoteToolDefaults {
+                font: Some(gpui_flow::TextFont::Hand),
+                size: Some(gpui_flow::TextSize::Large),
+            },
+            sticky: Some(true),
+            ..Default::default()
+        };
+        let layout = |tool_defaults: Value| -> Layout {
+            serde_json::from_value(json!({
+                "revision": "test",
+                "positions": {},
+                "tool_defaults": tool_defaults
+            }))
+            .unwrap()
+        };
+        assert!(
+            diagram
+                .apply_layout(layout(json!(defaults)))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(diagram.state.tool_defaults, defaults);
+        let described = diagram.describe("defaults");
+        assert_eq!(
+            described["tool_defaults"],
+            serde_json::to_value(&defaults).unwrap()
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("defaults.json");
+        diagram.save(&path).unwrap();
+        let mut reopened = Diagram::load(Board::Architecture, &path).unwrap();
+        assert_eq!(reopened.state.tool_defaults, defaults);
+        let scene = scene::describe(&reopened, "defaults");
+        assert_eq!(
+            scene["toolDefaults"],
+            serde_json::to_value(&defaults).unwrap()
+        );
+        assert_eq!(scene["workspaceDefaults"], json!({}));
+        assert_eq!(
+            scene["resolvedDefaults"],
+            serde_json::to_value(gpui_flow::ToolDefaults::resolve(
+                &gpui_flow::ToolDefaults::default(),
+                &defaults
+            ))
+            .unwrap()
+        );
+
+        let mut builder = Diagram {
+            board: Board::Builder,
+            state: FlowState::new(vec![], vec![]),
+            assets: Library::new(),
+            pages: Vec::new(),
+            active_page: formats::DEFAULT_PAGE_ID.to_owned(),
+            revision: String::new(),
+        };
+        assert_eq!(
+            builder.apply_layout(layout(json!(defaults))).unwrap_err(),
+            "Tool defaults require a Draw document"
+        );
+        assert_eq!(
+            builder.state.tool_defaults,
+            gpui_flow::ToolDefaults::default()
+        );
+
+        let nodes_before = reopened.state.nodes.clone();
+        for invalid in [
+            json!({"rectangle": {"stroke_width": 0}}),
+            json!({"rectangle": {"stroke_width": 13}}),
+            json!({"rectangle": {"fill": 16777216}}),
+            json!({"diamond": {"stroke": 16777216}}),
+            json!({"pencil": {"color": 16777216}}),
+            json!({"pencil": {"width": 13}}),
+        ] {
+            assert_eq!(
+                reopened.apply_layout(layout(invalid)).unwrap_err(),
+                "Invalid tool defaults"
+            );
+            assert_eq!(reopened.state.tool_defaults, defaults);
+            assert_eq!(reopened.state.nodes, nodes_before);
+        }
+
+        let conflicting: Layout = serde_json::from_value(json!({
+            "revision": "test",
+            "positions": {"missing": {"x": 12., "y": 24.}},
+            "tool_defaults": {
+                "rectangle": {"fill": 15262719, "stroke_width": 3}
+            }
+        }))
+        .unwrap();
+        assert!(reopened.apply_layout(conflicting).is_err());
+        assert_eq!(reopened.state.tool_defaults, defaults);
+        assert_eq!(reopened.state.nodes, nodes_before);
+
+        let action: PageAction = serde_json::from_value(json!({
+            "kind": "add",
+            "name": "Details",
+            "switch": false
+        }))
+        .unwrap();
+        let (switched, created) = reopened.apply_page_action(action).unwrap();
+        assert!(!switched);
+        let created = created.unwrap();
+        let page = reopened
+            .pages
+            .iter()
+            .find(|page| page.id == created)
+            .unwrap();
+        assert_eq!(page.graph.tool_defaults, defaults);
+        let page_defaults = page.graph.tool_defaults.clone();
+        let mut other = gpui_flow::ToolDefaults::default();
+        other.rectangle.fill = Some(0xabcdef);
+        let flush: Layout = serde_json::from_value(json!({
+            "revision": "test",
+            "positions": {},
+            "tool_defaults": other
+        }))
+        .unwrap();
+        reopened.apply_layout(flush).unwrap();
+        let action: PageAction = serde_json::from_value(json!({
+            "kind": "switch",
+            "page_id": created
+        }))
+        .unwrap();
+        reopened.apply_page_action(action).unwrap();
+        assert_eq!(reopened.state.tool_defaults, page_defaults);
     }
 
     #[test]

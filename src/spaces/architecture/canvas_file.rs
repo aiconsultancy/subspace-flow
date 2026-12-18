@@ -15,14 +15,12 @@ pub(super) enum Destination {
     Recent(PathBuf),
 }
 
-pub(super) fn data_directory() -> Result<PathBuf, String> {
+pub(crate) fn data_directory() -> Option<PathBuf> {
     #[cfg(feature = "capture")]
     if let Some(out) = std::env::var_os("SUBSPACE_CAPTURE_DIR") {
-        return Ok(PathBuf::from(out));
+        return Some(PathBuf::from(out));
     }
-    dirs::data_local_dir()
-        .map(|root| root.join("subspace-diagrams"))
-        .ok_or_else(|| "No local data directory.".into())
+    dirs::data_local_dir().map(|root| root.join("subspace-diagrams"))
 }
 
 #[cfg(test)]
@@ -878,6 +876,50 @@ mod tests {
         session.refresh_with_nodes(&empty, None, &pages, DEFAULT_PAGE_ID);
         assert!(!session.dirty);
     }
+
+    #[test]
+    fn tool_defaults_edits_mark_dirty_undo_clears_dirty_and_saving_resets_saved_defaults() {
+        let mut state = FlowState::new(vec![card("a", "Review", "rectangle")], vec![]);
+        let lib = Library::new();
+        let mut session = Session::default();
+        let file = || File {
+            path: "Defaults review.json".into(),
+            revision: "saved".into(),
+        };
+        session.saved(file(), Drawing::snapshot(&state, &lib).graph);
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert_eq!(
+            session.saved_tool_defaults,
+            gpui_flow::ToolDefaults::default()
+        );
+
+        let mut defaults = gpui_flow::ToolDefaults::default();
+        defaults.rectangle.fill = Some(0xdceaff);
+        defaults.sticky = Some(true);
+        assert!(state.set_tool_defaults(defaults.clone()));
+        session.refresh(&state);
+        assert!(session.dirty);
+        assert_eq!(
+            session.saved_tool_defaults,
+            gpui_flow::ToolDefaults::default()
+        );
+
+        assert!(state.undo());
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert_eq!(state.tool_defaults, gpui_flow::ToolDefaults::default());
+
+        assert!(state.set_tool_defaults(defaults.clone()));
+        let saved = Drawing::snapshot(&state, &lib);
+        let bytes = saved.encode().unwrap();
+        session.saved(file(), saved.graph);
+        session.refresh(&state);
+        assert!(!session.dirty);
+        assert_eq!(session.saved_tool_defaults, defaults);
+        let (document, _) = Drawing::decode(bytes.as_bytes()).unwrap();
+        assert_eq!(document.tool_defaults, defaults);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -893,6 +935,7 @@ pub(super) struct Session {
     saved_paper: gpui_flow::Paper,
     saved_style: gpui_flow::VisualStyle,
     saved_design_system: gpui_flow::DesignSystem,
+    saved_tool_defaults: gpui_flow::ToolDefaults,
     saved_bookmarks: Vec<gpui_flow::ViewportBookmark>,
     saved_expanded_trunks: Vec<String>,
     saved_layout_constraints: Vec<gpui_flow::LayoutConstraint>,
@@ -917,6 +960,7 @@ impl Default for Session {
             saved_paper: gpui_flow::Paper::default(),
             saved_style: gpui_flow::VisualStyle::Clean,
             saved_design_system: gpui_flow::DesignSystem::default(),
+            saved_tool_defaults: gpui_flow::ToolDefaults::default(),
             saved_bookmarks: Vec::new(),
             saved_expanded_trunks: Vec::new(),
             saved_layout_constraints: Vec::new(),
@@ -992,6 +1036,7 @@ fn document_content_matches(live: &document::Document, saved: &document::Documen
     live.paper == saved.paper
         && live.style == saved.style
         && live.design_system == saved.design_system
+        && live.tool_defaults == saved.tool_defaults
         && live.bookmarks == saved.bookmarks
         && live.expanded_trunks == saved.expanded_trunks
         && live.layout_constraints == saved.layout_constraints
@@ -1014,6 +1059,7 @@ fn state_matches(
     saved.paper.unwrap_or_default() == state.paper
         && saved.style == state.style
         && saved.design_system == state.design_system
+        && saved.tool_defaults == state.tool_defaults
         && saved.bookmarks == state.bookmarks
         && saved.expanded_trunks == state.expanded_trunks
         && saved.layout_constraints == state.layout_constraints
@@ -1152,6 +1198,7 @@ impl Session {
         self.saved_paper = graph.paper.unwrap_or_default();
         self.saved_style = graph.style;
         self.saved_design_system = graph.design_system.clone();
+        self.saved_tool_defaults = graph.tool_defaults.clone();
         self.saved_bookmarks = graph.bookmarks.clone();
         self.saved_expanded_trunks = graph.expanded_trunks.clone();
         self.saved_layout_constraints = graph.layout_constraints.clone();
@@ -1450,6 +1497,7 @@ impl Architecture {
         let paper = graph.paper.unwrap_or_default();
         let style = graph.style;
         let design_system = graph.design_system.clone();
+        let tool_defaults = graph.tool_defaults.clone();
         let bookmarks = graph.bookmarks;
         let expanded_trunks = graph.expanded_trunks;
         let layout_constraints = graph.layout_constraints;
@@ -1462,6 +1510,7 @@ impl Architecture {
             st.paper = paper;
             st.style = style;
             st.design_system = design_system;
+            st.tool_defaults = tool_defaults;
             st.bookmarks = bookmarks;
             st.set_expanded_trunks(expanded_trunks);
             st.set_layout_constraints(layout_constraints.clone());
@@ -1469,6 +1518,8 @@ impl Architecture {
             st.set_components(components);
             st.set_version_snapshots(versions);
         });
+        self.keep_tool = self.effective_tool_defaults(cx).sticky;
+        self.defaults_menu_open = false;
         self.sync_active_page(cx);
         let st = self.core.state.read(cx);
         let active_graph = formats::document(st);

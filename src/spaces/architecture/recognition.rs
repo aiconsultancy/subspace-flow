@@ -14,7 +14,7 @@ pub(super) struct Pause {
 
 impl Architecture {
     pub(super) fn pencil_moved(&mut self, point: FlowPoint, cx: &mut Context<Self>) {
-        if !self.tool_defaults.pencil_recognize {
+        if !self.effective_tool_defaults(cx).pencil.recognize {
             return;
         }
         let zoom = self.core.state.read(cx).viewport.zoom;
@@ -45,6 +45,8 @@ impl Architecture {
                         .size(width, height)
                         .sketch(s.sketch_on(cx));
                     shape.position = origin;
+                    let defaults = s.effective_tool_defaults(cx);
+                    super::task_tray::apply_to_shape(&defaults, kind, &mut shape);
                     s.pause.shape = Some(shape);
                     cx.notify();
                 }

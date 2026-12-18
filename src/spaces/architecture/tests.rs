@@ -462,6 +462,17 @@ fn reveal_dock_uses_edge_trigger_and_stay_open_hysteresis() {
 }
 
 #[test]
+fn reveal_dock_with_defaults_keeps_dock_open_while_popover_is_reachable() {
+    use super::reveal_dock_with_defaults;
+    assert!(reveal_dock_with_defaults(true, 200.0, true, true));
+    assert!(reveal_dock_with_defaults(true, 260.0, true, true));
+    assert!(!reveal_dock_with_defaults(true, 260.01, true, true));
+    assert!(!reveal_dock_with_defaults(true, 130.0, true, false));
+    assert!(reveal_dock_with_defaults(false, 10.0, true, true));
+    assert!(!reveal_dock_with_defaults(false, 200.0, true, true));
+}
+
+#[test]
 fn restore_focus_panels_restores_saved_state_or_keeps_current() {
     use super::restore_focus_panels;
     assert_eq!(

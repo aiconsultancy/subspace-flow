@@ -188,26 +188,31 @@ pub(crate) fn append_link(
 }
 
 pub(super) fn connect(s: &mut FlowState, connection: Connection, arrow: bool) {
-    connect_with_defaults(s, connection, arrow, &task_tray::ToolDefaults::default());
+    connect_with_defaults(
+        s,
+        connection,
+        if arrow { "arrow" } else { "line" },
+        &gpui_flow::ResolvedToolDefaults::default(),
+    );
 }
 
 pub(super) fn connect_with_defaults(
     s: &mut FlowState,
     connection: Connection,
-    arrow: bool,
-    defaults: &task_tray::ToolDefaults,
+    tool: &str,
+    defaults: &gpui_flow::ResolvedToolDefaults,
 ) {
     let id = s.unique_id("link");
     let index = s.edges.len();
     s.push_undo();
-    if append_link(s, &connection, id.clone(), arrow)
+    if append_link(s, &connection, id.clone(), tool == "arrow")
         && let Some(e) = s.edges.get_mut(index)
     {
-        e.edge_type = defaults.connector_route.to_edge_type();
-        e.dashed = defaults.connector_dashed;
-        let (start, end) = defaults.markers_for(arrow);
-        e.marker_start = start;
-        e.marker_end = end;
+        let connector = defaults.connector(tool);
+        e.edge_type = connector.route.to_edge_type();
+        e.dashed = connector.dashed;
+        e.marker_start = connector.start_marker;
+        e.marker_end = connector.end_marker;
     }
     for n in &mut s.nodes {
         n.selected = false;
@@ -415,6 +420,7 @@ impl Architecture {
         }
         self.tool = tool;
         self.slash = None;
+        self.defaults_menu_open = false;
         if tool != "select" {
             self.views_open = false;
             self.renaming_bookmark = None;
@@ -686,7 +692,8 @@ impl Architecture {
             .size(width, height)
             .sketch(self.sketch_on(cx));
         draft.position = p;
-        self.tool_defaults.apply_to_note(&mut draft);
+        let defaults = self.effective_tool_defaults(cx);
+        task_tray::apply_to_note(&defaults, &mut draft);
         self.select_tool("select", w, cx);
         self.draft_text = Some(draft);
         self.begin_label(id, w, cx);
@@ -753,7 +760,8 @@ impl Architecture {
         }
         if self.tool == "pencil" && !self.pen.is_empty() {
             let mut n = ink::stroke("preview", "pencil", &self.pen);
-            self.tool_defaults.apply_to_ink(&mut n);
+            let defaults = self.effective_tool_defaults(cx);
+            task_tray::apply_to_ink(&defaults, &mut n);
             let (x, y) = viewport.flow_to_screen(n.position);
             let (w, h) = n.dimensions();
             return div()
@@ -808,7 +816,12 @@ impl Architecture {
         )
         .size(w, h)
         .sketch(self.sketch_on(cx));
-        self.tool_defaults.apply_to_shape(&mut n);
+        let defaults = self.effective_tool_defaults(cx);
+        if self.tool == "text" {
+            task_tray::apply_to_note(&defaults, &mut n);
+        } else {
+            task_tray::apply_to_shape(&defaults, self.tool, &mut n);
+        }
         div()
             .absolute()
             .left(px(x))
@@ -861,7 +874,7 @@ impl Architecture {
         } else if tool == "pencil" {
             "Draw a loop and pause to make a shape · Option keeps ink"
         } else if tool == "eraser" {
-            if self.tool_defaults.eraser_whole {
+            if self.effective_tool_defaults(cx).eraser.whole {
                 "Sweep to erase whole ink strokes and links · Partial to cut"
             } else {
                 "Sweep to cut ink or remove links · Shift to erase whole strokes"
@@ -1017,6 +1030,7 @@ impl Architecture {
                     let b = constrained(a, s.point(e.position, cx), tool, e.modifiers.shift);
                     let drop = link.then(|| link_drop(s.core.state.read(cx), a, b));
                     let pause = std::mem::take(&mut s.pause);
+                    let defaults = s.effective_tool_defaults(cx);
                     if tool == "pencil"
                         && !e.modifiers.alt
                         && let Some(shape) = pause.shape
@@ -1029,12 +1043,11 @@ impl Architecture {
                     } else if tool == "eraser" {
                         s.pen.push(b);
                         let pen = s.pen.clone();
-                        let whole = e.modifiers.shift || s.tool_defaults.eraser_whole;
+                        let whole = e.modifiers.shift || defaults.eraser.whole;
                         s.edit(cx, |st| eraser::erase(st, &pen, whole));
                     } else if let Some(LinkDrop::Attached(connection)) = drop {
-                        let defaults = s.tool_defaults;
                         s.edit(cx, move |st| {
-                            connect_with_defaults(st, connection, tool == "arrow", &defaults)
+                            connect_with_defaults(st, connection, tool, &defaults)
                         });
                     } else if matches!(drop, Some(LinkDrop::Blocked)) {
                         cx.notify();
@@ -1050,11 +1063,10 @@ impl Architecture {
                         }
                         let pen = s.pen.clone();
                         let sketch_on = s.sketch_on(cx);
-                        let defaults = s.tool_defaults;
                         s.edit(cx, |st| {
                             let mut node =
                                 ink::stroke(&st.unique_id("stroke"), tool, &pen).sketch(sketch_on);
-                            defaults.apply_to_ink(&mut node);
+                            task_tray::apply_to_ink(&defaults, &mut node);
                             place(st, node);
                         });
                     } else if tool == "text" {
@@ -1064,12 +1076,11 @@ impl Architecture {
                         let (p, width, height) = bounds(a, b, tool);
                         let sketch_on = s.sketch_on(cx);
                         let id = s.core.state.read(cx).unique_id("shape");
-                        let defaults = s.tool_defaults;
                         let bypass = e.modifiers.alt;
                         s.edit(cx, |st| {
                             let mut n = card(&id, "", tool).size(width, height).sketch(sketch_on);
                             n.position = p;
-                            defaults.apply_to_shape(&mut n);
+                            task_tray::apply_to_shape(&defaults, tool, &mut n);
                             place_shape(st, n, bypass);
                         });
                     }

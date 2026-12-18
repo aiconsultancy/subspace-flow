@@ -48,6 +48,8 @@ pub(crate) struct Document {
     pub style: gpui_flow::VisualStyle,
     #[serde(default, skip_serializing_if = "gpui_flow::DesignSystem::is_default")]
     pub design_system: gpui_flow::DesignSystem,
+    #[serde(default, skip_serializing_if = "gpui_flow::ToolDefaults::is_empty")]
+    pub tool_defaults: gpui_flow::ToolDefaults,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bookmarks: Vec<gpui_flow::ViewportBookmark>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -77,6 +79,7 @@ impl Document {
             paper: None,
             style: gpui_flow::VisualStyle::Clean,
             design_system: gpui_flow::DesignSystem::default(),
+            tool_defaults: gpui_flow::ToolDefaults::default(),
             bookmarks: Vec::new(),
             expanded_trunks: Vec::new(),
             layout_constraints: Vec::new(),
@@ -98,6 +101,11 @@ impl Document {
 
     pub fn with_design_system(mut self, design_system: gpui_flow::DesignSystem) -> Self {
         self.design_system = design_system;
+        self
+    }
+
+    pub fn with_tool_defaults(mut self, tool_defaults: gpui_flow::ToolDefaults) -> Self {
+        self.tool_defaults = tool_defaults;
         self
     }
 
@@ -171,6 +179,9 @@ impl Document {
         }
         if !self.design_system.is_valid() {
             return Err("Invalid design system".into());
+        }
+        if !self.tool_defaults.is_valid() {
+            return Err("Invalid tool defaults".into());
         }
         if !self.viewport.x.is_finite()
             || !self.viewport.y.is_finite()
@@ -1282,5 +1293,104 @@ id"
         let invalid_doc = Document::new(default_doc.nodes.clone(), vec![], Viewport::default())
             .with_design_system(invalid);
         assert!(invalid_doc.encode().is_err());
+    }
+
+    #[test]
+    fn tool_defaults_round_trip_omit_when_empty_and_reject_invalid_values() {
+        let nodes = vec![FlowNode::new("a", 0.0, 0.0)];
+        let empty = Document::new(nodes.clone(), vec![], Viewport::default());
+        let empty_json = String::from_utf8(empty.encode().unwrap()).unwrap();
+        assert!(!empty_json.contains("tool_defaults"));
+        let legacy = Document::decode(empty_json.as_bytes()).unwrap();
+        assert_eq!(legacy.tool_defaults, gpui_flow::ToolDefaults::default());
+        assert_eq!(legacy, empty);
+
+        let defaults = gpui_flow::ToolDefaults {
+            rectangle: gpui_flow::ShapeToolDefaults {
+                fill: Some(0xdceaff),
+                stroke: Some(0x147565),
+                stroke_width: Some(3),
+            },
+            diamond: gpui_flow::ShapeToolDefaults {
+                fill: Some(0xffefbb),
+                stroke: None,
+                stroke_width: None,
+            },
+            arrow: gpui_flow::ConnectorToolDefaults {
+                route: Some(gpui_flow::ConnectorRoute::Elbow),
+                dashed: Some(true),
+                start_marker: Some(gpui_flow::MarkerType::Diamond),
+                end_marker: Some(gpui_flow::MarkerType::ArrowOpen),
+            },
+            pencil: gpui_flow::PencilToolDefaults {
+                color: Some(0x147565),
+                width: Some(5),
+                recognize: Some(false),
+            },
+            eraser: gpui_flow::EraserToolDefaults { whole: Some(true) },
+            note: gpui_flow::NoteToolDefaults {
+                font: Some(gpui_flow::TextFont::Hand),
+                size: Some(gpui_flow::TextSize::Large),
+            },
+            sticky: Some(true),
+            ..Default::default()
+        };
+        let document = Document::new(nodes.clone(), vec![], Viewport::default())
+            .with_tool_defaults(defaults.clone());
+        let bytes = document.encode().unwrap();
+        let json = String::from_utf8(bytes.clone()).unwrap();
+        assert!(json.contains(r#""tool_defaults""#));
+        assert!(json.contains(r#""diamond""#));
+        assert!(!json.contains(r#""ellipse""#));
+        let restored = Document::decode(&bytes).unwrap();
+        assert_eq!(restored.tool_defaults, defaults);
+        assert_eq!(restored, document);
+
+        for invalid in [
+            gpui_flow::ToolDefaults {
+                rectangle: gpui_flow::ShapeToolDefaults {
+                    fill: Some(0x0100_0000),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            gpui_flow::ToolDefaults {
+                ellipse: gpui_flow::ShapeToolDefaults {
+                    stroke: Some(0x0100_0000),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            gpui_flow::ToolDefaults {
+                rectangle: gpui_flow::ShapeToolDefaults {
+                    stroke_width: Some(0),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            gpui_flow::ToolDefaults {
+                pencil: gpui_flow::PencilToolDefaults {
+                    color: Some(0x0100_0000),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            gpui_flow::ToolDefaults {
+                pencil: gpui_flow::PencilToolDefaults {
+                    width: Some(gpui_flow::MAX_TOOL_STROKE_WIDTH + 1),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ] {
+            let invalid = Document::new(nodes.clone(), vec![], Viewport::default())
+                .with_tool_defaults(invalid);
+            assert_eq!(invalid.encode().unwrap_err(), "Invalid tool defaults");
+        }
+
+        let legacy_json =
+            br#"{"version":1,"nodes":[],"edges":[],"viewport":{"x":0.0,"y":0.0,"zoom":1.0}}"#;
+        let legacy = Document::decode(legacy_json).unwrap();
+        assert_eq!(legacy.tool_defaults, gpui_flow::ToolDefaults::default());
     }
 }

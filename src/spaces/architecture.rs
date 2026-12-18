@@ -4,6 +4,7 @@ pub(crate) mod brush;
 mod canvas_file;
 mod cloud;
 mod components;
+pub(crate) mod defaults_store;
 mod design_system;
 mod direct;
 pub(crate) use direct::{CYCLE, Direction, change_shape};
@@ -95,7 +96,8 @@ pub struct Architecture {
     editing: Option<LabelTarget>,
     draft_text: Option<FlowNode>,
     keep_tool: bool,
-    tool_defaults: task_tray::ToolDefaults,
+    workspace_defaults: gpui_flow::ToolDefaults,
+    defaults_menu_open: bool,
     space_pan: bool,
     tool: &'static str,
     drag: Option<(FlowPoint, FlowPoint)>,
@@ -265,6 +267,19 @@ pub(super) fn reveal_dock(currently_revealed: bool, canvas_y: f32, has_tray: boo
         (0.0..=18.0).contains(&canvas_y)
     }
 }
+
+pub(super) fn reveal_dock_with_defaults(
+    currently_revealed: bool,
+    canvas_y: f32,
+    has_tray: bool,
+    defaults_open: bool,
+) -> bool {
+    if defaults_open {
+        return reveal_dock(false, canvas_y, has_tray)
+            || (currently_revealed && (0.0..=260.0).contains(&canvas_y));
+    }
+    reveal_dock(currently_revealed, canvas_y, has_tray)
+}
 /// Restore the panels saved on entering focus mode, leaving current state when none exist.
 pub(super) fn restore_focus_panels(
     current: (bool, bool),
@@ -363,6 +378,7 @@ pub(super) enum TextStyleChange {
 impl Architecture {
     fn set_focus(&mut self, on: bool, w: Option<&mut Window>, cx: &mut Context<Self>) {
         self.show_text = false;
+        self.defaults_menu_open = false;
         if on {
             self.stop_presentation_mode(None, cx);
             self.present_open = false;
@@ -588,6 +604,7 @@ impl Architecture {
         let components = graph.components;
         let style = graph.style;
         let design_system = graph.design_system.clone();
+        let tool_defaults = graph.tool_defaults.clone();
         let versions = graph.versions;
         self.edit(cx, |s| {
             s.push_document_undo();
@@ -596,6 +613,7 @@ impl Architecture {
             s.paper = graph.paper.unwrap_or_default();
             s.style = style;
             s.design_system = design_system;
+            s.tool_defaults = tool_defaults;
             s.set_expanded_trunks(graph.expanded_trunks);
             s.set_layout_constraints(graph.layout_constraints);
             s.presentation_frames = presentation_frames;
@@ -607,6 +625,8 @@ impl Architecture {
                 fit_with_focus(s, focus);
             }
         });
+        self.keep_tool = self.effective_tool_defaults(cx).sticky;
+        self.defaults_menu_open = false;
         self.toast = if native {
             "Drawing opened."
         } else {
@@ -1073,6 +1093,7 @@ impl Architecture {
         self.component_renaming = None;
         self.design_system_open = false;
         self.ds_status = None;
+        self.defaults_menu_open = false;
         let (ox, oy) = self.core.flow.read(cx).canvas_origin();
         let (anchor, screen) = {
             let state = self.core.state.read(cx);
@@ -1570,6 +1591,10 @@ impl Render for Architecture {
                     s.ds_status = None;
                     cx.notify();
                 }
+                if s.defaults_menu_open {
+                    s.defaults_menu_open = false;
+                    cx.notify();
+                }
                 // Only a press on empty graph space starts a marquee.
                 if e.click_count == 2
                     && e.modifiers == Modifiers::default()
@@ -1596,7 +1621,8 @@ impl Render for Architecture {
             if s.focus && s.drag.is_none() {
                 let y = e.position.y.as_f32() - s.core.flow.read(cx).canvas_origin().1;
                 let has_tray = s.has_task_tray(cx);
-                let revealed = reveal_dock(s.dock_revealed, y, has_tray);
+                let revealed =
+                    reveal_dock_with_defaults(s.dock_revealed, y, has_tray, s.defaults_menu_open);
                 if revealed != s.dock_revealed {
                     s.dock_revealed = revealed;
                     cx.notify();
@@ -2511,6 +2537,12 @@ impl Render for Architecture {
                 cx.stop_propagation();
                 cx.notify();
             } else if key.key == "escape" {
+                if this.defaults_menu_open {
+                    this.defaults_menu_open = false;
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.design_system_open {
                     this.design_system_open = false;
                     this.ds_status = None;
@@ -2577,11 +2609,11 @@ impl Render for Architecture {
                 let mut next = None;
                 let tool = this.tool;
                 let sketch_on = this.sketch_on(cx);
-                let defaults = this.tool_defaults;
+                let defaults = this.effective_tool_defaults(cx);
                 this.edit(cx, |st| {
                     let id = st.unique_id("shape");
                     let mut n = card(&id, "", tool).sketch(sketch_on);
-                    defaults.apply_to_shape(&mut n);
+                    task_tray::apply_to_shape(&defaults, tool, &mut n);
                     insert(st, n);
                     next = Some(id);
                 });
@@ -2642,6 +2674,7 @@ impl Render for Architecture {
             |el| {
                 el.child(self.dock(cx))
                     .when_some(self.task_tray(cx), |el, tray| el.child(tray))
+                    .when_some(self.defaults_popover(cx), |el, popover| el.child(popover))
             },
         )
         .child(self.design_system_popover(cx))
@@ -3130,6 +3163,10 @@ impl Dashboard for Architecture {
             cx.notify();
         })
         .detach();
+        let workspace_defaults = defaults_store::default_path()
+            .map(|path| defaults_store::load(&path))
+            .unwrap_or_default();
+        let keep_tool = workspace_defaults.sticky.unwrap_or(false);
         let mut space = Self {
             file_input: None,
             recent: Default::default(),
@@ -3147,8 +3184,9 @@ impl Dashboard for Architecture {
             draft_text: None,
             pen: Vec::new(),
             pause: Default::default(),
-            keep_tool: false,
-            tool_defaults: task_tray::ToolDefaults::default(),
+            keep_tool,
+            workspace_defaults,
+            defaults_menu_open: false,
             space_pan: false,
             tool: "select",
             drag: None,

@@ -245,6 +245,7 @@ impl Architecture {
         let paper = graph.paper.unwrap_or_default();
         let style = graph.style;
         let design_system = graph.design_system;
+        let target_tool_defaults = graph.tool_defaults;
         let bookmarks = graph.bookmarks;
         let expanded_trunks = graph.expanded_trunks;
         let layout_constraints = graph.layout_constraints;
@@ -261,6 +262,7 @@ impl Architecture {
             state.paper = paper;
             state.style = style;
             state.design_system = design_system;
+            state.tool_defaults = target_tool_defaults;
             state.bookmarks = bookmarks;
             state.set_expanded_trunks(expanded_trunks);
             state.set_layout_constraints(layout_constraints);
@@ -272,6 +274,8 @@ impl Architecture {
             }
             cx.notify();
         });
+        self.keep_tool = self.effective_tool_defaults(cx).sticky;
+        self.defaults_menu_open = false;
         self.active_page_id = target_id.to_owned();
         self.refresh_dirty(cx);
         self.queue_recovery(cx);
@@ -317,12 +321,14 @@ impl Architecture {
         };
         let current_style = self.core.state.read(cx).active_visual_style();
         let current_design_system = self.core.state.read(cx).design_system.clone();
+        let current_tool_defaults = self.core.state.read(cx).tool_defaults.clone();
         self.doc_pages.push(formats::DrawingPage {
             id: id.clone(),
             name: name.clone(),
             graph: formats::empty_page_document()
                 .with_style(current_style)
-                .with_design_system(current_design_system),
+                .with_design_system(current_design_system)
+                .with_tool_defaults(current_tool_defaults),
         });
         self.sync_active_page(cx);
         let linked = !link_nodes.is_empty();
