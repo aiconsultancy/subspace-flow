@@ -1125,6 +1125,9 @@ impl Architecture {
         self.stop_presentation_mode(None, cx);
         self.present_open = false;
         self.editing_slide_id = None;
+        self.show_style = false;
+        self.show_frame = false;
+        self.show_text = false;
         self.clear_recovery(cx);
         self.request += 1;
         self.tool = "select";

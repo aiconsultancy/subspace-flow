@@ -327,12 +327,13 @@ fn endpoint_title(state: &FlowState, id: &str) -> String {
     state
         .get_node(&id.into())
         .and_then(|node| {
-            node.label
+            let label = gpui_flow::strip_rich_markup(node.label.as_ref());
+            label
                 .lines()
                 .map(str::trim)
                 .find(|line| !line.is_empty())
+                .map(str::to_owned)
         })
-        .map(str::to_owned)
         .unwrap_or_else(|| id.to_owned())
 }
 
@@ -381,7 +382,8 @@ pub(crate) fn query(state: &FlowState, lib: &Library, raw: &str) -> Vec<SearchMa
         if node.hidden && !state.has_collapsed_boundary_ancestor(node.id.as_str()) {
             continue;
         }
-        let mut lines = node.label.lines();
+        let stripped_label = gpui_flow::strip_rich_markup(node.label.as_ref());
+        let mut lines = stripped_label.lines();
         let raw_title = lines.next().unwrap_or("").trim().to_string();
         let title = if raw_title.is_empty() {
             node.id.to_string()
@@ -435,8 +437,7 @@ pub(crate) fn query(state: &FlowState, lib: &Library, raw: &str) -> Vec<SearchMa
             let Some(parent) = state.get_node(&parent_id) else {
                 break;
             };
-            let name = parent
-                .label
+            let name = gpui_flow::strip_rich_markup(parent.label.as_ref())
                 .lines()
                 .next()
                 .unwrap_or("")
@@ -483,8 +484,8 @@ pub(crate) fn query(state: &FlowState, lib: &Library, raw: &str) -> Vec<SearchMa
             .and_then(|id| state.get_node(id))
             .or_else(|| node.parent_id.as_ref().and_then(|id| state.get_node(id)))
             .and_then(|boundary| {
-                boundary
-                    .label
+                let label = gpui_flow::strip_rich_markup(boundary.label.as_ref());
+                label
                     .lines()
                     .next()
                     .map(str::trim)
@@ -1433,5 +1434,44 @@ mod tests {
         assert_eq!(hit.badge, "Link");
         assert_eq!(hit.subtitle, "Orders API → Payments");
         assert!(hit.collapsed_proxy.is_none());
+    }
+
+    #[test]
+    fn rich_labels_match_plain_text_and_strip_markup_in_results() {
+        let lib = Library::new();
+        let state = FlowState::new(
+            vec![card("note", "**Payments** via `POST /orders`", "text")],
+            vec![],
+        );
+        let payments = query(&state, &lib, "payments");
+        assert_eq!(payments.len(), 1);
+        assert_eq!(payments[0].title, "Payments via POST /orders");
+        assert!(!payments[0].title.contains("**"));
+        assert!(!payments[0].title.contains('`'));
+        let post = query(&state, &lib, "post orders");
+        assert_eq!(post.len(), 1);
+        assert_eq!(post[0].title, "Payments via POST /orders");
+
+        let mut group = card("group", "**Storefront**", "Boundary");
+        group.position = FlowPoint::new(0., 0.);
+        let mut child = card(
+            "child",
+            "`Orders` **API**\n*Rust*\nUses `POST /orders`",
+            "Container",
+        );
+        child.parent_id = Some("group".into());
+        child.position = FlowPoint::new(40., 60.);
+        let state = FlowState::new(vec![group, child], vec![]);
+        let storefront = query(&state, &lib, "storefront");
+        assert_eq!(storefront[0].title, "Storefront");
+        let rust = query(&state, &lib, "rust");
+        let hit = rust
+            .iter()
+            .find(|item| item.title == "Orders API")
+            .expect("rich C4 label should be searchable by technology");
+        assert_eq!(hit.subtitle, "Rust · in Storefront");
+        assert!(!hit.title.contains('`') && !hit.title.contains("**"));
+        let orders = query(&state, &lib, "post");
+        assert!(orders.iter().any(|item| item.title == "Orders API"));
     }
 }

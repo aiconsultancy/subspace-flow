@@ -8,6 +8,8 @@ pub(crate) struct Appearance {
     stroke: Option<u32>,
     style: gpui_flow::ShapeStyle,
     sketch: bool,
+    #[serde(default, skip_serializing_if = "gpui_flow::TextStyle::is_default")]
+    pub(crate) text: gpui_flow::TextStyle,
 }
 
 impl Appearance {
@@ -24,6 +26,7 @@ impl Appearance {
                 stroke: n.stroke_color,
                 style: n.shape_style,
                 sketch: n.sketch,
+                text: n.text_style,
             })
     }
 
@@ -48,6 +51,7 @@ impl Appearance {
         n.stroke_color = self.stroke;
         n.shape_style = self.style;
         n.sketch = self.sketch;
+        n.text_style = self.text;
     }
 
     pub(super) fn paint(self, state: &mut FlowState, target: Option<&SharedString>) {

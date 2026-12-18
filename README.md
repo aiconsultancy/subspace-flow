@@ -26,6 +26,8 @@ Select a single ungrouped basic shape to see four round arrows. Click one to add
 
 In Select mode, double-click blank canvas to type a note. **Shift+Enter** starts a new line. Press Enter or click away to save, or Escape to discard the draft. A single line widens its box up to 420 units before wrapping. Drag a side handle to rewrap the note. The box grows taller when needed, and the browser and SVG export use the same line breaks. Double-click a shape or press Enter or F2 on a selection to replace its label.
 
+Select a shape, note, C4 card or boundary and choose **Text** in the selection bar or **Typography** in the Inspector to set **Auto**, **Sans**, **Hand** or **Mono** fonts, **S**/**M**/**L**/**XL** sizes, **Left**/**Center**/**Right** alignment, and bold or italic with **⌘B** / **⌘I**. Labels accept inline rich markup: `**bold**`, `*italic*` and `` `code` ``, rendered on the canvas, in the browser and in SVG export.
+
 Drag an arrow or line from a shape toward another. Both shapes get an outline when the connection will attach. Release on open canvas for a loose stroke. Right-click a connection to remove it without deleting either shape.
 
 To insert a decision, press **D** and click a connector, or drag an existing diamond until its centre meets the link. The preview outlines the two endpoints. In a tight row or column, Draw shows where the neighbours will move to make room. Release to insert, hold **Option** to bypass, or press **⌘Z** to undo the whole move. Both links inherit the original styling, and the incoming link keeps the label. Links with manual bends stay intact.

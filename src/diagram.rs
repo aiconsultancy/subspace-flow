@@ -125,6 +125,8 @@ pub struct Layout {
     #[serde(default)]
     pub styles: HashMap<String, Appearance>,
     #[serde(default)]
+    pub text_styles: HashMap<String, gpui_flow::TextStyle>,
+    #[serde(default)]
     labels: HashMap<String, LabelEdit>,
     #[serde(default)]
     sizes: HashMap<String, [f32; 2]>,
@@ -208,6 +210,7 @@ impl Layout {
     pub(crate) fn has_edits(&self) -> bool {
         !self.positions.is_empty()
             || !self.styles.is_empty()
+            || !self.text_styles.is_empty()
             || !self.labels.is_empty()
             || !self.sizes.is_empty()
             || !self.kinds.is_empty()
@@ -1141,6 +1144,9 @@ impl Diagram {
         if has_link_pages && self.board != Board::Architecture {
             return Err("Linked pages require a Draw document".into());
         }
+        if !layout.text_styles.is_empty() && self.board != Board::Architecture {
+            return Err("Text styles require a Draw document".into());
+        }
         if (!layout.edge_label_layouts.is_empty() || layout.drag_label.is_some())
             && self.board != Board::Architecture
         {
@@ -1165,6 +1171,7 @@ impl Diagram {
             || !layout.kinds.is_empty()
             || !layout.sizes.is_empty()
             || !layout.styles.is_empty()
+            || !layout.text_styles.is_empty()
             || !layout.labels.is_empty()
             || !frames.is_empty()
             || !reflow_frames.is_empty()
@@ -1202,6 +1209,7 @@ impl Diagram {
         }
         let rollback = (!collapsed.is_empty()
             || has_layers
+            || !layout.text_styles.is_empty()
             || !layout.edge_label_layouts.is_empty()
             || !layout.source_cardinalities.is_empty()
             || !layout.target_cardinalities.is_empty()
@@ -1561,6 +1569,7 @@ impl Diagram {
             || !layout.kinds.is_empty()
             || !layout.sizes.is_empty()
             || !layout.styles.is_empty()
+            || !layout.text_styles.is_empty()
             || !layout.labels.is_empty()
         {
             self.apply_properties(layout, &locked)
@@ -1848,6 +1857,7 @@ impl Diagram {
                 || layout.kinds.contains_key(id)
                 || layout.sizes.contains_key(id)
                 || layout.styles.contains_key(id)
+                || layout.text_styles.contains_key(id)
                 || layout.labels.contains_key(id)
         }) {
             return Err("Cannot edit a removed node".into());
@@ -1857,6 +1867,7 @@ impl Diagram {
             && layout.kinds.is_empty()
             && layout.sizes.is_empty()
             && layout.styles.is_empty()
+            && layout.text_styles.is_empty()
             && layout.labels.is_empty()
         {
             Vec::new()
@@ -1892,6 +1903,7 @@ impl Diagram {
     ) -> Result<Vec<usize>, String> {
         let mut kinds = layout.kinds;
         let mut styles = layout.styles;
+        let mut text_styles = layout.text_styles;
         let mut labels = layout.labels;
         let mut sizes = layout.sizes;
         let mut changed = Vec::new();
@@ -1906,6 +1918,7 @@ impl Diagram {
             if locked
                 && (positions.contains_key(node.id.as_str())
                     || styles.contains_key(node.id.as_str())
+                    || text_styles.contains_key(node.id.as_str())
                     || kinds.contains_key(node.id.as_str())
                     || labels.contains_key(node.id.as_str())
                     || sizes.contains_key(node.id.as_str()))
@@ -1913,6 +1926,11 @@ impl Diagram {
                 return Err(format!("Layer {} is locked", node.id));
             }
             let style = styles.remove(node.id.as_ref());
+            let text_style = text_styles.remove(node.id.as_ref());
+            if text_style.is_some() && (self.board != Board::Architecture || !notes::editable(node))
+            {
+                return Err(format!("Invalid text style for {}", node.id));
+            }
             let next = kinds.remove(node.id.as_ref());
             if let Some(next) = &next
                 && (self.board != Board::Architecture
@@ -1964,8 +1982,13 @@ impl Diagram {
                     return Err(format!("Invalid label for {}", node.id));
                 }
             }
-            if style.is_some() || label.is_some() || size.is_some() || next.is_some() {
-                changed.push((index, style, label, size, next));
+            if style.is_some()
+                || text_style.is_some()
+                || label.is_some()
+                || size.is_some()
+                || next.is_some()
+            {
+                changed.push((index, style, text_style, label, size, next));
             }
             let Some(point) = positions.remove(node.id.as_ref()) else {
                 continue;
@@ -1982,6 +2005,7 @@ impl Diagram {
             || !kinds.is_empty()
             || !sizes.is_empty()
             || !styles.is_empty()
+            || !text_styles.is_empty()
             || !labels.is_empty()
             || (updates.is_empty() && changed.is_empty())
         {
@@ -2016,13 +2040,16 @@ impl Diagram {
         }
         Ok(changed
             .into_iter()
-            .map(|(index, style, label, size, next)| {
+            .map(|(index, style, text_style, label, size, next)| {
                 let node = &mut self.state.nodes[index];
                 if let Some(next) = next {
                     change_shape(node, &next);
                 }
                 if let Some(style) = style {
                     style.apply(node);
+                }
+                if let Some(style) = text_style {
+                    node.text_style = style;
                 }
                 if let Some(edit) = &label {
                     node.label = notes::replacement(node, &edit.text).into();
@@ -2035,6 +2062,9 @@ impl Diagram {
                     }
                 } else if label.is_some() {
                     notes::fit(node);
+                }
+                if text_style.is_some() && kind(node) == "text" {
+                    notes::grow(node);
                 }
                 index
             })
@@ -4882,11 +4912,11 @@ Handles orders",
         assert_eq!(boundary_node["proxyCount"], json!(0));
         assert_eq!(
             scene::visibility(&diagram)["group"],
-            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": -1, "parent": null, "linkPage": null, "linkEditable": true, "childCount": 2, "proxyCount": 0, "frame": {"padding": 24, "gap": gpui_flow::DEFAULT_FRAME_GAP, "title": "inline", "background": "tinted", "reflow": "none", "fill": null, "stroke": 0x147eba}, "resize": {"minWidth": 160.0, "minHeight": 96.0, "maxWidth": null, "maxHeight": null, "ratio": false}})
+            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": -1, "parent": null, "linkPage": null, "linkEditable": true, "textEditable": true, "textStyle": {}, "childCount": 2, "proxyCount": 0, "frame": {"padding": 24, "gap": gpui_flow::DEFAULT_FRAME_GAP, "title": "inline", "background": "tinted", "reflow": "none", "fill": null, "stroke": 0x147eba}, "resize": {"minWidth": 160.0, "minHeight": 96.0, "maxWidth": null, "maxHeight": null, "ratio": false}})
         );
         assert_eq!(
             scene::visibility(&diagram)["a"],
-            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "linkPage": null, "linkEditable": true, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": true})
+            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "linkPage": null, "linkEditable": true, "textEditable": true, "textStyle": {}, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": true})
         );
         assert!(scene::highlight(&mut diagram, "external").unwrap()["endpoints"].is_object());
 
@@ -4937,10 +4967,10 @@ Handles orders",
         assert_eq!(
             scene::visibility(&diagram),
             json!({
-                "group": {"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": true, "z": -1, "parent": null, "linkPage": null, "linkEditable": true, "childCount": 2, "proxyCount": 1, "frame": {"padding": 24, "gap": gpui_flow::DEFAULT_FRAME_GAP, "title": "inline", "background": "tinted", "reflow": "none", "fill": null, "stroke": 0x147eba}, "resize": {"minWidth": 160.0, "minHeight": 96.0, "maxWidth": null, "maxHeight": null, "ratio": false}},
-                "a": {"hidden": true, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "linkPage": null, "linkEditable": false, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": false},
-                "b": {"hidden": true, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "linkPage": null, "linkEditable": false, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": false},
-                "out": {"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": null, "linkPage": null, "linkEditable": true, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": true}
+                "group": {"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": true, "z": -1, "parent": null, "linkPage": null, "linkEditable": true, "textEditable": true, "textStyle": {}, "childCount": 2, "proxyCount": 1, "frame": {"padding": 24, "gap": gpui_flow::DEFAULT_FRAME_GAP, "title": "inline", "background": "tinted", "reflow": "none", "fill": null, "stroke": 0x147eba}, "resize": {"minWidth": 160.0, "minHeight": 96.0, "maxWidth": null, "maxHeight": null, "ratio": false}},
+                "a": {"hidden": true, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "linkPage": null, "linkEditable": false, "textEditable": false, "textStyle": {}, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": false},
+                "b": {"hidden": true, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "linkPage": null, "linkEditable": false, "textEditable": false, "textStyle": {}, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": false},
+                "out": {"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": null, "linkPage": null, "linkEditable": true, "textEditable": true, "textStyle": {}, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": true}
             })
         );
         let collapsed_connections = scene::connections(&diagram);
@@ -5006,7 +5036,7 @@ Handles orders",
         );
         assert_eq!(
             scene::visibility(&reopened)["group"],
-            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": -1, "parent": null, "linkPage": null, "linkEditable": true, "childCount": 2, "proxyCount": 0, "frame": {"padding": 24, "gap": gpui_flow::DEFAULT_FRAME_GAP, "title": "inline", "background": "tinted", "reflow": "none", "fill": null, "stroke": 0x147eba}, "resize": {"minWidth": 160.0, "minHeight": 96.0, "maxWidth": null, "maxHeight": null, "ratio": false}})
+            json!({"hidden": false, "userHidden": false, "locked": false, "pinned": false, "collapsed": false, "z": -1, "parent": null, "linkPage": null, "linkEditable": true, "textEditable": true, "textStyle": {}, "childCount": 2, "proxyCount": 0, "frame": {"padding": 24, "gap": gpui_flow::DEFAULT_FRAME_GAP, "title": "inline", "background": "tinted", "reflow": "none", "fill": null, "stroke": 0x147eba}, "resize": {"minWidth": 160.0, "minHeight": 96.0, "maxWidth": null, "maxHeight": null, "ratio": false}})
         );
         let reopened_scene = scene::describe(&reopened, "boundary");
         let boundary_node = reopened_scene["nodes"]
@@ -5202,7 +5232,7 @@ Handles orders",
         let visibility = scene::visibility(&diagram);
         assert_eq!(
             visibility["b"],
-            json!({"hidden": true, "userHidden": true, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "linkPage": null, "linkEditable": false, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": false})
+            json!({"hidden": true, "userHidden": true, "locked": false, "pinned": false, "collapsed": false, "z": 0, "parent": "group", "linkPage": null, "linkEditable": false, "textEditable": false, "textStyle": {}, "handles": [{"id": null, "handle_type": "Target", "position": "Left", "is_connectable": true, "max_connections": null, "color": null}, {"id": null, "handle_type": "Source", "position": "Right", "is_connectable": true, "max_connections": null, "color": null}], "portsEditable": false})
         );
         assert_eq!(visibility["c"]["z"], json!(7));
         assert_eq!(visibility["c"]["parent"], json!("inner"));
@@ -8012,6 +8042,114 @@ Handles orders",
                 })
                 .unwrap_err()
                 .contains("Draw document")
+        );
+    }
+
+    #[test]
+    fn text_styles_apply_atomically_grow_notes_refresh_symbols_and_round_trip() {
+        use gpui_flow::{TextAlign, TextFont, TextSize, TextStyle};
+
+        let note = card("note", "**Payments**\n`POST /orders`", "text").size(180., 44.);
+        let mut locked = card("locked", "Locked", "rectangle");
+        locked.position = FlowPoint::new(320., 0.);
+        locked.locked = true;
+        let mut diagram = diagram_with(vec![note, locked], vec![]);
+        let before_height = diagram.state.nodes[0].dimensions().1;
+        assert_eq!(before_height, 44.);
+
+        let style = TextStyle {
+            font: TextFont::Mono,
+            size: TextSize::Large,
+            align: TextAlign::Left,
+            bold: true,
+            italic: false,
+        };
+        let painted = diagram
+            .apply_layout(layout_edit(json!({
+                "text_styles": {"note": style}
+            })))
+            .unwrap();
+        assert_eq!(painted, vec![0]);
+        assert_eq!(diagram.state.nodes[0].text_style, style);
+        let after_height = diagram.state.nodes[0].dimensions().1;
+        assert!(
+            after_height > before_height,
+            "expected note to grow: {after_height}"
+        );
+
+        let symbol = scene::symbols(&diagram, &[0])["note"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(symbol.contains(r#"font-family="JetBrains Mono, ui-monospace, monospace""#));
+        assert!(symbol.contains(r#"text-anchor="start""#));
+        assert!(symbol.contains(r#"font-weight="700""#));
+        assert!(symbol.contains("<tspan"));
+        assert!(symbol.contains("POST /orders</tspan>"));
+
+        let described = scene::describe(&diagram, "draw");
+        let described_note = described["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["id"] == "note")
+            .unwrap();
+        assert_eq!(described_note["textEditable"], json!(true));
+        assert_eq!(
+            described_note["textStyle"],
+            json!({"font":"mono","size":"large","align":"left","bold":true})
+        );
+        assert_eq!(
+            scene::visibility(&diagram)["note"]["textStyle"],
+            json!({"font":"mono","size":"large","align":"left","bold":true})
+        );
+        let described_locked = described["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["id"] == "locked")
+            .unwrap();
+        assert_eq!(described_locked["textEditable"], json!(false));
+
+        let before = diagram.state.nodes.clone();
+        assert!(
+            diagram
+                .apply_layout(layout_edit(json!({
+                    "text_styles": {"missing": {"bold": true}}
+                })))
+                .is_err()
+        );
+        assert_eq!(diagram.state.nodes, before);
+        assert!(
+            diagram
+                .apply_layout(layout_edit(json!({
+                    "positions": {"note": {"x": 80.0, "y": 0.0}},
+                    "text_styles": {
+                        "note": {"font": "hand"},
+                        "locked": {"bold": true}
+                    }
+                })))
+                .is_err()
+        );
+        assert_eq!(diagram.state.nodes, before);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Draw.json");
+        diagram.save(&path).unwrap();
+        let reopened = Diagram::load(Board::Architecture, &path).unwrap();
+        assert_eq!(reopened.state.nodes[0].text_style, style);
+        assert_eq!(
+            reopened.state.nodes[0].dimensions(),
+            diagram.state.nodes[0].dimensions()
+        );
+        assert_eq!(
+            scene::describe(&reopened, "draw")["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["id"] == "note")
+                .unwrap()["textStyle"],
+            json!({"font":"mono","size":"large","align":"left","bold":true})
         );
     }
 }

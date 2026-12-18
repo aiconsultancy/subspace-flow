@@ -248,6 +248,7 @@ impl Server {
             || !layout.parents.is_empty()
             || !layout.pinned.is_empty()
             || !layout.frames.is_empty()
+            || !layout.text_styles.is_empty()
             || !layout.reflow_frames.is_empty()
             || !layout.ports.is_empty()
             || !layout.link_pages.is_empty()
@@ -918,5 +919,140 @@ mod tests {
         );
         assert_eq!(cleared["presentation_frames"], json!([]));
         assert!(load().state.presentation_frames.is_empty());
+    }
+
+    #[test]
+    fn typography_and_rich_labels_round_trip_over_http_and_reject_locked_nodes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("typography-web.json");
+        let lib = Library::new();
+        let note = card("note", "**Payments**\n`POST /orders`", "text").size(180., 44.);
+        let mut locked = card("locked", "Locked", "rectangle");
+        locked.position = FlowPoint::new(320., 0.);
+        locked.locked = true;
+        let state = FlowState::new(vec![note, locked], vec![]);
+        let original = Drawing::snapshot(&state, &lib).encode().unwrap();
+        std::fs::write(&path, &original).unwrap();
+        let server = Server {
+            host: String::new(),
+            board: Board::Architecture,
+            path: path.clone(),
+            history: Default::default(),
+        };
+        let load = || Diagram::load(Board::Architecture, &path).unwrap();
+        let edit = |mut body: Value| {
+            body["revision"] = json!(load().revision);
+            if body.get("positions").is_none() {
+                body["positions"] = json!({});
+            }
+            serde_json::from_value::<Layout>(body).unwrap()
+        };
+
+        let scene = reply_json(server.clone().apply(Operation::Scene).unwrap());
+        let nodes = scene["nodes"].as_array().unwrap();
+        let note_scene = nodes.iter().find(|node| node["id"] == "note").unwrap();
+        assert_eq!(note_scene["textEditable"], json!(true));
+        assert_eq!(note_scene["textStyle"], json!({}));
+        let locked_scene = nodes.iter().find(|node| node["id"] == "locked").unwrap();
+        assert_eq!(locked_scene["textEditable"], json!(false));
+
+        let styled = json!({
+            "text_styles": {
+                "note": {
+                    "font": "mono",
+                    "size": "large",
+                    "align": "left",
+                    "bold": true
+                }
+            }
+        });
+        let preview = reply_json(
+            server
+                .clone()
+                .apply(Operation::Preview(edit(styled.clone())))
+                .unwrap(),
+        );
+        assert_eq!(preview["visibility"]["note"]["textEditable"], json!(true));
+        assert_eq!(
+            preview["visibility"]["note"]["textStyle"]["font"],
+            json!("mono")
+        );
+        assert!(
+            preview["bounds"]["note"]["height"].as_f64().unwrap() > 44.0,
+            "preview should report the grown note height"
+        );
+        let preview_symbol = preview["symbols"]["note"].as_str().unwrap();
+        assert!(
+            preview_symbol.contains(r#"font-family="JetBrains Mono, ui-monospace, monospace""#)
+        );
+        assert!(preview_symbol.contains(r#"text-anchor="start""#));
+        assert!(preview_symbol.contains(r#"font-weight="700""#));
+        assert!(preview_symbol.contains("<tspan"));
+        assert_eq!(std::fs::read(&path).unwrap(), original.as_bytes());
+
+        let saved = reply_json(
+            server
+                .clone()
+                .apply(Operation::Save(edit(styled.clone())))
+                .unwrap(),
+        );
+        assert_eq!(
+            saved["visibility"]["note"]["textStyle"]["size"],
+            json!("large")
+        );
+        assert!(saved["bounds"]["note"]["height"].as_f64().unwrap() > 44.0);
+        assert!(
+            saved["symbols"]["note"]
+                .as_str()
+                .unwrap()
+                .contains("POST /orders</tspan>")
+        );
+        let reloaded = load();
+        assert_eq!(
+            reloaded.state.nodes[0].text_style.font,
+            gpui_flow::TextFont::Mono
+        );
+        assert!(reloaded.state.nodes[0].dimensions().1 > 44.0);
+        let scene_after = reply_json(server.clone().apply(Operation::Scene).unwrap());
+        let note_after = scene_after["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["id"] == "note")
+            .unwrap();
+        assert_eq!(
+            note_after["textStyle"],
+            json!({"font":"mono","size":"large","align":"left","bold":true})
+        );
+        assert!(note_after["symbol"].as_str().unwrap().contains("<tspan"));
+
+        let persisted = std::fs::read_to_string(&path).unwrap();
+        let rejected = server
+            .clone()
+            .apply(Operation::Save(edit(json!({
+                "text_styles": {
+                    "note": {"font": "hand"},
+                    "locked": {"bold": true}
+                }
+            }))))
+            .unwrap_err();
+        assert!(
+            rejected.contains("locked") || rejected.contains("Invalid text style"),
+            "unexpected error: {rejected}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), persisted);
+        assert_eq!(
+            load().state.nodes[0].text_style.font,
+            gpui_flow::TextFont::Mono
+        );
+        assert!(
+            server
+                .clone()
+                .apply(Operation::Preview(edit(json!({
+                    "text_styles": {"missing": {"bold": true}}
+                }))))
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), persisted);
     }
 }
