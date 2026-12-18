@@ -1,0 +1,13 @@
+{
+  "title": "Optional undoable lasso, scratch-delete and alignment gestures in Chrome Draw",
+  "panels": [
+    {
+      "image": "Chrome-before.png",
+      "label": "Before (horizontal line drawn across staggered shapes commits plain ink; no Gestures pill or live gesture feedback)"
+    },
+    {
+      "image": "Chrome-after.png",
+      "label": "After (Gestures enabled; live dashed teal alignment guide and target halos from shared gpui-flow engine before one-undo snap, lasso select and scratch-delete)"
+    }
+  ]
+}
