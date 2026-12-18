@@ -1,0 +1,13 @@
+{
+  "title": "Radial context menu with directional gestures and keyboard access in Flexoki Light",
+  "panels": [
+    {
+      "image": "Flexoki-before.png",
+      "label": "Before (plain selection bar only; no radial menu, flick gestures, or keyboard-accessible 8-way sector wheel)"
+    },
+    {
+      "image": "Flexoki-after.png",
+      "label": "After (8-way radial context wheel in Flexoki Light with opaque accent highlight on Duplicate, compass spokes, hub readout, and 1-8 sector shortcuts)"
+    }
+  ]
+}

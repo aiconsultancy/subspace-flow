@@ -1,0 +1,13 @@
+{
+  "title": "Radial context menu with flick gestures and keyboard access in Chrome Draw",
+  "panels": [
+    {
+      "image": "Chrome-before.png",
+      "label": "Before (bottom selection bar only; right-click did not open a radial wheel and no Shift+R keyboard wheel existed)"
+    },
+    {
+      "image": "Chrome-after.png",
+      "label": "After (Shift+R or right-click opens the oval 8-way radial menu around Fraud check? with directional ray, hub readout, 1-8 digit shortcuts, and right-drag flick gestures while hiding overlapping grips)"
+    }
+  ]
+}
