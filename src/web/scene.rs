@@ -195,6 +195,11 @@ pub fn describe(diagram: &Diagram, name: &str) -> Value {
         );
         graph["maxExtraLabels"] = json!(gpui_flow::MAX_EDGE_EXTRA_LABELS);
         graph["layout_constraints"] = json!(state.layout_constraints);
+        graph["maxPresentationFrames"] = json!(gpui_flow::MAX_PRESENTATION_FRAMES);
+        graph["presentationHopDurationMs"] =
+            json!((gpui_flow::PRESENTATION_HOP_DURATION_SECS * 1000.0).round() as u64);
+        graph["presentationLoopPauseMs"] =
+            json!((gpui_flow::PRESENTATION_LOOP_PAUSE_SECS * 1000.0).round() as u64);
         graph["constraintKinds"] = json!(
             gpui_flow::ConstraintKind::ALL
                 .iter()

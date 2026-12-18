@@ -107,7 +107,10 @@
     <button id="save" disabled>Save</button>
   </header>
   <main aria-label="Diagram canvas" tabindex="0">
-    <div id="world"><img id="lines" alt="" draggable="false" /></div>
+    <div id="world">
+      <img id="lines" alt="" draggable="false" />
+      <svg id="journey-overlay" aria-hidden="true" hidden></svg>
+    </div>
     <div id="tools" hidden role="group" aria-label="Drawing tools">
       <button
         data-tool="select"
@@ -222,6 +225,59 @@
       <span id="exit-focus-label">Exit focus</span>
       <kbd>Esc</kbd>
     </button>
+    <button
+      type="button"
+      id="exit-present"
+      hidden
+      aria-label="Exit presentation mode · Esc"
+      title="Exit presentation mode · Esc"
+    >
+      <span id="exit-present-label">Exit presentation</span>
+      <kbd>Esc</kbd>
+    </button>
+    <div
+      id="presenter-bar"
+      role="region"
+      aria-label="Presentation controls"
+      hidden
+    >
+      <div class="presenter-row">
+        <button
+          type="button"
+          id="present-prev"
+          title="Previous slide (←)"
+          aria-label="Previous slide"
+        >
+          ‹
+        </button>
+        <span id="present-counter">1 / 1</span>
+        <div class="presenter-copy">
+          <div class="presenter-head">
+            <span id="present-title"></span>
+            <span id="present-journey-badge" hidden></span>
+          </div>
+          <p id="present-notes" hidden></p>
+        </div>
+        <button
+          type="button"
+          id="present-pause"
+          title="Pause or resume journey (Space)"
+          aria-label="Pause journey"
+          hidden
+        >
+          ⏸
+        </button>
+        <button
+          type="button"
+          id="present-next"
+          title="Next slide (→)"
+          aria-label="Next slide"
+        >
+          ›
+        </button>
+      </div>
+      <div id="present-dots" role="tablist" aria-label="Slides"></div>
+    </div>
     <div id="slash-anchor" hidden aria-hidden="true"></div>
     <div
       id="slash-palette"
@@ -784,6 +840,102 @@
         </form>
         <div id="views-list" role="list"></div>
         <div class="views-hint">1–9 jump · ⇧M reduced motion</div>
+      </div>
+    </div>
+    <div id="present-wrap" hidden>
+      <button
+        type="button"
+        id="present-btn"
+        aria-haspopup="dialog"
+        aria-expanded="false"
+        aria-controls="present-menu"
+        title="Slides and request journeys (⇧S)"
+      >
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+          <path d="M4.5 3.2L12.5 8L4.5 12.8Z" fill="currentColor" />
+        </svg>
+        <span class="present-label">Present</span>
+        <span id="present-count" hidden></span>
+      </button>
+      <div
+        id="present-menu"
+        role="dialog"
+        aria-label="Presentation slides"
+        hidden
+      >
+        <div class="present-head">
+          <strong>Slides</strong>
+          <span id="present-total">0 / 32</span>
+          <button
+            type="button"
+            id="present-start"
+            title="Start presentation (⇧Enter)"
+          >
+            ▶ Present
+          </button>
+        </div>
+        <div class="present-quick">
+          <button
+            type="button"
+            id="present-auto"
+            title="Generate progressive reveal and journey slides from the graph"
+          >
+            Auto-build
+          </button>
+          <button
+            type="button"
+            id="present-capture"
+            title="Capture current view and selection as a slide"
+          >
+            + Capture
+          </button>
+        </div>
+        <div id="present-list" role="list"></div>
+        <form id="present-form">
+          <input
+            id="present-title-input"
+            type="text"
+            maxlength="80"
+            placeholder="Slide title…"
+            aria-label="Slide title"
+          />
+          <input
+            id="present-notes-input"
+            type="text"
+            maxlength="280"
+            placeholder="Optional presenter note…"
+            aria-label="Presenter note"
+          />
+          <div class="present-form-opts">
+            <label class="present-check">
+              <input id="present-progressive" type="checkbox" checked />
+              <span>Progressive reveal</span>
+            </label>
+            <button
+              type="button"
+              id="present-use-selection"
+              hidden
+              title="Update slide reveals and journey from current selection"
+            >
+              Use selection
+            </button>
+            <button
+              type="button"
+              id="present-use-camera"
+              hidden
+              title="Update slide camera to current viewport"
+            >
+              Use camera
+            </button>
+          </div>
+          <div class="present-form-actions">
+            <button type="submit" id="present-submit">+ Add</button>
+            <button type="button" id="present-cancel" hidden>Cancel</button>
+          </div>
+        </form>
+        <p class="present-hint">
+          ⇧S slides · ⇧↵ present · ← → step · Space pause
+        </p>
       </div>
     </div>
     <button

@@ -1226,7 +1226,7 @@ impl Architecture {
     }
 
     pub(super) fn focus_reveal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.focus || self.dock_revealed {
+        if !self.focus || self.dock_revealed || self.presenting {
             return None;
         }
         let t = flow_tokens(cx);
@@ -1248,7 +1248,7 @@ impl Architecture {
         )
     }
     pub(super) fn focus_exit(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.focus {
+        if !self.focus || self.presenting {
             return None;
         }
         let t = flow_tokens(cx);

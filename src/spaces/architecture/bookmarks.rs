@@ -31,13 +31,14 @@ fn bookmark_icon_button(
 
 impl Architecture {
     pub(super) fn views_hud(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.focus && !self.views_open {
+        if self.presenting || (self.focus && !self.views_open) {
             return None;
         }
         let t = flow_tokens(cx);
         let state = self.core.state.read(cx);
         let interactive = state.interactive;
         let bookmarks = state.bookmarks.clone();
+        let presentation_count = state.presentation_frames.len();
         let mode = state.semantic_zoom;
         let zoom = state.viewport.zoom;
         let isolated = state.isolated_layer.is_some();
@@ -137,6 +138,59 @@ impl Architecture {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(t.fg_strong)
                         .child(label),
+                );
+
+            let present_open = self.present_open;
+            let present_label = if presentation_count > 0 {
+                format!("Present · {presentation_count}")
+            } else {
+                "Present".to_owned()
+            };
+            let present_hover = if present_open {
+                t.button_on
+            } else {
+                t.button_hover
+            };
+            let present_border = if present_open { t.accent } else { t.line };
+            let present_icon = if present_open {
+                t.accent.mix_oklab(t.fg_strong, 0.5)
+            } else {
+                t.muted
+            };
+            let present = h_flex()
+                .id("draw-present")
+                .role(Role::Button)
+                .aria_label("Presentation slides · ⇧S")
+                .occlude()
+                .h(px(32.))
+                .px(px(10.))
+                .items_center()
+                .gap(px(6.))
+                .flex_shrink_0()
+                .rounded_lg()
+                .border_1()
+                .border_color(present_border)
+                .bg(if present_open { t.button_on } else { t.surface })
+                .shadow_md()
+                .cursor_pointer()
+                .hover(move |el| el.bg(present_hover))
+                .tooltip(move |w, cx| Tooltip::new("Presentation slides · ⇧S").build(w, cx))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.toggle_present_popover(w, cx)))
+                .child(
+                    Icon::new(IconName::Play)
+                        .size(px(13.))
+                        .text_color(present_icon),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.fg_strong)
+                        .child(present_label),
                 );
 
             let pinned = mode.is_pinned();
@@ -324,6 +378,7 @@ impl Architecture {
                     .left(px(154.))
                     .child(pages_pill)
                     .child(views)
+                    .child(present)
                     .child(layers)
                     .child(layout)
                     .child(detail),
@@ -571,6 +626,9 @@ impl Architecture {
         if let Some(pages) = self.pages_popover(cx) {
             hud = hud.child(pages);
         }
+        if let Some(present) = self.present_popover(cx) {
+            hud = hud.child(present);
+        }
         Some(hud.into_any_element())
     }
 
@@ -586,6 +644,8 @@ impl Architecture {
         self.renaming_bookmark = None;
         self.pages_open = false;
         self.renaming_page = None;
+        self.present_open = false;
+        self.editing_slide_id = None;
         self.slash = None;
         self.bookmark_input
             .update(cx, |input, cx| input.set_value("", w, cx));

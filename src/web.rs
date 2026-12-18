@@ -147,6 +147,9 @@ impl Server {
                 let Ok(layout) = serde_json::from_slice::<Layout>(&body.to_bytes()) else {
                     return Ok(error(400, "Expected revision and positions keyed by ID"));
                 };
+                if save && layout.generate_presentation == Some(true) {
+                    return Ok(error(400, "Generate presentation is a preview-only probe"));
+                }
                 self.document(if save {
                     Operation::Save(layout)
                 } else {
@@ -190,13 +193,15 @@ impl Server {
             + usize::from(layout.probe.is_some())
             + usize::from(layout.pick_edge.is_some())
             + usize::from(layout.drag_label.is_some())
-            + usize::from(layout.layout_preview.is_some());
+            + usize::from(layout.layout_preview.is_some())
+            + usize::from(layout.generate_presentation == Some(true));
         if probes > 1
             || (save && probes != 0)
             || ((insert.is_some()
                 || layout.recognize.is_some()
                 || erase.is_some()
-                || layout.drag_label.is_some())
+                || layout.drag_label.is_some()
+                || layout.generate_presentation == Some(true))
                 && self.board != Board::Architecture)
         {
             return Err("Use one compatible probe per preview request".into());
@@ -249,9 +254,12 @@ impl Server {
             || layout.layout_constraints.is_some();
         let page_action = layout.page_action.take();
         let layout_preview = layout.layout_preview.take();
+        let generate_presentation = layout.generate_presentation.take() == Some(true);
         let has_layout_edits = layout.has_edits();
         let preview_only = layout_preview.is_some() && !has_layout_edits;
-        let mut painted = if preview_only || (page_action.is_some() && !has_layout_edits) {
+        let mut painted = if preview_only
+            || ((page_action.is_some() || generate_presentation) && !has_layout_edits)
+        {
             Vec::new()
         } else {
             diagram.apply_layout(layout)?
@@ -272,6 +280,8 @@ impl Server {
             painted.dedup();
             layout_preview_response = Some(preview_json);
         }
+        let generated_presentation =
+            generate_presentation.then(|| diagram.state.build_default_presentation_frames());
         if let Some(erase) = erase {
             let mut cuts = serde_json::Map::new();
             let sweep = erase.preview(&diagram.state)?;
@@ -363,12 +373,15 @@ impl Server {
         let highlight = highlight_id
             .as_deref()
             .and_then(|id| scene::highlight(&mut diagram, id));
-        let mut response = json!({"revision":revision,"arrow":arrow,"split":split,"connections":connections,"trunks":trunks,"highlight":highlight,"symbols":scene::symbols(&diagram,&painted),"bounds":bounds,"layout_constraints":diagram.state.layout_constraints});
+        let mut response = json!({"revision":revision,"arrow":arrow,"split":split,"connections":connections,"trunks":trunks,"highlight":highlight,"symbols":scene::symbols(&diagram,&painted),"bounds":bounds,"layout_constraints":diagram.state.layout_constraints,"presentation_frames":diagram.state.presentation_frames});
         if let Some(label_drag) = label_drag {
             response["labelDrag"] = label_drag;
         }
         if let Some(layout_preview) = layout_preview_response {
             response["layoutPreview"] = layout_preview;
+        }
+        if let Some(generated) = generated_presentation {
+            response["generatedPresentation"] = json!(generated);
         }
         if has_visibility {
             response["visibility"] = scene::visibility(&diagram);
@@ -749,5 +762,161 @@ mod tests {
         let reloaded = load();
         assert_eq!(reloaded.pages.len(), 2);
         assert!(reloaded.state.nodes[0].link_page.is_none());
+    }
+
+    #[test]
+    fn presentation_frames_and_generated_walkthrough_round_trip_over_http() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("presentation-web.json");
+        let state = FlowState::new(
+            vec![
+                card("a", "Orders API", "rectangle"),
+                card("b", "Ledger", "rectangle"),
+            ],
+            vec![FlowEdge::new("e", "a", "b")],
+        );
+        let original = Drawing::snapshot(&state, &Library::new()).encode().unwrap();
+        std::fs::write(&path, &original).unwrap();
+        let server = Server {
+            host: String::new(),
+            board: Board::Architecture,
+            path: path.clone(),
+            history: Default::default(),
+        };
+        let load = || Diagram::load(Board::Architecture, &path).unwrap();
+        let edit = |mut body: Value| {
+            body["revision"] = json!(load().revision);
+            if body.get("positions").is_none() {
+                body["positions"] = json!({});
+            }
+            serde_json::from_value::<Layout>(body).unwrap()
+        };
+
+        let scene = reply_json(server.clone().apply(Operation::Scene).unwrap());
+        assert_eq!(scene["presentation_frames"], json!([]));
+        assert_eq!(
+            scene["maxPresentationFrames"],
+            json!(gpui_flow::MAX_PRESENTATION_FRAMES)
+        );
+        assert_eq!(
+            scene["presentationHopDurationMs"],
+            json!((gpui_flow::PRESENTATION_HOP_DURATION_SECS * 1000.0).round() as u64)
+        );
+        assert_eq!(
+            scene["presentationLoopPauseMs"],
+            json!((gpui_flow::PRESENTATION_LOOP_PAUSE_SECS * 1000.0).round() as u64)
+        );
+
+        let generated = reply_json(
+            server
+                .clone()
+                .apply(Operation::Preview(edit(
+                    json!({"generate_presentation": true}),
+                )))
+                .unwrap(),
+        );
+        let slides = generated["generatedPresentation"].as_array().unwrap();
+        assert!(!slides.is_empty());
+        assert!(generated["presentation_frames"].is_array());
+        let again = reply_json(
+            server
+                .clone()
+                .apply(Operation::Preview(edit(
+                    json!({"generate_presentation": true}),
+                )))
+                .unwrap(),
+        );
+        assert_eq!(slides, again["generatedPresentation"].as_array().unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(load().state.presentation_frames.len(), 0);
+
+        let rejected = server
+            .clone()
+            .apply(Operation::Save(edit(
+                json!({"generate_presentation": true}),
+            )))
+            .unwrap_err();
+        assert!(rejected.contains("probe"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+
+        let frame = |id: &str, title: &str| {
+            json!({
+                "id": id,
+                "title": title,
+                "notes": "Follow the request",
+                "viewport": {"x": 0.0, "y": 0.0, "zoom": 1.0},
+                "target_node": "b",
+                "reveal_nodes": ["a", "b"],
+                "progressive": true,
+                "journey_edges": ["e"]
+            })
+        };
+        let saved = reply_json(
+            server
+                .clone()
+                .apply(Operation::Save(edit(
+                    json!({"presentation_frames": [frame("slide-1", "Request journey")]}),
+                )))
+                .unwrap(),
+        );
+        assert_eq!(saved["presentation_frames"][0]["id"], json!("slide-1"));
+        assert_eq!(load().state.presentation_frames.len(), 1);
+        assert_eq!(
+            reply_json(server.clone().apply(Operation::Scene).unwrap())["presentation_frames"][0]["title"],
+            json!("Request journey")
+        );
+        let preview_echo = reply_json(
+            server
+                .clone()
+                .apply(Operation::Preview(edit(json!({
+                    "presentation_frames": [frame("slide-2", "Updated journey")]
+                }))))
+                .unwrap(),
+        );
+        assert_eq!(
+            preview_echo["presentation_frames"][0]["id"],
+            json!("slide-2")
+        );
+        assert_eq!(load().state.presentation_frames[0].id, "slide-1");
+
+        let persisted = std::fs::read_to_string(&path).unwrap();
+        let bad = server
+            .clone()
+            .apply(Operation::Save(edit(json!({
+                "positions": {"a": {"x": 50.0, "y": 0.0}},
+                "presentation_frames": [{
+                    "id": "slide-bad",
+                    "title": "Broken",
+                    "reveal_nodes": ["missing"]
+                }]
+            }))))
+            .unwrap_err();
+        assert_eq!(bad, "Presentation frame references an unknown node");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), persisted);
+        let reloaded = load();
+        assert_eq!(reloaded.state.presentation_frames[0].id, "slide-1");
+        assert_eq!(reloaded.state.nodes[0].position.x, 0.);
+
+        let bad_edge = server
+            .clone()
+            .apply(Operation::Save(edit(json!({
+                "presentation_frames": [{
+                    "id": "slide-bad",
+                    "title": "Broken",
+                    "journey_edges": ["missing"]
+                }]
+            }))))
+            .unwrap_err();
+        assert_eq!(bad_edge, "Presentation frame references an unknown edge");
+        assert_eq!(load().state.presentation_frames[0].id, "slide-1");
+
+        let cleared = reply_json(
+            server
+                .clone()
+                .apply(Operation::Save(edit(json!({"presentation_frames": []}))))
+                .unwrap(),
+        );
+        assert_eq!(cleared["presentation_frames"], json!([]));
+        assert!(load().state.presentation_frames.is_empty());
     }
 }

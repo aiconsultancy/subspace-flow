@@ -99,6 +99,9 @@ impl Architecture {
             return;
         }
         self.commit_label(cx);
+        self.stop_presentation_mode(None, cx);
+        self.present_open = false;
+        self.editing_slide_id = None;
         if self.layout_preview.is_some() || self.layout_open {
             self.discard_layout_preview(cx);
         }
@@ -236,6 +239,7 @@ impl Architecture {
         let bookmarks = graph.bookmarks;
         let expanded_trunks = graph.expanded_trunks;
         let layout_constraints = graph.layout_constraints;
+        let presentation_frames = graph.presentation_frames;
         let viewport = graph.viewport;
         let nodes = graph.nodes;
         let edges = graph.edges;
@@ -247,6 +251,7 @@ impl Architecture {
             state.bookmarks = bookmarks;
             state.set_expanded_trunks(expanded_trunks);
             state.set_layout_constraints(layout_constraints);
+            state.presentation_frames = presentation_frames;
             if let Some(history) = history {
                 state.restore_page_history(history);
             }
@@ -545,6 +550,8 @@ impl Architecture {
         }
         self.views_open = false;
         self.renaming_bookmark = None;
+        self.present_open = false;
+        self.editing_slide_id = None;
         self.slash = None;
         self.branch = None;
         self.pages_open = true;
@@ -565,7 +572,10 @@ impl Architecture {
     }
 
     pub(super) fn breadcrumb_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.focus || (self.doc_pages.len() <= 1 && self.breadcrumbs.len() <= 1) {
+        if self.focus
+            || self.presenting
+            || (self.doc_pages.len() <= 1 && self.breadcrumbs.len() <= 1)
+        {
             return None;
         }
         let t = flow_tokens(cx);

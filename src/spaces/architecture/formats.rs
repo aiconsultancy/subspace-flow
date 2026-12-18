@@ -133,6 +133,7 @@ pub fn document(state: &FlowState) -> Document {
         .with_bookmarks(state.bookmarks.clone())
         .with_expanded_trunks(state.expanded_trunks.clone())
         .with_layout_constraints(state.layout_constraints.clone())
+        .with_presentation_frames(state.presentation_frames.clone())
 }
 
 pub fn empty_page_document() -> Document {

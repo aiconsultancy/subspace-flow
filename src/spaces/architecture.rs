@@ -20,6 +20,7 @@ pub(crate) mod notes;
 mod pages;
 pub(crate) mod paint;
 pub(crate) mod palette;
+mod presentation;
 mod recent;
 pub(crate) mod recognition;
 mod recovery;
@@ -145,6 +146,13 @@ pub struct Architecture {
     pages_open: bool,
     page_input: Entity<InputState>,
     renaming_page: Option<String>,
+    present_open: bool,
+    presenting: bool,
+    present_panels: Option<(bool, bool)>,
+    editing_slide_id: Option<String>,
+    slide_title_input: Entity<InputState>,
+    slide_notes_input: Entity<InputState>,
+    slide_progressive: bool,
 }
 
 #[derive(Clone)]
@@ -326,6 +334,11 @@ fn place(s: &mut FlowState, mut n: FlowNode) {
 }
 impl Architecture {
     fn set_focus(&mut self, on: bool, w: Option<&mut Window>, cx: &mut Context<Self>) {
+        if on {
+            self.stop_presentation_mode(None, cx);
+            self.present_open = false;
+            self.editing_slide_id = None;
+        }
         if on && (self.layout_open || self.layout_preview.is_some()) {
             self.discard_layout_preview(cx);
         }
@@ -426,6 +439,9 @@ impl Architecture {
         cx: &mut Context<Self>,
     ) {
         self.discard_layout_preview(cx);
+        self.stop_presentation_mode(None, cx);
+        self.present_open = false;
+        self.editing_slide_id = None;
         if !self.core.state.read(cx).interactive {
             self.toast = "Unlock the drawing to make changes.".into();
             return;
@@ -451,6 +467,7 @@ impl Architecture {
         self.library.borrow_mut().extend(assets);
         self.filter(cx);
         let focus = self.focus;
+        let presentation_frames = graph.presentation_frames;
         self.edit(cx, |s| {
             s.push_document_undo();
             s.set_nodes(graph.nodes);
@@ -458,6 +475,7 @@ impl Architecture {
             s.paper = graph.paper.unwrap_or_default();
             s.set_expanded_trunks(graph.expanded_trunks);
             s.set_layout_constraints(graph.layout_constraints);
+            s.presentation_frames = presentation_frames;
             if native {
                 s.viewport = graph.viewport;
             } else {
@@ -1272,6 +1290,18 @@ impl Render for Architecture {
             self.source
                 .update(cx, |input, cx| input.set_value(text, window, cx));
         }
+        if self.presenting {
+            let tick = {
+                let state = self.core.state.read(cx);
+                state.presentation.active
+                    && !state.presentation.paused
+                    && !state.presentation.journey_edges.is_empty()
+                    && !cx.reduce_motion()
+            };
+            if tick {
+                window.request_animation_frame();
+            }
+        }
         if self.refresh {
             self.refresh = false;
             self.search
@@ -1299,7 +1329,7 @@ impl Render for Architecture {
             self.core.minimap.clone(),
             None,
             &t,
-            !self.focus,
+            !self.focus && !self.presenting,
         )
         .relative()
         .track_focus(&self.core.focus)
@@ -1413,6 +1443,103 @@ impl Render for Architecture {
         }))
         .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
             let key = &event.keystroke;
+            if this.presenting {
+                let plain = !key.modifiers.platform && !key.modifiers.control && !key.modifiers.alt;
+                let shift_m = plain && key.modifiers.shift && key.key.eq_ignore_ascii_case("m");
+                if !shift_m {
+                    if key.key == "escape" || (key.key == "enter" && plain && key.modifiers.shift) {
+                        cx.stop_propagation();
+                        if !event.is_held {
+                            this.stop_presentation_mode(Some(w), cx);
+                        }
+                        return;
+                    }
+                    if matches!(key.key.as_str(), "right" | "down" | "pagedown")
+                        || (key.key == "enter" && plain && !key.modifiers.shift)
+                    {
+                        cx.stop_propagation();
+                        if !event.is_held {
+                            this.step_presentation_mode(1, Some(w), cx);
+                        }
+                        return;
+                    }
+                    if matches!(key.key.as_str(), "left" | "up" | "pageup") {
+                        cx.stop_propagation();
+                        if !event.is_held {
+                            this.step_presentation_mode(-1, Some(w), cx);
+                        }
+                        return;
+                    }
+                    if key.key == "space" {
+                        cx.stop_propagation();
+                        if !event.is_held {
+                            this.toggle_presentation_pause_mode(cx);
+                        }
+                        return;
+                    }
+                    if plain
+                        && !key.modifiers.shift
+                        && key.key.len() == 1
+                        && let Some(digit) =
+                            key.key.chars().next().filter(|c| ('1'..='9').contains(c))
+                    {
+                        cx.stop_propagation();
+                        if !event.is_held {
+                            let index = digit as usize - '1' as usize;
+                            this.jump_presentation_frame(index, Some(w), cx);
+                        }
+                        return;
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+            }
+            if this.present_open {
+                let title_focused = this.slide_title_input.focus_handle(cx).is_focused(w);
+                let notes_focused = this.slide_notes_input.focus_handle(cx).is_focused(w);
+                if title_focused || notes_focused {
+                    if key.key == "escape" {
+                        cx.stop_propagation();
+                        if !event.is_held {
+                            let editing = this.editing_slide_id.is_some()
+                                || !this.slide_title_input.read(cx).value().trim().is_empty()
+                                || !this.slide_notes_input.read(cx).value().trim().is_empty();
+                            if editing {
+                                this.cancel_slide_input(Some(w), cx);
+                            } else {
+                                this.close_present_popover(Some(w), cx);
+                            }
+                        }
+                        return;
+                    }
+                    if key.key == "enter"
+                        && !key.modifiers.platform
+                        && !key.modifiers.control
+                        && !key.modifiers.alt
+                    {
+                        if title_focused {
+                            if event.is_held {
+                                cx.stop_propagation();
+                            }
+                            return;
+                        }
+                        cx.stop_propagation();
+                        return;
+                    }
+                    return;
+                }
+                if key.key == "escape" {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        if this.editing_slide_id.is_some() {
+                            this.cancel_slide_input(Some(w), cx);
+                        } else {
+                            this.close_present_popover(Some(w), cx);
+                        }
+                    }
+                    return;
+                }
+            }
             if this.layers_open && this.layers_input.focus_handle(cx).is_focused(w) {
                 if key.key == "escape" {
                     this.close_layers(w, cx);
@@ -1517,7 +1644,9 @@ impl Render for Architecture {
                 && !this.port_input.focus_handle(cx).is_focused(w)
                 && !this.find_input.focus_handle(cx).is_focused(w)
                 && !this.layers_input.focus_handle(cx).is_focused(w)
-                && !this.slash_input.focus_handle(cx).is_focused(w);
+                && !this.slash_input.focus_handle(cx).is_focused(w)
+                && !this.slide_title_input.focus_handle(cx).is_focused(w)
+                && !this.slide_notes_input.focus_handle(cx).is_focused(w);
             if no_text_input && !key.modifiers.shift && !key.modifiers.control {
                 let back = (key.modifiers.platform && !key.modifiers.alt && key.key == "[")
                     || (key.modifiers.alt && !key.modifiers.platform && key.key == "left");
@@ -1660,6 +1789,51 @@ impl Render for Architecture {
                     this.commit_page_input(w, cx);
                     cx.stop_propagation();
                 }
+                return;
+            }
+            if !this.presenting
+                && !this.focus
+                && !key.modifiers.platform
+                && !key.modifiers.control
+                && !key.modifiers.alt
+                && key.modifiers.shift
+                && key.key.eq_ignore_ascii_case("s")
+                && !event.is_held
+                && this.editing.is_none()
+                && this.slash.is_none()
+                && !this.find_open
+                && !this.layout_open
+                && !this.views_open
+                && !this.pages_open
+                && !this.layers_open
+                && this.file_input.is_none()
+                && !this.search.focus_handle(cx).is_focused(w)
+            {
+                cx.stop_propagation();
+                this.toggle_present_popover(w, cx);
+                return;
+            }
+            if !this.presenting
+                && !this.focus
+                && key.key == "enter"
+                && key.modifiers.shift
+                && !key.modifiers.platform
+                && !key.modifiers.control
+                && !key.modifiers.alt
+                && !event.is_held
+                && this.editing.is_none()
+                && this.slash.is_none()
+                && !this.find_open
+                && !this.layout_open
+                && !this.views_open
+                && !this.pages_open
+                && !this.layers_open
+                && !this.present_open
+                && this.file_input.is_none()
+                && !this.search.focus_handle(cx).is_focused(w)
+            {
+                cx.stop_propagation();
+                this.start_presentation_mode(0, Some(w), cx);
                 return;
             }
             if key.modifiers.platform
@@ -1997,17 +2171,21 @@ impl Render for Architecture {
         .child(self.find_overlay(cx))
         .child(self.layers_overlay(cx))
         .when(
-            self.editing.is_none() && !self.space_pan && self.tool == "select",
+            self.editing.is_none() && !self.space_pan && self.tool == "select" && !self.presenting,
             |el| {
                 el.when_some(self.selection_bar(cx), |el, bar| el.child(bar))
                     .when_some(self.branch_controls(cx), |el, controls| el.child(controls))
             },
         )
-        .when(!self.focus || self.dock_revealed, |el| {
-            el.child(self.dock(cx))
-        })
+        .when(
+            (!self.focus || self.dock_revealed) && !self.presenting,
+            |el| el.child(self.dock(cx)),
+        )
         .when_some(self.focus_exit(cx), |el, exit| el.child(exit))
         .when_some(self.focus_reveal(cx), |el, reveal| el.child(reveal))
+        .when_some(self.presentation_overlay(cx), |el, overlay| {
+            el.child(overlay)
+        })
         .when_some(self.file.error.clone(), |el, message| {
             el.child(
                 div()
@@ -2139,13 +2317,14 @@ impl Render for Architecture {
             ))
             .when(
                 !self.focus
+                    && !self.presenting
                     && (self.pane == Pane::Source
                         || (self.show_library && (wide || !self.properties))),
                 |el| el.child(self.palette(cx)),
             )
             .child(canvas)
             .when(
-                !self.focus && self.properties && self.pane != Pane::Source,
+                !self.focus && !self.presenting && self.properties && self.pane != Pane::Source,
                 |el| el.child(self.inspector(cx)),
             )
     }
@@ -2366,6 +2545,20 @@ impl Dashboard for Architecture {
             }
         })
         .detach();
+        let slide_title_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Slide title…"));
+        cx.subscribe_in(
+            &slide_title_input,
+            window,
+            |s, _, event: &InputEvent, w, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    s.commit_slide_input(w, cx);
+                }
+            },
+        )
+        .detach();
+        let slide_notes_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Optional presenter note…"));
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search AWS, Azure, SQL…"));
         cx.subscribe(&search, |s, _, event: &InputEvent, cx| {
@@ -2464,6 +2657,13 @@ impl Dashboard for Architecture {
             pages_open: false,
             page_input,
             renaming_page: None,
+            present_open: false,
+            presenting: false,
+            present_panels: None,
+            editing_slide_id: None,
+            slide_title_input,
+            slide_notes_input,
+            slide_progressive: true,
             packs: vec![],
             index: vec![],
             refresh: false,
@@ -2614,6 +2814,8 @@ impl Dashboard for Architecture {
                 KeyHelp::new("Z", "Cycle semantic zoom"),
                 KeyHelp::new("C", "Collapse or expand boundary"),
                 KeyHelp::new("⇧L", "Toggle layers panel"),
+                KeyHelp::new("⇧S", "Slides & request journeys"),
+                KeyHelp::new("⇧↵", "Start / exit presentation"),
                 KeyHelp::new("⇧A", "Preview and apply layouts"),
                 KeyHelp::new("⇧P", "Pin or unpin shapes in layout"),
                 KeyHelp::new("F / ⌘\\", "Toggle focus mode"),
